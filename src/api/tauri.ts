@@ -1,0 +1,296 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppSettings,
+  AudioDeviceInfo,
+  CaptureSessionPayload,
+  ClipboardItem,
+  DisplayInfo,
+  ExportMediaRequest,
+  ExtensionStatus,
+  MediaRecord,
+  NoteAttachment,
+  NoteItem,
+  OcrResult,
+  PlatformPermissions,
+  RecordingDraft,
+  RecordingRegion,
+  RecordingState,
+  ReminderItem,
+  StartRecordingRequest,
+  StorageInitStatus,
+  StorageSummary,
+  TempOrphanItem,
+} from "@/types/models";
+
+export const isTauriEnv = (): boolean =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+const isWindows = (): boolean =>
+  typeof navigator !== "undefined" &&
+  navigator.userAgent.toLowerCase().includes("windows");
+
+/**
+ * Convert a relative path inside MortisBoxData (or absolute path with `abs:` prefix)
+ * into a streamable URL served by our custom Tauri `mortismedia` URI protocol
+ * supporting full HTTP Range requests for video/audio scrubbing.
+ */
+export function toMediaUrl(relPath: string): string {
+  if (!relPath) return "";
+  if (
+    relPath.startsWith("http://") ||
+    relPath.startsWith("https://") ||
+    relPath.startsWith("data:") ||
+    relPath.startsWith("blob:")
+  ) {
+    return relPath;
+  }
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const encoded = normalized
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  if (isWindows()) {
+    return `http://mortismedia.localhost/${encoded}`;
+  }
+  return `mortismedia://localhost/${encoded}`;
+}
+
+/**
+ * Fallback handler for thumbnail `<img>` tags: if a cached thumbnail is missing,
+ * fall back once to the original image path (or hide a missing video poster cover).
+ */
+export function fallbackToOriginalImage(ev: Event, originalRelPath?: string) {
+  const img = ev.target as HTMLImageElement | null;
+  if (!img) return;
+  if (!originalRelPath) {
+    img.style.display = "none";
+    return;
+  }
+  if (img.dataset.fallbackApplied === "1") return;
+  const fallbackUrl = toMediaUrl(originalRelPath);
+  if (fallbackUrl && img.src !== fallbackUrl) {
+    img.dataset.fallbackApplied = "1";
+    img.src = fallbackUrl;
+  }
+}
+
+export async function safeInvoke<T>(
+  cmd: string,
+  args?: Record<string, unknown>
+): Promise<T> {
+  if (!isTauriEnv()) {
+    throw new Error(`Not running inside Tauri runtime (command: ${cmd})`);
+  }
+  return invoke<T>(cmd, args);
+}
+
+export async function safeListen<T>(
+  event: string,
+  handler: (payload: T) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) {
+    return () => {};
+  }
+  return listen<T>(event, (ev) => handler(ev.payload));
+}
+
+export const api = {
+  // Storage & Bootstrap
+  getStorageInitStatus: () =>
+    safeInvoke<StorageInitStatus>("get_storage_init_status"),
+  setDataRoot: (newRoot: string, migrateExisting: boolean) =>
+    safeInvoke<StorageInitStatus>("set_data_root", {
+      newRoot,
+      migrateExisting,
+    }),
+  getStorageSummary: () => safeInvoke<StorageSummary>("get_storage_summary"),
+  openFolderInExplorer: (absPath: string) =>
+    safeInvoke<void>("open_folder_in_explorer", { absPath }),
+  cleanFolder: (folderKey: string) =>
+    safeInvoke<number>("clean_folder", { folderKey }),
+  listTempOrphans: () => safeInvoke<TempOrphanItem[]>("list_temp_orphans"),
+  discardTempFile: (relPath: string) =>
+    safeInvoke<void>("discard_temp_file", { relPath }),
+
+  // Settings & Hotkeys & Permissions
+  getSettings: () => safeInvoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) =>
+    safeInvoke<AppSettings>("save_settings", { settings }),
+  resetDefaultHotkeys: () =>
+    safeInvoke<AppSettings>("reset_default_hotkeys"),
+  toggleScrollReverse: (enabled?: boolean) =>
+    safeInvoke<boolean>("toggle_scroll_reverse", { enabled: enabled ?? null }),
+  setHotkeysSuspended: (suspended: boolean) =>
+    safeInvoke<void>("set_hotkeys_suspended", { suspended }),
+  getPermissions: () => safeInvoke<PlatformPermissions>("get_permissions"),
+  openPermissionSettings: (permissionKey: string) =>
+    safeInvoke<void>("open_permission_settings", { permissionKey }),
+  setWindowAlwaysOnTop: (alwaysOnTop: boolean) =>
+    safeInvoke<void>("set_window_always_on_top", { alwaysOnTop }),
+
+  // Clipboard
+  listClipboardItems: (query?: string, kind?: string) =>
+    safeInvoke<ClipboardItem[]>("list_clipboard_items", {
+      query: query ?? "",
+      kind: kind ?? "all",
+    }),
+  copyClipboardItem: (id: string, plainTextOnly: boolean) =>
+    safeInvoke<void>("copy_clipboard_item", { id, plainTextOnly }),
+  togglePinClipboardItem: (id: string) =>
+    safeInvoke<ClipboardItem>("toggle_pin_clipboard_item", { id }),
+  deleteClipboardItem: (id: string) =>
+    safeInvoke<void>("delete_clipboard_item", { id }),
+  clearClipboardHistory: () => safeInvoke<void>("clear_clipboard_history"),
+  clipboardItemToNote: (id: string) =>
+    safeInvoke<NoteItem>("clipboard_item_to_note", { id }),
+
+  // Notes (Auto-save permanent storage)
+  listNotes: (query?: string, tag?: string, includeTrash?: boolean) =>
+    safeInvoke<NoteItem[]>("list_notes", {
+      query: query ?? "",
+      tag: tag ?? "",
+      includeTrash: includeTrash ?? false,
+    }),
+  upsertNote: (payload: {
+    id?: string;
+    title: string;
+    content: string;
+    tags: string[];
+    isPinned: boolean;
+  }) => safeInvoke<NoteItem>("upsert_note", { payload }),
+  addNoteAttachmentFromPath: (noteId: string, sourcePath: string) =>
+    safeInvoke<NoteAttachment>("add_note_attachment_from_path", {
+      noteId,
+      sourcePath,
+    }),
+  addNoteAttachmentFromBytes: (
+    noteId: string,
+    fileName: string,
+    mimeType: string,
+    bytesBase64: string
+  ) =>
+    safeInvoke<NoteAttachment>("add_note_attachment_from_bytes", {
+      noteId,
+      fileName,
+      mimeType,
+      bytesBase64,
+    }),
+  deleteNoteAttachment: (attachmentId: string) =>
+    safeInvoke<void>("delete_note_attachment", { attachmentId }),
+  softDeleteNote: (id: string) => safeInvoke<void>("soft_delete_note", { id }),
+  restoreNote: (id: string) => safeInvoke<void>("restore_note", { id }),
+  permanentDeleteNote: (id: string) =>
+    safeInvoke<void>("permanent_delete_note", { id }),
+  emptyNoteTrash: () => safeInvoke<number>("empty_note_trash"),
+
+  // Reminders
+  listReminders: (status?: string) =>
+    safeInvoke<ReminderItem[]>("list_reminders", { status: status ?? "all" }),
+  upsertReminder: (payload: {
+    id?: string;
+    title: string;
+    description: string;
+    noteId?: string | null;
+    triggerAt: number;
+    repeatRule: string;
+    intervalMinutes: number;
+    isStrongAlert: boolean;
+  }) => safeInvoke<ReminderItem>("upsert_reminder", { payload }),
+  snoozeReminder: (id: string, minutes: number) =>
+    safeInvoke<ReminderItem>("snooze_reminder", { id, minutes }),
+  completeReminder: (id: string) =>
+    safeInvoke<ReminderItem>("complete_reminder", { id }),
+  deleteReminder: (id: string) => safeInvoke<void>("delete_reminder", { id }),
+
+  // Screenshot, Pin, Native OCR
+  startScreenshotCapture: () =>
+    safeInvoke<CaptureSessionPayload>("start_screenshot_capture"),
+  getCaptureSession: (sessionId: string) =>
+    safeInvoke<CaptureSessionPayload>("get_capture_session", { sessionId }),
+  getActiveCaptureSession: () =>
+    safeInvoke<CaptureSessionPayload | null>("get_active_capture_session"),
+  saveScreenshotCrop: (payload: {
+    sessionId: string;
+    pngBase64: string;
+    width: number;
+    height: number;
+    action: "copy" | "save" | "pin" | "note";
+    pinX?: number;
+    pinY?: number;
+    logicalWidth?: number;
+    logicalHeight?: number;
+  }) => safeInvoke<MediaRecord | null>("save_screenshot_crop", { payload }),
+  runNativeOcrOnBase64: (pngBase64: string) =>
+    safeInvoke<OcrResult>("run_native_ocr_on_base64", { pngBase64 }),
+  runNativeOcrOnFile: (relPath: string) =>
+    safeInvoke<OcrResult>("run_native_ocr_on_file", { relPath }),
+  openPinFromFile: (relPath: string, width?: number, height?: number) =>
+    safeInvoke<void>("open_pin_from_file", {
+      relPath,
+      width: width ?? null,
+      height: height ?? null,
+    }),
+  closePinWindow: (relPath: string) =>
+    safeInvoke<void>("close_pin_window", { relPath }),
+  closeCaptureSession: (sessionId: string) =>
+    safeInvoke<void>("close_capture_session", { sessionId }),
+  pickRecordingRegion: (displayId?: string) =>
+    safeInvoke<CaptureSessionPayload>("pick_recording_region", {
+      displayId: displayId ?? null,
+    }),
+  confirmRecordingRegion: (sessionId: string, region: RecordingRegion) =>
+    safeInvoke<void>("confirm_recording_region", { sessionId, region }),
+
+  // Recording (Screen & Audio) + Trim & Image Overlay Export
+  listDisplays: () => safeInvoke<DisplayInfo[]>("list_displays"),
+  listAudioDevices: () => safeInvoke<AudioDeviceInfo[]>("list_audio_devices"),
+  openRecorderBar: (mode: "screen" | "audio") =>
+    safeInvoke<void>("open_recorder_bar", { mode }),
+  getRecordingState: () => safeInvoke<RecordingState>("get_recording_state"),
+  startRecording: (request: StartRecordingRequest) =>
+    safeInvoke<RecordingState>("start_recording", { request }),
+  pauseRecording: () => safeInvoke<RecordingState>("pause_recording"),
+  resumeRecording: () => safeInvoke<RecordingState>("resume_recording"),
+  stopRecording: () => safeInvoke<RecordingDraft>("stop_recording"),
+  cancelRecording: () => safeInvoke<void>("cancel_recording"),
+  getRecordingDraft: (sessionId: string) =>
+    safeInvoke<RecordingDraft>("get_recording_draft", { sessionId }),
+  openMediaEditor: (draft: RecordingDraft) =>
+    safeInvoke<void>("open_media_editor", { draft }),
+  stageOverlayImage: (sourcePath: string) =>
+    safeInvoke<{ relPath: string; width: number; height: number }>(
+      "stage_overlay_image",
+      { sourcePath }
+    ),
+  exportRecordedMedia: (request: ExportMediaRequest) =>
+    safeInvoke<MediaRecord>("export_recorded_media", { request }),
+  finishRecordingEditor: (
+    sessionId: string,
+    tempRelPath: string,
+    extraTempPaths?: string[]
+  ) =>
+    safeInvoke<void>("finish_recording_editor", {
+      sessionId,
+      tempRelPath,
+      extraTempPaths: extraTempPaths ?? null,
+    }),
+
+  // Media Library & ASR (Offline Speech-to-Text)
+  listMediaRecords: (kind?: string, query?: string) =>
+    safeInvoke<MediaRecord[]>("list_media_records", {
+      kind: kind ?? "all",
+      query: query ?? "",
+    }),
+  deleteMediaRecord: (id: string) =>
+    safeInvoke<void>("delete_media_record", { id }),
+  listExtensions: () => safeInvoke<ExtensionStatus[]>("list_extensions"),
+  downloadExtension: (extensionId: "ffmpeg" | "asr_sensevoice") =>
+    safeInvoke<ExtensionStatus>("download_extension", { extensionId }),
+  uninstallExtension: (extensionId: "ffmpeg" | "asr_sensevoice") =>
+    safeInvoke<void>("uninstall_extension", { extensionId }),
+  transcribeMediaRecord: (mediaId: string) =>
+    safeInvoke<MediaRecord>("transcribe_media_record", { mediaId }),
+  transcriptToNote: (mediaId: string) =>
+    safeInvoke<NoteItem>("transcript_to_note", { mediaId }),
+};

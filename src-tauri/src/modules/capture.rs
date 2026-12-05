@@ -1,0 +1,510 @@
+use crate::models::{
+    CaptureSessionPayload, MediaRecord, OcrResult, RecordingRegion, SaveScreenshotCropPayload,
+    UpsertNotePayload,
+};
+use crate::platform;
+use crate::state::AppState;
+use arboard::{Clipboard, ImageData};
+use base64::Engine;
+use chrono::{Local, Utc};
+use std::borrow::Cow;
+use std::fs;
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
+use uuid::Uuid;
+
+const CAPTURE_WINDOW_LABEL: &str = "capture-overlay";
+
+/// Pre-warm a blank hidden capture overlay WebView window so pressing F1 opens instantaneously (< 50ms).
+pub fn prewarm_capture_overlay(app: &AppHandle) {
+    if app.get_webview_window(CAPTURE_WINDOW_LABEL).is_some() {
+        return;
+    }
+    let _ = WebviewWindowBuilder::new(
+        app,
+        CAPTURE_WINDOW_LABEL,
+        WebviewUrl::App("index.html?window=capture".into()),
+    )
+    .title("MortisBox Capture")
+    .decorations(false)
+    .shadow(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .browser_accelerator_keys(false)
+    .zoom_hotkeys_enabled(false)
+    .devtools(false)
+    .resizable(false)
+    .visible(false)
+    .inner_size(320.0, 240.0)
+    .build();
+}
+
+fn open_capture_overlay_flow(
+    app: &AppHandle,
+    mode: &str,
+    display_id: Option<&str>,
+) -> Result<CaptureSessionPayload, String> {
+    let state = app.state::<AppState>();
+
+    // Single-instance guard: if capture overlay is already visible in the same mode, focus it
+    if let Some(existing_win) = app.get_webview_window(CAPTURE_WINDOW_LABEL) {
+        if existing_win.is_visible().unwrap_or(false) {
+            if let Some(existing_sess) = state.capture_sessions.lock().values().next().cloned() {
+                if existing_sess.mode == mode {
+                    let _ = existing_win.set_focus();
+                    return Ok(existing_sess);
+                }
+            }
+        }
+    }
+
+    // Clear any stale sessions & RAM buffer before capturing
+    cleanup_all_capture_sessions(&state);
+
+    let temp_dir = state.storage.read().dir("temp");
+    let (captured, img_bytes, ext, mime) =
+        platform::capture_display_screen_memory(display_id, &temp_dir)?;
+
+    let session_id = Uuid::new_v4().to_string();
+    let mem_key = format!("capture_{session_id}.{ext}");
+    let temp_rel = format!("mem/{mem_key}");
+
+    state
+        .capture_image_cache
+        .lock()
+        .insert(mem_key, (img_bytes, mime));
+
+    let payload = CaptureSessionPayload {
+        session_id: session_id.clone(),
+        temp_rel_path: temp_rel,
+        width: captured.width,
+        height: captured.height,
+        scale_factor: captured.scale_factor,
+        display_x: captured.display_x,
+        display_y: captured.display_y,
+        mode: mode.to_string(),
+    };
+
+    state
+        .capture_sessions
+        .lock()
+        .insert(session_id.clone(), payload.clone());
+
+    let sf = captured.scale_factor.max(1.0);
+    let logical_x = (captured.display_x as f64) / sf;
+    let logical_y = (captured.display_y as f64) / sf;
+    let logical_w = (captured.width as f64) / sf;
+    let logical_h = (captured.height as f64) / sf;
+
+    if let Some(win) = app.get_webview_window(CAPTURE_WINDOW_LABEL) {
+        // Fast path: reuse warm hidden overlay window (< 40ms!)
+        let _ = win.set_position(LogicalPosition::new(logical_x, logical_y));
+        let _ = win.set_size(LogicalSize::new(logical_w, logical_h));
+        let _ = win.emit("capture-session-start", &payload);
+        let _ = win.show();
+        let _ = win.set_focus();
+    } else {
+        let url = format!("index.html?window=capture&sessionId={session_id}");
+        let win = WebviewWindowBuilder::new(app, CAPTURE_WINDOW_LABEL, WebviewUrl::App(url.into()))
+            .title("MortisBox Capture")
+            .decorations(false)
+            .shadow(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .browser_accelerator_keys(false)
+            .zoom_hotkeys_enabled(false)
+            .devtools(false)
+            .resizable(false)
+            .position(logical_x, logical_y)
+            .inner_size(logical_w, logical_h)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+
+    Ok(payload)
+}
+
+pub fn trigger_screenshot_flow(app: &AppHandle) -> Result<CaptureSessionPayload, String> {
+    open_capture_overlay_flow(app, "screenshot", None)
+}
+
+#[tauri::command]
+pub async fn start_screenshot_capture(app: AppHandle) -> Result<CaptureSessionPayload, String> {
+    trigger_screenshot_flow(&app)
+}
+
+/// Launch the dim capture overlay in `region` mode so the user can drag a custom recording area.
+#[tauri::command]
+pub async fn pick_recording_region(
+    app: AppHandle,
+    display_id: Option<String>,
+) -> Result<CaptureSessionPayload, String> {
+    // Temporarily hide the floating recorder bar so it never obstructs dragging
+    if let Some(bar) = app.get_webview_window("recorder-bar") {
+        let _ = bar.hide();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(70)).await;
+    match open_capture_overlay_flow(&app, "region", display_id.as_deref()) {
+        Ok(payload) => Ok(payload),
+        Err(err) => {
+            if let Some(bar) = app.get_webview_window("recorder-bar") {
+                let _ = bar.show();
+                let _ = bar.set_focus();
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn confirm_recording_region(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    region: RecordingRegion,
+) -> Result<(), String> {
+    close_capture_session_internal(&app, &state, &session_id);
+    let _ = app.emit("recording-region-picked", &region);
+    if let Some(bar) = app.get_webview_window("recorder-bar") {
+        let _ = bar.show();
+        let _ = bar.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_capture_session(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<CaptureSessionPayload, String> {
+    state
+        .capture_sessions
+        .lock()
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| crate::state::tr("截图会话已失效", "Screenshot session expired").into())
+}
+
+#[tauri::command]
+pub fn get_active_capture_session(
+    state: tauri::State<'_, AppState>,
+) -> Option<CaptureSessionPayload> {
+    state.capture_sessions.lock().values().next().cloned()
+}
+
+pub fn cleanup_all_capture_sessions(state: &AppState) {
+    state.capture_image_cache.lock().clear();
+    let mut guard = state.capture_sessions.lock();
+    let storage = state.storage.read();
+    for (_, sess) in guard.drain() {
+        if sess.temp_rel_path.starts_with("temp/") {
+            storage.delete_rel_file(&sess.temp_rel_path);
+        }
+    }
+}
+
+fn close_capture_session_internal(app: &AppHandle, state: &AppState, _session_id: &str) {
+    let was_region_mode = state
+        .capture_sessions
+        .lock()
+        .values()
+        .any(|s| s.mode == "region");
+    // Release in-memory screenshot buffer immediately (0 bytes retained!)
+    cleanup_all_capture_sessions(state);
+    if let Some(win) = app.get_webview_window(CAPTURE_WINDOW_LABEL) {
+        let _ = win.emit("capture-session-reset", ());
+        let _ = win.hide();
+    }
+    if was_region_mode {
+        if let Some(bar) = app.get_webview_window("recorder-bar") {
+            let _ = bar.show();
+            let _ = bar.set_focus();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn close_capture_session(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    close_capture_session_internal(&app, &state, &session_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_screenshot_crop(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    payload: SaveScreenshotCropPayload,
+) -> Result<Option<MediaRecord>, String> {
+    let png_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&payload.png_base64)
+        .map_err(|e| format!("{}: {e}", crate::state::tr("截图解码失败", "Failed to decode screenshot")))?;
+
+    // Close overlay window and remove full-screen temporary snapshot
+    close_capture_session_internal(&app, &state, &payload.session_id);
+
+    let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let id = Uuid::new_v4().to_string();
+    let data_root = state.storage.read().data_root.clone();
+
+    match payload.action.as_str() {
+        "copy" => {
+            write_png_bytes_to_clipboard(&state, &png_bytes)?;
+            Ok(None)
+        }
+        "pin" => {
+            let (rel, _) =
+                crate::storage::allocate_timestamped_rel_path(&data_root, "temp", "pin", "png");
+            let abs = data_root.join(&rel);
+            fs::write(&abs, &png_bytes).map_err(|e| e.to_string())?;
+            let pos = match (payload.pin_x, payload.pin_y) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            let logical_size = match (payload.logical_width, payload.logical_height) {
+                (Some(w), Some(h)) if w > 4.0 && h > 4.0 => Some((w, h)),
+                _ => None,
+            };
+            open_pin_window(
+                &app,
+                &rel,
+                Some(payload.width),
+                Some(payload.height),
+                pos,
+                logical_size,
+            )?;
+            Ok(None)
+        }
+        "save" => {
+            let (rel, stem) = crate::storage::allocate_timestamped_rel_path(
+                &data_root,
+                "screenshots",
+                "image",
+                "png",
+            );
+            let (thumb_rel, _) = crate::storage::allocate_timestamped_rel_path(
+                &data_root,
+                "thumbs",
+                "image",
+                "png",
+            );
+            let abs = data_root.join(&rel);
+            fs::write(&abs, &png_bytes).map_err(|e| e.to_string())?;
+            if let Ok(img) = image::load_from_memory(&png_bytes) {
+                let _ = img
+                    .thumbnail(400, 260)
+                    .save(data_root.join(&thumb_rel));
+            }
+
+            // Also place onto clipboard for convenience
+            let _ = write_png_bytes_to_clipboard(&state, &png_bytes);
+
+            let rec = MediaRecord {
+                id,
+                kind: "screenshot".into(),
+                title: stem,
+                rel_path: rel,
+                thumb_rel_path: thumb_rel,
+                width: payload.width,
+                height: payload.height,
+                fps: 0,
+                duration_ms: 0,
+                byte_size: png_bytes.len() as u64,
+                transcript_text: String::new(),
+                created_at: Utc::now().timestamp_millis(),
+            };
+            state.db().insert_media_record(&rec)?;
+            let _ = app.emit("media-updated", ());
+            Ok(Some(rec))
+        }
+        "note" => {
+            let note = state.db().upsert_note(&UpsertNotePayload {
+                id: None,
+                title: format!("{} {stamp}", crate::state::tr("截图笔记", "Screenshot Note")),
+                content: String::new(),
+                tags: vec![crate::state::tr("截图", "Screenshot").into()],
+                is_pinned: false,
+            })?;
+            let (temp_rel, _) =
+                crate::storage::allocate_timestamped_rel_path(&data_root, "temp", "image", "png");
+            let abs = data_root.join(&temp_rel);
+            fs::write(&abs, &png_bytes).map_err(|e| e.to_string())?;
+            let _ = crate::modules::notes::attach_file_to_note(&state, &note.id, &abs);
+            let _ = fs::remove_file(&abs);
+            Ok(None)
+        }
+        _ => Err(crate::state::tr("不支持的截图动作", "Unsupported screenshot action").into()),
+    }
+}
+
+fn write_png_bytes_to_clipboard(_state: &AppState, png_bytes: &[u8]) -> Result<(), String> {
+    let img = image::load_from_memory(png_bytes)
+        .map_err(|e| e.to_string())?
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    // Do NOT suppress clipboard watcher here: newly copied screenshots should enter Clipboard History!
+    let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
+    cb.set_image(ImageData {
+        width: w as usize,
+        height: h as usize,
+        bytes: Cow::Owned(img.into_raw()),
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn resolve_pin_pixel_dimensions(
+    app: &AppHandle,
+    rel_path: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> (u32, u32) {
+    if let (Some(w), Some(h)) = (width, height) {
+        if w > 0 && h > 0 {
+            return (w, h);
+        }
+    }
+    let state = app.state::<AppState>();
+    if let Ok(abs) = state.storage.read().resolve_media_path(rel_path) {
+        if let Ok((w, h)) = image::image_dimensions(&abs) {
+            if w > 0 && h > 0 {
+                return (w, h);
+            }
+        }
+    }
+    (420, 280)
+}
+
+fn fit_pin_logical_size(raw_w: u32, raw_h: u32, sf: f64, max_w: f64, max_h: f64) -> (f64, f64) {
+    let mut w = (raw_w.max(1) as f64) / sf;
+    let mut h = (raw_h.max(1) as f64) / sf;
+
+    // Scale down uniformly so aspect ratio is strictly preserved
+    let down = (max_w / w).min(max_h / h).min(1.0);
+    w *= down;
+    h *= down;
+
+    // Only scale up tiny images uniformly so they remain easy to grab
+    let longest = w.max(h);
+    if longest < 120.0 && longest > 0.0 {
+        let up = (120.0 / longest).min(max_w / w).min(max_h / h);
+        w *= up;
+        h *= up;
+    }
+
+    (w.round().max(24.0), h.round().max(24.0))
+}
+
+pub fn open_pin_window(
+    app: &AppHandle,
+    rel_path: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+    position: Option<(f64, f64)>,
+    logical_size: Option<(f64, f64)>,
+) -> Result<(), String> {
+    let id = Uuid::new_v4().to_string();
+    let label = format!("pin-{}", &id[..8]);
+    let monitor = app.primary_monitor().ok().flatten();
+    let sf = monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0)
+        .max(1.0);
+    let (max_w, max_h) = monitor
+        .as_ref()
+        .map(|m| {
+            let sz = m.size();
+            let mw = ((sz.width as f64) / sf * 0.8).clamp(320.0, 960.0);
+            let mh = ((sz.height as f64) / sf * 0.8).clamp(240.0, 680.0);
+            (mw, mh)
+        })
+        .unwrap_or((960.0, 680.0));
+
+    let (w, h) = if let Some((lw, lh)) = logical_size {
+        (lw.max(24.0), lh.max(24.0))
+    } else {
+        let (raw_w, raw_h) = resolve_pin_pixel_dimensions(app, rel_path, width, height);
+        fit_pin_logical_size(raw_w, raw_h, sf, max_w, max_h)
+    };
+
+    let encoded = rel_path.replace('&', "%26");
+    let url = format!("index.html?window=pin&relPath={encoded}");
+
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .title("MortisBox Pin")
+        .decorations(false)
+        .shadow(true)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .browser_accelerator_keys(false)
+        .zoom_hotkeys_enabled(false)
+        .devtools(false)
+        .resizable(true)
+        .min_inner_size(24.0, 24.0)
+        .inner_size(w, h);
+
+    if let Some((px, py)) = position {
+        // Place directly over the original cropped area on screen (Snipaste-style)
+        builder = builder.position(px, py);
+    } else {
+        builder = builder.center();
+    }
+
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_pin_from_file(
+    app: AppHandle,
+    rel_path: String,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<(), String> {
+    open_pin_window(&app, &rel_path, width, height, None, None)
+}
+
+#[tauri::command]
+pub async fn close_pin_window(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    rel_path: String,
+) -> Result<(), String> {
+    let _ = window.destroy();
+    if rel_path.starts_with("temp/") {
+        state.storage.read().delete_rel_file(&rel_path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn run_native_ocr_on_base64(png_base64: String) -> Result<OcrResult, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&png_base64)
+        .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+    tokio::task::spawn_blocking(move || platform::run_native_ocr(&bytes))
+        .await
+        .map_err(|e| format!("{}: {e}", crate::state::tr("OCR 后台任务异常", "OCR background task error")))?
+}
+
+#[tauri::command]
+pub async fn run_native_ocr_on_file(
+    state: tauri::State<'_, AppState>,
+    rel_path: String,
+) -> Result<OcrResult, String> {
+    let abs = state.storage.read().resolve_media_path(&rel_path)?;
+    let bytes = fs::read(&abs).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || platform::run_native_ocr(&bytes))
+        .await
+        .map_err(|e| format!("{}: {e}", crate::state::tr("OCR 后台任务异常", "OCR background task error")))?
+}

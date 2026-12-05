@@ -1,0 +1,325 @@
+export type ThemeMode = "dark" | "light" | "system";
+export type LanguageMode = "zh" | "en";
+export type BuiltinRingtone = "crystal" | "marimba" | "pulse" | "zen" | "custom";
+
+export interface ModuleSwitches {
+  screenshot: boolean;
+  screenRecorder: boolean;
+  audioRecorder: boolean;
+  clipboard: boolean;
+  notes: boolean;
+  reminders: boolean;
+  scrollReverse: boolean;
+}
+
+export interface HotkeySettings {
+  /** Default: "F1", all other actions default to "" (empty) */
+  screenshot: string;
+  toggleMainWindow: string;
+  toggleScreenRecord: string;
+  toggleAudioRecord: string;
+  toggleScrollReverse: string;
+  togglePinsVisibility: string;
+  quickNote: string;
+  openClipboard: string;
+  paused: boolean;
+}
+
+export interface ClipboardSettings {
+  maxItems: number; // 1..=50
+  paused: boolean;
+  maxImageMb: number;
+}
+
+export interface RecorderSettings {
+  defaultResolution: "native" | "4k" | "2k" | "1080p" | "720p" | "480p" | "360p";
+  defaultFps: number;
+  recordSystemAudio: boolean;
+  recordMicAudio: boolean;
+  micDeviceId: string;
+  countdownSeconds: number;
+  audioFormat: "m4a" | "mp3" | "wav";
+}
+
+export interface ScrollReverseSettings {
+  enabled: boolean;
+  reverseHorizontal: boolean;
+  mouseOnly: boolean;
+}
+
+export interface ReminderSettings {
+  ringtone: BuiltinRingtone;
+  customRingtonePath: string;
+  soundEnabled: boolean;
+  defaultSnoozeMinutes: number;
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  language: LanguageMode;
+  launchAtStartup: boolean;
+  silentStartup: boolean;
+  closeToTray: boolean;
+  alwaysOnTop: boolean;
+  modules: ModuleSwitches;
+  hotkeys: HotkeySettings;
+  clipboard: ClipboardSettings;
+  recorder: RecorderSettings;
+  scrollReverse: ScrollReverseSettings;
+  reminders: ReminderSettings;
+}
+
+export interface StorageInitStatus {
+  dataRoot: string;
+  isPortable: boolean;
+  needsUserSelection: boolean;
+  exeDirWritable: boolean;
+  suggestedFallbackRoot: string;
+}
+
+export interface FolderUsage {
+  key: string;
+  label: string;
+  relPath: string;
+  absPath: string;
+  bytes: number;
+  fileCount: number;
+  cleanable: boolean;
+}
+
+export interface StorageSummary {
+  dataRoot: string;
+  isPortable: boolean;
+  totalBytes: number;
+  folders: FolderUsage[];
+}
+
+export interface TempOrphanItem {
+  id: string;
+  kind: "recording" | "audio";
+  relPath: string;
+  absPath: string;
+  byteSize: number;
+  createdAt: number;
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number;
+}
+
+export type ClipboardKind = "text" | "rtf" | "image" | "files";
+
+export interface ClipboardItem {
+  id: string;
+  kind: ClipboardKind;
+  contentText: string;
+  fileRelPath: string;
+  thumbRelPath: string;
+  byteSize: number;
+  isPinned: boolean;
+  sourceApp: string;
+  createdAt: number;
+}
+
+export type AttachmentKind = "image" | "audio" | "video";
+
+export interface NoteAttachment {
+  id: string;
+  noteId: string;
+  kind: AttachmentKind;
+  fileName: string;
+  relPath: string;
+  thumbRelPath: string;
+  byteSize: number;
+  durationMs: number;
+  createdAt: number;
+}
+
+export interface NoteItem {
+  id: string;
+  title: string;
+  content: string;
+  tags: string[];
+  isPinned: boolean;
+  isDeleted: boolean;
+  deletedAt: number | null;
+  attachments: NoteAttachment[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type RepeatRule =
+  | "none"
+  | "daily"
+  | "workday"
+  | "weekly"
+  | "monthly"
+  | "interval";
+
+export interface ReminderItem {
+  id: string;
+  title: string;
+  description: string;
+  noteId: string | null;
+  triggerAt: number; // unix ms
+  repeatRule: RepeatRule;
+  intervalMinutes: number;
+  isStrongAlert: boolean;
+  status: "pending" | "snoozed" | "done";
+  createdAt: number;
+}
+
+export type MediaRecordKind = "screenshot" | "recording" | "audio";
+
+export interface MediaRecord {
+  id: string;
+  kind: MediaRecordKind;
+  title: string;
+  relPath: string;
+  thumbRelPath: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationMs: number;
+  byteSize: number;
+  transcriptText: string;
+  createdAt: number;
+}
+
+export interface DisplayInfo {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  refreshRateHz: number;
+  isPrimary: boolean;
+}
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface CaptureSessionPayload {
+  sessionId: string;
+  tempRelPath: string;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  displayX: number;
+  displayY: number;
+  mode?: "screenshot" | "region";
+}
+
+export interface OcrResult {
+  text: string;
+  engine: string;
+  languageHint?: string;
+}
+
+export interface RecordingRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface StartRecordingRequest {
+  mode: "screen" | "audio";
+  displayId?: string;
+  region?: RecordingRegion | null;
+  resolution: "native" | "4k" | "2k" | "1080p" | "720p" | "480p" | "360p";
+  fps: number;
+  recordSystemAudio: boolean;
+  recordMicAudio: boolean;
+  micDeviceId?: string;
+  audioFormat?: "m4a" | "mp3" | "wav";
+}
+
+export interface RecordingState {
+  active: boolean;
+  paused: boolean;
+  mode: "screen" | "audio" | null;
+  sessionId: string | null;
+  elapsedMs: number;
+  rmsLevel: number; // 0.0..=1.0
+  width: number;
+  height: number;
+  fps: number;
+}
+
+export interface RecordingDraft {
+  sessionId: string;
+  mode: "screen" | "audio";
+  tempRelPath: string;
+  byteSize: number;
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+}
+
+/** Image overlay inserted into a video for a time range */
+export interface VideoImageOverlay {
+  id: string;
+  imagePath: string; // absolute or data-relative path
+  previewUrl?: string;
+  /** Normalized coordinates (0.0..=1.0) relative to video width/height */
+  xRatio: number;
+  yRatio: number;
+  wRatio: number;
+  hRatio: number;
+  startSec: number;
+  endSec: number;
+  opacity: number; // 0.1..=1.0
+}
+
+export interface ExportMediaRequest {
+  sessionId: string;
+  mode: "screen" | "audio";
+  tempRelPath: string;
+  format: "mp4" | "gif" | "m4a" | "mp3" | "wav";
+  targetWidth?: number | null;
+  targetHeight?: number | null;
+  targetFps?: number | null;
+  quality: "high" | "medium" | "compact";
+  trimStartSec: number;
+  trimEndSec: number;
+  overlays: VideoImageOverlay[];
+  title?: string;
+  fastNativeSave: boolean;
+}
+
+export interface ExportProgressEvent {
+  sessionId: string;
+  percent: number;
+  stage: string;
+}
+
+export interface ExtensionStatus {
+  id: "ffmpeg" | "asr_sensevoice";
+  name: string;
+  installed: boolean;
+  path: string;
+  byteSize: number;
+  description: string;
+  estimatedDownloadMb: number;
+}
+
+export interface PermissionItem {
+  key: string;
+  label: string;
+  granted: boolean;
+  requiredFor: string;
+  hint: string;
+}
+
+export interface PlatformPermissions {
+  platform: "windows" | "macos" | "linux";
+  items: PermissionItem[];
+}

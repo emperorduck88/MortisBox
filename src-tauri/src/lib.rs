@@ -1,0 +1,969 @@
+pub mod models;
+pub mod modules;
+pub mod platform;
+pub mod state;
+pub mod storage;
+
+use crate::models::{PlatformPermissions, StorageInitStatus, StorageSummary, TempOrphanItem};
+use crate::state::{tr, AppState};
+use crate::storage::db::Database;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::http::{header, Response, StatusCode};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_opener::OpenerExt;
+
+pub fn show_or_rebuild_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        platform::focus_window(&win);
+        return;
+    }
+    // Build on async runtime so Windows native/tray callbacks never deadlock WebView2 creation
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = build_main_window(&app_c);
+    });
+}
+
+pub fn toggle_or_rebuild_main_window(app: &AppHandle) {
+    toggle_main_window_impl(app, false);
+}
+
+pub fn toggle_main_window_from_tray(app: &AppHandle) {
+    toggle_main_window_impl(app, true);
+}
+
+fn toggle_main_window_impl(app: &AppHandle, from_tray: bool) {
+    if let Some(win) = app.get_webview_window("main") {
+        let visible = win.is_visible().unwrap_or(false);
+        let minimized = win.is_minimized().unwrap_or(false);
+        let always_on_top = app.state::<AppState>().settings.read().always_on_top;
+        let should_hide = if from_tray {
+            visible && !minimized
+        } else {
+            visible && !minimized && (always_on_top || platform::is_window_in_front(&win))
+        };
+        if should_hide {
+            let _ = win.minimize();
+        } else {
+            platform::focus_window(&win);
+        }
+        return;
+    }
+    // Build on async runtime so Windows tray/hotkey callbacks never deadlock WebView2 creation
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = build_main_window(&app_c);
+    });
+}
+
+pub fn show_main_window_and_navigate(app: &AppHandle, tab: &str) {
+    if let Some(win) = app.get_webview_window("main") {
+        platform::focus_window(&win);
+        let _ = app.emit("navigate-tab", tab);
+        return;
+    }
+    let app_c = app.clone();
+    let tab_owned = tab.to_string();
+    tauri::async_runtime::spawn(async move {
+        if build_main_window(&app_c).is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let _ = app_c.emit("navigate-tab", tab_owned);
+        }
+    });
+}
+
+fn build_main_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        platform::focus_window(&win);
+        return Ok(());
+    }
+
+    let state = app.state::<AppState>();
+    let always_on_top = state.settings.read().always_on_top;
+
+    let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("MortisBox")
+        .decorations(false)
+        .shadow(true)
+        .browser_accelerator_keys(false)
+        .zoom_hotkeys_enabled(false)
+        .devtools(false)
+        .inner_size(980.0, 640.0)
+        .min_inner_size(800.0, 520.0)
+        .always_on_top(always_on_top)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    platform::focus_window(&win);
+    Ok(())
+}
+
+// ==================== Storage & Permission Commands ====================
+
+#[tauri::command]
+fn get_storage_init_status(state: tauri::State<'_, AppState>) -> StorageInitStatus {
+    state.storage.read().status()
+}
+
+#[tauri::command]
+async fn set_data_root(
+    app: AppHandle,
+    new_root: String,
+    migrate_existing: bool,
+) -> Result<StorageInitStatus, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let status = state
+            .storage
+            .write()
+            .set_root(PathBuf::from(new_root), migrate_existing)?;
+        let new_db = Arc::new(Database::open(&state.storage.read().db_path())?);
+        *state.db.write() = new_db;
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", tr("迁移数据目录线程异常", "Failed to migrate data folder")))?
+}
+
+#[tauri::command]
+async fn get_storage_summary(app: AppHandle) -> Result<StorageSummary, String> {
+    tokio::task::spawn_blocking(move || app.state::<AppState>().storage.read().summary())
+        .await
+        .map_err(|e| format!("{}: {e}", tr("统计存储空间异常", "Failed to calculate storage usage")))
+}
+
+#[tauri::command]
+fn open_folder_in_explorer(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    abs_path: String,
+) -> Result<(), String> {
+    let trimmed = abs_path.trim();
+    if trimmed.is_empty() {
+        return Err(tr("路径为空", "Path is empty").into());
+    }
+
+    let raw_path = PathBuf::from(trimmed);
+    let path = if raw_path.is_absolute() {
+        #[cfg(windows)]
+        {
+            PathBuf::from(trimmed.replace('/', "\\"))
+        }
+        #[cfg(not(windows))]
+        {
+            raw_path
+        }
+    } else {
+        state.storage.read().resolve_media_path(trimmed)?
+    };
+
+    if path.is_file() {
+        // Reveal file in its parent folder (highlight item in Explorer / Finder)
+        return app
+            .opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|e| e.to_string());
+    }
+
+    let open_dir = |dir: &std::path::Path| -> Result<(), String> {
+        let dir_str = dir.to_string_lossy();
+        #[cfg(windows)]
+        let clean = dir_str.strip_prefix(r"\\?\").unwrap_or(&dir_str).to_string();
+        #[cfg(not(windows))]
+        let clean = dir_str.to_string();
+        app.opener()
+            .open_path(clean, None::<&str>)
+            .map_err(|e| e.to_string())
+    };
+
+    if path.is_dir() {
+        return open_dir(&path);
+    }
+
+    if let Some(parent) = path.parent() {
+        if parent.is_dir() {
+            return open_dir(parent);
+        }
+    }
+
+    Err(format!("{}: {}", tr("路径不存在", "Path does not exist"), path.display()))
+}
+
+#[tauri::command]
+async fn clean_folder(app: AppHandle, folder_key: String) -> Result<u64, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        match folder_key.as_str() {
+            "temp" => state.storage.read().clean_temp_dir(),
+            "thumbs" => state.storage.read().clean_thumbs_dir(),
+            "clipboard" => {
+                let files = state.db().clear_unpinned_clipboard()?;
+                let storage = state.storage.read();
+                let mut freed = 0u64;
+                for f in files {
+                    freed += storage.delete_rel_file(&f);
+                }
+                Ok(freed)
+            }
+            "models" => state.storage.read().clean_models_dir(),
+            _ => Err(tr(
+                "该目录存放永久用户资料，不支持一键清空",
+                "This folder stores permanent user data and cannot be bulk-cleared",
+            )
+            .into()),
+        }
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", tr("清理目录线程异常", "Failed to clean folder")))?
+}
+
+#[tauri::command]
+fn list_temp_orphans(state: tauri::State<'_, AppState>) -> Vec<TempOrphanItem> {
+    state.storage.read().scan_temp_orphans()
+}
+
+#[tauri::command]
+fn discard_temp_file(state: tauri::State<'_, AppState>, rel_path: String) -> Result<(), String> {
+    if !rel_path.starts_with("temp/") {
+        return Err(tr(
+            "仅允许删除 temp/ 目录内的临时文件",
+            "Only temporary files inside temp/ can be discarded",
+        )
+        .into());
+    }
+    state.storage.read().delete_rel_file(&rel_path);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_permissions() -> PlatformPermissions {
+    platform::check_permissions()
+}
+
+#[tauri::command]
+fn open_permission_settings(permission_key: String) -> Result<(), String> {
+    platform::open_permission_settings(&permission_key)
+}
+
+// ==================== Custom `mortismedia://` Range Streaming Protocol ====================
+
+fn handle_mortismedia_request(
+    app: &AppHandle,
+    request: tauri::http::Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    // Support CORS preflight & cross-origin canvas/video/image access from localhost / tauri origins
+    if request.method() == tauri::http::Method::OPTIONS {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Range, Accept-Ranges, Content-Length",
+            )
+            .body(Vec::new())
+            .unwrap();
+    }
+
+    let raw_path = request.uri().path().trim_start_matches('/');
+    let decoded = percent_decode(raw_path);
+    let is_temp = decoded.starts_with("temp/");
+
+    let state = app.state::<AppState>();
+
+    // Fast in-memory path for transient screenshot overlay frames (`mem/<key>`)
+    if let Some(mem_key) = decoded.strip_prefix("mem/") {
+        if let Some((bytes, mime)) = state.capture_image_cache.lock().get(mem_key).cloned() {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header("Cross-Origin-Resource-Policy", "cross-origin")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .body(bytes)
+                .unwrap();
+        }
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(Vec::new())
+            .unwrap();
+    }
+
+    let abs_path = match state.storage.read().resolve_media_path(&decoded) {
+        Ok(p) => p,
+        Err(_) => {
+            return Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(Vec::new())
+                .unwrap();
+        }
+    };
+
+    let Ok(mut file) = File::open(&abs_path) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(Vec::new())
+            .unwrap();
+    };
+    let total_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mime = guess_mime(&abs_path);
+    let cache_ctrl = if is_temp { "no-store" } else { "private, max-age=60" };
+
+    if request.method() == tauri::http::Method::HEAD {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, cache_ctrl)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Range, Accept-Ranges, Content-Length",
+            )
+            .header("Cross-Origin-Resource-Policy", "cross-origin")
+            .header(header::CONTENT_LENGTH, total_len.to_string())
+            .body(Vec::new())
+            .unwrap();
+    }
+
+    // RFC 9110 compliant HTTP Range support (handles open-ended `bytes=0-`, explicit `start-end`, and suffix `bytes=-N` for MP4 moov atoms)
+    if let Some(range_hdr) = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        match parse_byte_range(range_hdr, total_len) {
+            Some((start, end, is_open_ended)) => {
+                let max_chunk = if is_open_ended {
+                    4 * 1024 * 1024u64
+                } else {
+                    16 * 1024 * 1024u64
+                };
+                let chunk_len = (end - start + 1).min(max_chunk);
+                let clamped_end = start + chunk_len - 1;
+                let mut buf = vec![0u8; chunk_len as usize];
+                if file.seek(SeekFrom::Start(start)).is_ok() && file.read_exact(&mut buf).is_ok() {
+                    return Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header(header::CONTENT_TYPE, mime)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(header::CACHE_CONTROL, cache_ctrl)
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                        .header(
+                            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                            "Content-Range, Accept-Ranges, Content-Length",
+                        )
+                        .header("Cross-Origin-Resource-Policy", "cross-origin")
+                        .header(
+                            header::CONTENT_RANGE,
+                            format!("bytes {start}-{clamped_end}/{total_len}"),
+                        )
+                        .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                        .body(buf)
+                        .unwrap();
+                }
+            }
+            None => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .body(Vec::new())
+                    .unwrap();
+            }
+        }
+    }
+
+    // Standard 200 OK for non-Range requests (never send unsolicited 206 Partial Content, which breaks Chromium <video>)
+    let mut buf = Vec::with_capacity(total_len.min(16 * 1024 * 1024) as usize);
+    let _ = file.read_to_end(&mut buf);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, cache_ctrl)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Content-Range, Accept-Ranges, Content-Length",
+        )
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
+        .header(header::CONTENT_LENGTH, buf.len().to_string())
+        .body(buf)
+        .unwrap()
+}
+
+/// Parse single HTTP Range specifier: `bytes=start-`, `bytes=start-end`, or `bytes=-suffix`.
+/// Returns `(start, end_inclusive, is_open_ended)`.
+fn parse_byte_range(hdr: &str, total: u64) -> Option<(u64, u64, bool)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = hdr.trim().strip_prefix("bytes=")?.split(',').next()?.trim();
+    let (s, e) = spec.split_once('-')?;
+    let s = s.trim();
+    let e = e.trim();
+    if s.is_empty() {
+        // Suffix byte range: `bytes=-N` (last N bytes of file)
+        let suffix: u64 = e.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1, false));
+    }
+    let start: u64 = s.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    if e.is_empty() {
+        Some((start, total - 1, true))
+    } else {
+        let end = e.parse::<u64>().ok()?.min(total - 1);
+        if start <= end {
+            Some((start, end, false))
+        } else {
+            None
+        }
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn guess_mime(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("m4a") => "audio/mp4",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
+// ==================== System Tray Setup ====================
+
+fn build_tray_menu(
+    app: &AppHandle,
+    settings: &crate::models::AppSettings,
+) -> Result<Menu<tauri::Wry>, Box<dyn std::error::Error>> {
+    let state = app.state::<AppState>();
+    let is_en = settings.language == "en";
+
+    let open_label = if is_en {
+        "Open MortisBox"
+    } else {
+        "打开 MortisBox 主窗口"
+    };
+    let shot_prefix = if is_en {
+        "Region Screenshot"
+    } else {
+        "区域截图"
+    };
+    let rec_label = if is_en {
+        "Recorder (Screen / Audio)"
+    } else {
+        "录制面板（录屏 / 录音）"
+    };
+    #[cfg(target_os = "macos")]
+    let scroll_label = if is_en {
+        "Reverse Mouse Scroll"
+    } else {
+        "开启鼠标滚轮反转"
+    };
+    let pause_hk_label = if is_en {
+        "Pause All Global Hotkeys"
+    } else {
+        "暂停全部全局快捷键"
+    };
+    let open_dir_label = if is_en {
+        "Open Data Folder"
+    } else {
+        "打开本地数据目录"
+    };
+    let settings_label = if is_en { "Settings" } else { "设置" };
+    let quit_label = if is_en { "Quit" } else { "彻底退出" };
+
+    let open_item = MenuItem::with_id(app, "tray_open", open_label, true, None::<&str>)?;
+    let shot_item = MenuItem::with_id(
+        app,
+        "tray_screenshot",
+        format!(
+            "{shot_prefix}{}",
+            if settings.hotkeys.screenshot.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", settings.hotkeys.screenshot)
+            }
+        ),
+        true,
+        None::<&str>,
+    )?;
+    let rec_item = MenuItem::with_id(app, "tray_record", rec_label, true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
+    let scroll_item = CheckMenuItem::with_id(
+        app,
+        "tray_scroll_reverse",
+        scroll_label,
+        true,
+        settings.scroll_reverse.enabled,
+        None::<&str>,
+    )?;
+    let pause_hk_item = CheckMenuItem::with_id(
+        app,
+        "tray_pause_hotkeys",
+        pause_hk_label,
+        true,
+        settings.hotkeys.paused,
+        None::<&str>,
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        *state.tray_scroll_item.lock() = Some(scroll_item.clone());
+    }
+    *state.tray_pause_hk_item.lock() = Some(pause_hk_item.clone());
+    let open_dir_item =
+        MenuItem::with_id(app, "tray_open_dir", open_dir_label, true, None::<&str>)?;
+    let settings_item =
+        MenuItem::with_id(app, "tray_settings", settings_label, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", quit_label, true, None::<&str>)?;
+
+    #[cfg(target_os = "macos")]
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &PredefinedMenuItem::separator(app)?,
+            &shot_item,
+            &rec_item,
+            &PredefinedMenuItem::separator(app)?,
+            &scroll_item,
+            &pause_hk_item,
+            &PredefinedMenuItem::separator(app)?,
+            &open_dir_item,
+            &settings_item,
+            &quit_item,
+        ],
+    )?;
+
+    #[cfg(not(target_os = "macos"))]
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &PredefinedMenuItem::separator(app)?,
+            &shot_item,
+            &rec_item,
+            &PredefinedMenuItem::separator(app)?,
+            &pause_hk_item,
+            &PredefinedMenuItem::separator(app)?,
+            &open_dir_item,
+            &settings_item,
+            &quit_item,
+        ],
+    )?;
+
+    Ok(menu)
+}
+
+pub fn refresh_system_tray(app: &AppHandle, settings: &crate::models::AppSettings) {
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        if let Ok(menu) = build_tray_menu(app, settings) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let tip = if settings.language == "en" {
+            "MortisBox — Lightweight Desktop Utility Hub"
+        } else {
+            "MortisBox — 轻量桌面效率工具箱"
+        };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+}
+
+fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let state = app.state::<AppState>();
+    let settings = state.settings.read().clone();
+    let menu = build_tray_menu(app, &settings)?;
+    let tooltip = if settings.language == "en" {
+        "MortisBox — Lightweight Desktop Utility Hub"
+    } else {
+        "MortisBox — 轻量桌面效率工具箱"
+    };
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .tooltip(tooltip)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray_open" => show_or_rebuild_main_window(app),
+            "tray_screenshot" => {
+                modules::hotkeys::dispatch_hotkey_action(app, "screenshot");
+            }
+            "tray_record" => {
+                modules::hotkeys::dispatch_hotkey_action(app, "toggleScreenRecord");
+            }
+            "tray_scroll_reverse" => {
+                modules::hotkeys::dispatch_hotkey_action(app, "toggleScrollReverse");
+            }
+            "tray_pause_hotkeys" => {
+                let st = app.state::<AppState>();
+                let mut next = st.settings.read().clone();
+                next.hotkeys.paused = !next.hotkeys.paused;
+                let path = st.storage.read().settings_path();
+                if modules::settings::write_settings_to_disk(&path, &next).is_ok() {
+                    *st.settings.write() = next.clone();
+                    let _ = modules::settings::apply_runtime_settings(app, &next);
+                }
+            }
+            "tray_open_dir" => {
+                let root = app
+                    .state::<AppState>()
+                    .storage
+                    .read()
+                    .data_root
+                    .to_string_lossy()
+                    .to_string();
+                let _ = app.opener().open_path(root, None::<&str>);
+            }
+            "tray_settings" => show_main_window_and_navigate(app, "settings"),
+            "tray_quit" => {
+                cleanup_on_exit(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_window_from_tray(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+fn cleanup_on_exit(app: &AppHandle) {
+    modules::recorder::close_region_frame_window(app);
+    platform::stop_clipboard_listener();
+    let (scroll_handle, active_rec) = {
+        let st = app.state::<AppState>();
+        let s = st.scroll_reverser.lock().take();
+        let r = st.active_recorder.lock().take();
+        (s, r)
+    };
+    if let Some(mut h) = scroll_handle {
+        h.stop();
+    }
+    if let Some(rec) = active_rec {
+        let _ = rec.stop();
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // If launched again manually (without --silent), reveal & focus the existing instance
+            if !argv.iter().any(|a| a == "--silent") {
+                show_or_rebuild_main_window(app);
+            }
+        }))
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("mortisbox-state")
+                .setup(|app, _api| {
+                    let app_state = AppState::new()
+                        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+                    app.manage(app_state);
+                    Ok(())
+                })
+                .build(),
+        )
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--silent"]),
+        ))
+        .register_asynchronous_uri_scheme_protocol("mortismedia", |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let resp = handle_mortismedia_request(&app, req);
+                responder.respond(resp);
+            });
+        })
+        .setup(|app| {
+            let handle = app.handle();
+            setup_system_tray(handle)?;
+
+            let state = app.state::<AppState>();
+            let settings = state.settings.read().clone();
+
+            // Silent autostart: destroy initial main WebView window immediately if launched with --silent
+            let launched_silent = std::env::args().any(|a| a == "--silent");
+            if launched_silent && settings.silent_startup {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.destroy();
+                }
+            } else if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_always_on_top(settings.always_on_top);
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+
+            // Apply initial runtime hooks (scroll reverse, F1 screenshot hotkey, autostart)
+            let _ = modules::settings::apply_runtime_settings(handle, &settings);
+
+            // Start ultra-low-footprint background listeners
+            modules::clipboard::start_clipboard_watcher(handle.clone());
+            modules::reminders::start_reminder_scheduler(handle.clone());
+
+            // Lazily pre-warm hidden capture overlay so even the very first F1 press opens in < 50ms
+            if settings.modules.screenshot {
+                let prewarm_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                    modules::capture::prewarm_capture_overlay(&prewarm_handle);
+                });
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Memory discipline: closing the main window destroys WebView while keeping tray resident
+            if window.label() == "main" {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let st = window.app_handle().state::<AppState>();
+                        if st
+                            .hotkeys_recording_suspended
+                            .swap(false, Ordering::SeqCst)
+                        {
+                            let s = st.settings.read().clone();
+                            let _ = modules::hotkeys::sync_hotkeys(
+                                window.app_handle(),
+                                &s.hotkeys,
+                                &s.modules,
+                            );
+                        }
+                        let close_to_tray = st.settings.read().close_to_tray;
+                        if close_to_tray {
+                            api.prevent_close();
+                            let _ = window.destroy();
+                        }
+                    }
+                    WindowEvent::Destroyed => {
+                        let st = window.app_handle().state::<AppState>();
+                        if st
+                            .hotkeys_recording_suspended
+                            .swap(false, Ordering::SeqCst)
+                        {
+                            let s = st.settings.read().clone();
+                            let _ = modules::hotkeys::sync_hotkeys(
+                                window.app_handle(),
+                                &s.hotkeys,
+                                &s.modules,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            } else if window.label() == "capture-overlay" {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let state = window.app_handle().state::<AppState>();
+                        let was_region = state
+                            .capture_sessions
+                            .lock()
+                            .values()
+                            .any(|s| s.mode == "region");
+                        modules::capture::cleanup_all_capture_sessions(&state);
+                        let _ = window.emit("capture-session-reset", ());
+                        let _ = window.hide();
+                        if was_region {
+                            if let Some(bar) = window.app_handle().get_webview_window("recorder-bar")
+                            {
+                                let _ = bar.show();
+                                let _ = bar.set_focus();
+                            }
+                        }
+                    }
+                    WindowEvent::Destroyed => {
+                        let state = window.app_handle().state::<AppState>();
+                        modules::capture::cleanup_all_capture_sessions(&state);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            // Storage & Permissions
+            get_storage_init_status,
+            set_data_root,
+            get_storage_summary,
+            open_folder_in_explorer,
+            clean_folder,
+            list_temp_orphans,
+            discard_temp_file,
+            get_permissions,
+            open_permission_settings,
+            // Settings & Hotkeys
+            modules::settings::get_settings,
+            modules::settings::save_settings,
+            modules::settings::reset_default_hotkeys,
+            modules::settings::toggle_scroll_reverse,
+            modules::hotkeys::set_hotkeys_suspended,
+            modules::settings::set_window_always_on_top,
+            // Clipboard
+            modules::clipboard::list_clipboard_items,
+            modules::clipboard::copy_clipboard_item,
+            modules::clipboard::toggle_pin_clipboard_item,
+            modules::clipboard::delete_clipboard_item,
+            modules::clipboard::clear_clipboard_history,
+            modules::clipboard::clipboard_item_to_note,
+            // Notes
+            modules::notes::list_notes,
+            modules::notes::upsert_note,
+            modules::notes::add_note_attachment_from_path,
+            modules::notes::add_note_attachment_from_bytes,
+            modules::notes::delete_note_attachment,
+            modules::notes::soft_delete_note,
+            modules::notes::restore_note,
+            modules::notes::permanent_delete_note,
+            modules::notes::empty_note_trash,
+            // Reminders
+            modules::reminders::list_reminders,
+            modules::reminders::upsert_reminder,
+            modules::reminders::snooze_reminder,
+            modules::reminders::complete_reminder,
+            modules::reminders::delete_reminder,
+            // Capture, Pin, Native OCR
+            modules::capture::start_screenshot_capture,
+            modules::capture::pick_recording_region,
+            modules::capture::confirm_recording_region,
+            modules::capture::get_capture_session,
+            modules::capture::get_active_capture_session,
+            modules::capture::close_capture_session,
+            modules::capture::save_screenshot_crop,
+            modules::capture::open_pin_from_file,
+            modules::capture::close_pin_window,
+            modules::capture::run_native_ocr_on_base64,
+            modules::capture::run_native_ocr_on_file,
+            // Recording, Trim, Video Image Overlay & Export
+            modules::recorder::list_displays,
+            modules::recorder::list_audio_devices,
+            modules::recorder::open_recorder_bar,
+            modules::recorder::get_recording_state,
+            modules::recorder::start_recording,
+            modules::recorder::pause_recording,
+            modules::recorder::resume_recording,
+            modules::recorder::stop_recording,
+            modules::recorder::cancel_recording,
+            modules::recorder::get_recording_draft,
+            modules::recorder::open_media_editor,
+            modules::recorder::stage_overlay_image,
+            modules::recorder::export_recorded_media,
+            modules::recorder::finish_recording_editor,
+            modules::recorder::list_media_records,
+            modules::recorder::delete_media_record,
+            // Optional Extensions & Offline ASR
+            modules::asr::list_extensions,
+            modules::asr::download_extension,
+            modules::asr::uninstall_extension,
+            modules::asr::transcribe_media_record,
+            modules::asr::transcript_to_note,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building MortisBox")
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                // Keep tray resident when the last WebView window is destroyed to save RAM;
+                // explicit `app.exit(0)` (e.g. tray_quit) passes `Some(0)` and exits cleanly.
+                if code.is_none() {
+                    let close_to_tray = app_handle
+                        .try_state::<AppState>()
+                        .map(|st| st.settings.read().close_to_tray)
+                        .unwrap_or(true);
+                    if close_to_tray {
+                        api.prevent_exit();
+                    }
+                }
+            }
+            tauri::RunEvent::Exit => {
+                cleanup_on_exit(app_handle);
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                show_or_rebuild_main_window(app_handle);
+            }
+            _ => {}
+        });
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::parse_byte_range;
+
+    #[test]
+    fn parses_open_explicit_and_suffix_byte_ranges() {
+        assert_eq!(parse_byte_range("bytes=0-", 1000), Some((0, 999, true)));
+        assert_eq!(parse_byte_range("bytes=100-199", 1000), Some((100, 199, false)));
+        assert_eq!(parse_byte_range("bytes=500-9999", 1000), Some((500, 999, false)));
+        assert_eq!(parse_byte_range("bytes=-200", 1000), Some((800, 999, false)));
+        assert_eq!(parse_byte_range("bytes=-5000", 1000), Some((0, 999, false)));
+        assert_eq!(parse_byte_range("bytes=1000-", 1000), None);
+        assert_eq!(parse_byte_range("bytes=-0", 1000), None);
+        assert_eq!(parse_byte_range("bytes=0-", 0), None);
+    }
+}

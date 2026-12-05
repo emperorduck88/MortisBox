@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>MortisBox needs microphone access to record voice memos and add narration to screen recordings.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>MortisBox needs Screen Recording access for region screenshots, native offline OCR, high-FPS screen recording, and system audio capture.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>MortisBox uses Apple Events to support accessibility features and system shortcuts.</string>
+</dict>
+</plist>

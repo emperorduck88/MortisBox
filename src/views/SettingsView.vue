@@ -1,0 +1,535 @@
+<script setup lang="ts">
+import { onMounted, ref } from "vue";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { api } from "@/api/tauri";
+import { useI18n, type MessageKey } from "@/i18n";
+import { cloneSettings, useAppStore } from "@/stores/app";
+import { useToastStore } from "@/stores/toast";
+import { formatBytes } from "@/utils/format";
+import { playRingtone, RINGTONE_OPTIONS } from "@/utils/sound";
+import type {
+  BuiltinRingtone,
+  ExtensionStatus,
+  PermissionItem,
+  PlatformPermissions,
+} from "@/types/models";
+import AppButton from "@/components/ui/AppButton.vue";
+import AppIcon from "@/components/ui/AppIcon.vue";
+import AppSwitch from "@/components/ui/AppSwitch.vue";
+import HotkeyInput from "@/components/ui/HotkeyInput.vue";
+
+const appStore = useAppStore();
+const toast = useToastStore();
+const { t } = useI18n();
+
+const extensions = ref<ExtensionStatus[]>([]);
+const permissions = ref<PlatformPermissions | null>(null);
+const downloadingExt = ref<string | null>(null);
+
+function extName(ext: ExtensionStatus): string {
+  const key = `ext.${ext.id}.name` as MessageKey;
+  return ext.id === "ffmpeg" || ext.id === "asr_sensevoice" ? t(key) : ext.name;
+}
+
+function extDesc(ext: ExtensionStatus): string {
+  const key = `ext.${ext.id}.desc` as MessageKey;
+  return ext.id === "ffmpeg" || ext.id === "asr_sensevoice" ? t(key) : ext.description;
+}
+
+function permLabel(perm: PermissionItem): string {
+  if (perm.key === "ocr_language") return t("perm.ocr_language.label");
+  if (perm.key === "microphone") return t("perm.microphone.label");
+  if (perm.key === "screen_recording") return t("perm.screen_recording.label");
+  if (perm.key === "accessibility") return t("perm.accessibility.label");
+  return perm.label;
+}
+
+function permRequiredFor(perm: PermissionItem): string {
+  if (perm.key === "ocr_language") return t("perm.ocr_language.req");
+  if (perm.key === "microphone") return t("perm.microphone.req");
+  if (perm.key === "screen_recording") return t("perm.screen_recording.req");
+  if (perm.key === "accessibility") return t("perm.accessibility.req");
+  return perm.requiredFor;
+}
+
+function permHint(perm: PermissionItem): string {
+  if (perm.key === "ocr_language") {
+    return perm.granted ? t("perm.ocr_language.ok") : t("perm.ocr_language.hint");
+  }
+  if (perm.key === "microphone") {
+    return permissions.value?.platform === "macos"
+      ? t("perm.microphone.hintMac")
+      : t("perm.microphone.hint");
+  }
+  if (perm.key === "screen_recording") return t("perm.screen_recording.hint");
+  if (perm.key === "accessibility") return t("perm.accessibility.hint");
+  return perm.hint;
+}
+
+function ringtoneLabel(key: BuiltinRingtone): string {
+  return t(`ringtone.${key}.label` as MessageKey);
+}
+
+function ringtoneDesc(key: BuiltinRingtone): string {
+  return t(`ringtone.${key}.desc` as MessageKey);
+}
+
+async function loadMeta() {
+  try {
+    const [exts, perms] = await Promise.all([
+      api.listExtensions(),
+      api.getPermissions(),
+    ]);
+    extensions.value = exts;
+    permissions.value = perms;
+  } catch {
+    // ignore in browser preview
+  }
+}
+
+onMounted(() => {
+  void loadMeta();
+});
+
+async function commitSettings() {
+  try {
+    await appStore.updateSettings(cloneSettings(appStore.settings));
+    toast.success(t("settings.saved"));
+  } catch (err) {
+    toast.error(t("settings.saveFailed", { err: String(err) }));
+  }
+}
+
+async function toggleUnifiedRecorderModule(val: boolean) {
+  appStore.settings.modules.screenRecorder = val;
+  appStore.settings.modules.audioRecorder = val;
+  await commitSettings();
+}
+
+async function resetHotkeys() {
+  try {
+    appStore.settings = await api.resetDefaultHotkeys();
+    toast.success(t("settings.resetHotkeysDone"));
+  } catch {
+    appStore.settings.hotkeys = {
+      screenshot: "F1",
+      toggleMainWindow: "",
+      toggleScreenRecord: "",
+      toggleAudioRecord: "",
+      toggleScrollReverse: "",
+      togglePinsVisibility: "",
+      quickNote: "",
+      openClipboard: "",
+      paused: false,
+    };
+  }
+}
+
+async function pickCustomRingtone() {
+  try {
+    const file = await openFileDialog({
+      multiple: false,
+      filters: [{ name: t("settings.audioFileFilter"), extensions: ["mp3", "wav", "m4a", "ogg"] }],
+    });
+    if (!file || Array.isArray(file)) return;
+    appStore.settings.reminders.ringtone = "custom";
+    appStore.settings.reminders.customRingtonePath = file;
+    await commitSettings();
+  } catch (err) {
+    toast.error(t("settings.pickRingtoneFailed", { err: String(err) }));
+  }
+}
+
+async function handleDownloadExtension(id: "ffmpeg" | "asr_sensevoice") {
+  downloadingExt.value = id;
+  try {
+    await api.downloadExtension(id);
+    toast.success(t("settings.extDownloaded"));
+    await loadMeta();
+  } catch (err) {
+    toast.error(t("settings.extDownloadFailed", { err: String(err) }));
+  } finally {
+    downloadingExt.value = null;
+  }
+}
+
+async function handleUninstallExtension(id: "ffmpeg" | "asr_sensevoice") {
+  try {
+    await api.uninstallExtension(id);
+    toast.info(t("settings.extUninstalled"));
+    await loadMeta();
+  } catch (err) {
+    toast.error(t("settings.extUninstallFailed", { err: String(err) }));
+  }
+}
+</script>
+
+<template>
+  <div class="h-full overflow-y-auto space-y-4 pr-1 pb-6">
+    <h1 class="text-[20px] font-bold tracking-tight text-[var(--text-primary)]">
+      {{ t("settings.title") }}
+    </h1>
+
+    <!-- General & Startup -->
+    <section class="panel-card p-4.5 space-y-3.5">
+      <h3 class="text-[15px] font-semibold text-[var(--text-primary)]">
+        {{ t("settings.general") }}
+      </h3>
+
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.theme") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.themeDesc") }}
+          </div>
+        </div>
+        <select
+          v-model="appStore.settings.theme"
+          class="h-8.5 px-3 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px]"
+          @change="commitSettings"
+        >
+          <option value="system">{{ t("settings.themeSystem") }}</option>
+          <option value="dark">{{ t("settings.themeDark") }}</option>
+          <option value="light">{{ t("settings.themeLight") }}</option>
+        </select>
+      </div>
+
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.language") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.languageDesc") }}
+          </div>
+        </div>
+        <select
+          v-model="appStore.settings.language"
+          class="h-8.5 px-3 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px]"
+          @change="commitSettings"
+        >
+          <option value="zh">{{ t("settings.langZh") }}</option>
+          <option value="en">{{ t("settings.langEn") }}</option>
+        </select>
+      </div>
+
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.autostart") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.autostartDesc") }}</div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.launchAtStartup"
+          @update:model-value="commitSettings"
+        />
+      </div>
+
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.silentStartup") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.silentStartupDesc") }}</div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.silentStartup"
+          @update:model-value="commitSettings"
+        />
+      </div>
+
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.closeToTray") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.closeToTrayDesc") }}
+          </div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.closeToTray"
+          @update:model-value="commitSettings"
+        />
+      </div>
+    </section>
+
+    <!-- Hotkeys -->
+    <section class="panel-card p-4.5 space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-[15px] font-semibold">{{ t("settings.hotkeys") }}</h3>
+        <div class="flex items-center gap-3">
+          <label class="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
+            <AppSwitch
+              v-model="appStore.settings.hotkeys.paused"
+              @update:model-value="commitSettings"
+            />
+            {{ t("settings.pauseAllHotkeys") }}
+          </label>
+          <AppButton size="xs" @click="resetHotkeys">{{ t("settings.resetDefault") }}</AppButton>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkScreenshot") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.screenshot"
+            placeholder="F1"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkToggleMain") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.toggleMainWindow"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkToggleRecord") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.toggleScreenRecord"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div
+          v-if="appStore.supportsScrollReverse"
+          class="flex items-center justify-between gap-2 text-[13.5px]"
+        >
+          <span>{{ t("settings.hkScrollReverse") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.toggleScrollReverse"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkTogglePins") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.togglePinsVisibility"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkQuickNote") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.quickNote"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkOpenClipboard") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.openClipboard"
+            @update:model-value="commitSettings"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Clipboard (& macOS Scroll Reverse) -->
+    <section class="panel-card p-4.5 space-y-3.5">
+      <h3 class="text-[15px] font-semibold">
+        {{ appStore.supportsScrollReverse ? t("settings.clipboardAndMouse") : t("settings.clipboardSection") }}
+      </h3>
+
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.clipboardLimit") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.clipboardLimitDesc") }}
+          </div>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <input
+            v-model.number="appStore.settings.clipboard.maxItems"
+            type="range"
+            min="1"
+            max="50"
+            class="w-32 accent-[var(--accent)]"
+            @change="commitSettings"
+          />
+          <span class="w-8 text-right font-mono text-[14px] font-semibold">
+            {{ appStore.settings.clipboard.maxItems }}
+          </span>
+        </div>
+      </div>
+
+      <div
+        v-if="appStore.supportsScrollReverse"
+        class="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)]"
+      >
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.scrollReverse") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.scrollReverseDesc") }}</div>
+        </div>
+        <div class="flex items-center gap-3">
+          <label class="inline-flex items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)]">
+            <input
+              v-model="appStore.settings.scrollReverse.reverseHorizontal"
+              type="checkbox"
+              @change="commitSettings"
+            />
+            {{ t("settings.includeHorizontal") }}
+          </label>
+          <AppSwitch
+            v-model="appStore.settings.scrollReverse.enabled"
+            @update:model-value="commitSettings"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Reminder ringtone -->
+    <section class="panel-card p-4.5 space-y-3">
+      <h3 class="text-[15px] font-semibold">{{ t("settings.ringtone") }}</h3>
+      <div class="grid grid-cols-2 gap-2.5">
+        <div
+          v-for="opt in RINGTONE_OPTIONS"
+          :key="opt.key"
+          class="p-3 rounded-xl border cursor-pointer flex items-center justify-between gap-2 transition-colors"
+          :class="
+            appStore.settings.reminders.ringtone === opt.key
+              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+          "
+          @click="
+            opt.key === 'custom'
+              ? pickCustomRingtone()
+              : ((appStore.settings.reminders.ringtone = opt.key), commitSettings())
+          "
+        >
+          <div class="min-w-0">
+            <div class="text-[13.5px] font-semibold">{{ ringtoneLabel(opt.key) }}</div>
+            <div class="text-[12px] text-[var(--text-muted)] truncate mt-0.5">{{ ringtoneDesc(opt.key) }}</div>
+          </div>
+          <button
+            type="button"
+            class="p-1.5 rounded-lg hover:bg-black/15 cursor-pointer shrink-0"
+            :title="t('settings.previewSound')"
+            @click.stop="
+              playRingtone(opt.key, appStore.settings.reminders.customRingtonePath)
+            "
+          >
+            <AppIcon name="volume" :size="15" />
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modular switches -->
+    <section class="panel-card p-4.5 space-y-3">
+      <h3 class="text-[15px] font-semibold">{{ t("settings.modules") }}</h3>
+      <div class="grid grid-cols-2 gap-2.5 text-[13.5px]">
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modScreenshot") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.screenshot" @update:model-value="commitSettings" />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modRecorder") }}</span>
+          <AppSwitch
+            :model-value="appStore.settings.modules.screenRecorder || appStore.settings.modules.audioRecorder"
+            @update:model-value="toggleUnifiedRecorderModule"
+          />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modClipboard") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.clipboard" @update:model-value="commitSettings" />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modNotes") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.notes" @update:model-value="commitSettings" />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modReminders") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.reminders" @update:model-value="commitSettings" />
+        </label>
+      </div>
+    </section>
+
+    <!-- Optional On-Demand Extensions (FFmpeg & SenseVoice ASR) -->
+    <section class="panel-card p-4.5 space-y-3">
+      <div>
+        <h3 class="text-[15px] font-semibold">{{ t("settings.extensions") }}</h3>
+        <p class="text-[12.5px] text-[var(--text-muted)] mt-0.5">
+          {{ t("settings.extensionsDesc") }}
+        </p>
+      </div>
+      <div
+        v-for="ext in extensions"
+        :key="ext.id"
+        class="p-3.5 rounded-xl bg-[var(--bg-elevated)] flex items-center justify-between gap-4"
+      >
+        <div class="min-w-0">
+          <div class="text-[14px] font-semibold flex items-center gap-2">
+            <span>{{ extName(ext) }}</span>
+            <span
+              class="px-2 py-0.5 rounded-md text-[11.5px] font-medium"
+              :class="
+                ext.installed
+                  ? 'bg-[var(--success)]/15 text-[var(--success)]'
+                  : 'bg-[var(--bg-hover)] text-[var(--text-muted)]'
+              "
+            >
+              {{
+                ext.installed
+                  ? t("settings.installed", { size: formatBytes(ext.byteSize) })
+                  : t("settings.approxMb", { mb: ext.estimatedDownloadMb })
+              }}
+            </span>
+          </div>
+          <div class="text-[12.5px] text-[var(--text-muted)] mt-1 leading-relaxed">{{ extDesc(ext) }}</div>
+        </div>
+        <div class="shrink-0">
+          <AppButton
+            v-if="!ext.installed"
+            size="xs"
+            variant="primary"
+            :disabled="downloadingExt === ext.id"
+            @click="handleDownloadExtension(ext.id)"
+          >
+            <AppIcon name="download" :size="13" />
+            {{ downloadingExt === ext.id ? t("settings.downloading") : t("settings.download") }}
+          </AppButton>
+          <AppButton
+            v-else
+            size="xs"
+            variant="danger"
+            @click="handleUninstallExtension(ext.id)"
+          >
+            {{ t("settings.uninstall") }}
+          </AppButton>
+        </div>
+      </div>
+    </section>
+
+    <!-- Platform permissions checklist -->
+    <section v-if="permissions" class="panel-card p-4.5 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <h3 class="text-[15px] font-semibold">
+          {{ t("settings.permissions", { platform: permissions.platform === "macos" ? "macOS" : "Windows" }) }}
+        </h3>
+        <AppButton size="xs" variant="ghost" @click="loadMeta">{{ t("common.refresh") }}</AppButton>
+      </div>
+      <div
+        v-for="perm in permissions.items"
+        :key="perm.key"
+        class="p-3 rounded-xl bg-[var(--bg-elevated)] flex items-center justify-between gap-3"
+      >
+        <div>
+          <div class="text-[13.5px] font-semibold flex items-center gap-2">
+            <span
+              class="w-2.5 h-2.5 rounded-full"
+              :class="perm.granted ? 'bg-[var(--success)]' : 'bg-[var(--warning)]'"
+            />
+            <span>{{ permLabel(perm) }}</span>
+            <span class="text-[12px] font-normal text-[var(--text-muted)]">
+              {{ t("settings.usedFor", { purpose: permRequiredFor(perm) }) }}
+            </span>
+          </div>
+          <div class="text-[12.5px] text-[var(--text-muted)] mt-1">{{ permHint(perm) }}</div>
+        </div>
+        <AppButton
+          v-if="!perm.granted"
+          size="xs"
+          @click="api.openPermissionSettings(perm.key)"
+        >
+          {{ t("settings.grant") }}
+        </AppButton>
+      </div>
+    </section>
+  </div>
+</template>

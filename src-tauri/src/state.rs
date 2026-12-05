@@ -1,0 +1,76 @@
+use crate::models::{AppSettings, CaptureSessionPayload, RecordingDraft, RecordingState};
+use crate::platform::{ActiveRecorderHandle, ScrollReverserHandle};
+use crate::storage::db::Database;
+use crate::storage::StorageManager;
+use parking_lot::{Mutex, RwLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+static BACKEND_IS_ENGLISH: AtomicBool = AtomicBool::new(false);
+
+pub fn set_backend_language(lang: &str) {
+    BACKEND_IS_ENGLISH.store(lang == "en", Ordering::Relaxed);
+}
+
+pub fn is_english() -> bool {
+    BACKEND_IS_ENGLISH.load(Ordering::Relaxed)
+}
+
+pub fn tr<'a>(zh: &'a str, en: &'a str) -> &'a str {
+    if is_english() {
+        en
+    } else {
+        zh
+    }
+}
+
+pub struct AppState {
+    pub storage: RwLock<StorageManager>,
+    pub db: RwLock<Arc<Database>>,
+    pub settings: RwLock<AppSettings>,
+    pub capture_sessions: Mutex<HashMap<String, CaptureSessionPayload>>,
+    /// Transient in-memory screenshot buffer (cleared to 0 bytes as soon as capture closes)
+    pub capture_image_cache: Mutex<HashMap<String, (Vec<u8>, &'static str)>>,
+    pub recording_state: Mutex<RecordingState>,
+    pub active_recorder: Mutex<Option<Box<dyn ActiveRecorderHandle>>>,
+    pub recording_drafts: Mutex<HashMap<String, RecordingDraft>>,
+    pub scroll_reverser: Mutex<Option<Box<dyn ScrollReverserHandle>>>,
+    pub clipboard_self_write: AtomicBool,
+    pub pins_hidden: AtomicBool,
+    pub hotkeys_recording_suspended: AtomicBool,
+    pub tray_scroll_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
+    pub tray_pause_hk_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
+    pub reminder_notify: Arc<tokio::sync::Notify>,
+}
+
+impl AppState {
+    pub fn new() -> Result<Self, String> {
+        let storage = StorageManager::init();
+        let db = Arc::new(Database::open(&storage.db_path())?);
+        let settings = crate::modules::settings::load_settings_from_disk(&storage.settings_path());
+        set_backend_language(&settings.language);
+
+        Ok(Self {
+            storage: RwLock::new(storage),
+            db: RwLock::new(db),
+            settings: RwLock::new(settings),
+            capture_sessions: Mutex::new(HashMap::new()),
+            capture_image_cache: Mutex::new(HashMap::new()),
+            recording_state: Mutex::new(RecordingState::default()),
+            active_recorder: Mutex::new(None),
+            recording_drafts: Mutex::new(HashMap::new()),
+            scroll_reverser: Mutex::new(None),
+            clipboard_self_write: AtomicBool::new(false),
+            pins_hidden: AtomicBool::new(false),
+            hotkeys_recording_suspended: AtomicBool::new(false),
+            tray_scroll_item: Mutex::new(None),
+            tray_pause_hk_item: Mutex::new(None),
+            reminder_notify: Arc::new(tokio::sync::Notify::new()),
+        })
+    }
+
+    pub fn db(&self) -> Arc<Database> {
+        self.db.read().clone()
+    }
+}

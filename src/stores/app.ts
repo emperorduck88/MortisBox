@@ -1,0 +1,210 @@
+import { defineStore } from "pinia";
+import { ref, watch } from "vue";
+import { api, isTauriEnv, safeListen } from "@/api/tauri";
+import { setLocale } from "@/i18n";
+import type {
+  AppSettings,
+  RecordingState,
+  StorageInitStatus,
+  TempOrphanItem,
+} from "@/types/models";
+
+export type NavTab =
+  | "clipboard"
+  | "notes"
+  | "reminders"
+  | "media"
+  | "storage"
+  | "settings";
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  theme: "system",
+  language: "zh",
+  launchAtStartup: false,
+  silentStartup: true,
+  closeToTray: true,
+  alwaysOnTop: false,
+  modules: {
+    screenshot: true,
+    screenRecorder: true,
+    audioRecorder: true,
+    clipboard: true,
+    notes: true,
+    reminders: true,
+    scrollReverse: true,
+  },
+  hotkeys: {
+    screenshot: "F1",
+    toggleMainWindow: "",
+    toggleScreenRecord: "",
+    toggleAudioRecord: "",
+    toggleScrollReverse: "",
+    togglePinsVisibility: "",
+    quickNote: "",
+    openClipboard: "",
+    paused: false,
+  },
+  clipboard: {
+    maxItems: 20,
+    paused: false,
+    maxImageMb: 20,
+  },
+  recorder: {
+    defaultResolution: "native",
+    defaultFps: 60,
+    recordSystemAudio: true,
+    recordMicAudio: false,
+    micDeviceId: "default",
+    countdownSeconds: 3,
+    audioFormat: "m4a",
+  },
+  scrollReverse: {
+    enabled: false,
+    reverseHorizontal: false,
+    mouseOnly: true,
+  },
+  reminders: {
+    ringtone: "crystal",
+    customRingtonePath: "",
+    soundEnabled: true,
+    defaultSnoozeMinutes: 10,
+  },
+};
+
+export function cloneSettings(source: AppSettings): AppSettings {
+  return JSON.parse(JSON.stringify(source)) as AppSettings;
+}
+
+export const useAppStore = defineStore("app", () => {
+  const isMacOS = ref(
+    typeof navigator !== "undefined" &&
+      /mac/i.test(navigator.platform || navigator.userAgent)
+  );
+  const supportsScrollReverse = ref(isMacOS.value);
+  const activeTab = ref<NavTab>("clipboard");
+  const settings = ref<AppSettings>(cloneSettings(DEFAULT_SETTINGS));
+  const storageInit = ref<StorageInitStatus | null>(null);
+  const tempOrphans = ref<TempOrphanItem[]>([]);
+  const recordingState = ref<RecordingState>({
+    active: false,
+    paused: false,
+    mode: null,
+    sessionId: null,
+    elapsedMs: 0,
+    rmsLevel: 0,
+    width: 0,
+    height: 0,
+    fps: 0,
+  });
+
+  function applyTheme(mode: AppSettings["theme"]) {
+    const root = document.documentElement;
+    if (mode === "system") {
+      const prefersLight = window.matchMedia(
+        "(prefers-color-scheme: light)"
+      ).matches;
+      root.dataset.theme = prefersLight ? "light" : "dark";
+    } else {
+      root.dataset.theme = mode;
+    }
+  }
+
+  watch(
+    () => settings.value.theme,
+    (mode) => applyTheme(mode),
+    { immediate: true }
+  );
+
+  watch(
+    () => settings.value.language,
+    (lang) => setLocale(lang),
+    { immediate: true }
+  );
+
+  if (typeof window !== "undefined" && window.matchMedia) {
+    window
+      .matchMedia("(prefers-color-scheme: light)")
+      .addEventListener("change", () => {
+        if (settings.value.theme === "system") {
+          applyTheme("system");
+        }
+      });
+  }
+
+  async function bootstrap() {
+    try {
+      const [initStatus, loadedSettings, recState, orphans] =
+        await Promise.all([
+          api.getStorageInitStatus(),
+          api.getSettings(),
+          api.getRecordingState(),
+          api.listTempOrphans(),
+        ]);
+      storageInit.value = initStatus;
+      settings.value = loadedSettings;
+      recordingState.value = recState;
+      tempOrphans.value = orphans;
+      applyTheme(loadedSettings.theme);
+      setLocale(loadedSettings.language);
+    } catch {
+      // Allow browser preview mode without crashing
+      applyTheme(settings.value.theme);
+      setLocale(settings.value.language);
+    }
+
+    await safeListen<AppSettings>("settings-changed", (updated) => {
+      settings.value = updated;
+    });
+    await safeListen<RecordingState>("recording-state", (state) => {
+      recordingState.value = state;
+    });
+    await safeListen<NavTab>("navigate-tab", (tab) => {
+      activeTab.value = tab;
+    });
+  }
+
+  async function updateSettings(next: AppSettings) {
+    const plain = cloneSettings(next);
+    settings.value = plain;
+    if (!isTauriEnv()) {
+      return;
+    }
+    settings.value = await api.saveSettings(plain);
+  }
+
+  async function toggleScrollReverse() {
+    const next = !settings.value.scrollReverse.enabled;
+    settings.value.scrollReverse.enabled = next;
+    try {
+      const confirmed = await api.toggleScrollReverse(next);
+      settings.value.scrollReverse.enabled = confirmed;
+    } catch {
+      // ignore in browser preview
+    }
+  }
+
+  async function toggleAlwaysOnTop() {
+    const next = !settings.value.alwaysOnTop;
+    settings.value.alwaysOnTop = next;
+    try {
+      await api.setWindowAlwaysOnTop(next);
+      await api.saveSettings(cloneSettings(settings.value));
+    } catch {
+      // ignore in browser preview
+    }
+  }
+
+  return {
+    isMacOS,
+    supportsScrollReverse,
+    activeTab,
+    settings,
+    storageInit,
+    tempOrphans,
+    recordingState,
+    bootstrap,
+    updateSettings,
+    toggleScrollReverse,
+    toggleAlwaysOnTop,
+  };
+});
