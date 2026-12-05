@@ -196,15 +196,15 @@ jobs:
           if (-not (Test-Path $exePath)) {
             throw "Compiled executable not found at $exePath"
           }
-          Copy-Item $exePath (Join-Path $stageDir "MortisBox.exe")
-          Copy-Item "LICENSE" (Join-Path $stageDir "LICENSE")
-          Copy-Item "THIRD_PARTY_NOTICES.md" (Join-Path $stageDir "THIRD_PARTY_NOTICES.md")
+          $portableExe = Join-Path $stageDir "MortisBox.exe"
+          Copy-Item $exePath $portableExe
 
           $zipName = "MortisBox_${version}_x64-portable.zip"
           $zipPath = Join-Path $env:RUNNER_TEMP $zipName
           if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-          Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+          Compress-Archive -Path $portableExe -DestinationPath $zipPath -CompressionLevel Optimal
 
+          "exe_path=$portableExe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -251,9 +251,9 @@ jobs:
             });
             core.info(`Uploaded ${name} to release #${release_id}`);
 
-      - name: Upload Windows portable zip workflow artifact
+      - name: Upload Windows portable workflow artifact
         if: matrix.is_windows && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v6
         with:
           name: windows-x64-portable
-          path: ${{ steps.portable.outputs.zip_path }}
+          path: ${{ steps.portable.outputs.exe_path }}
