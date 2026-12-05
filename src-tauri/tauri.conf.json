@@ -36,6 +36,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Utility",
+    "publisher": "emperorduck",
+    "copyright": "Copyright (c) 2026 emperorduck",
+    "shortDescription": "Lightweight local-first cross-platform desktop utility hub",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -43,6 +47,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true
+      }
+    },
     "macOS": {
       "minimumSystemVersion": "12.3",
       "infoPlist": "Info.plist"

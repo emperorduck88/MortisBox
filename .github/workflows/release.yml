@@ -1,0 +1,259 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  create-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.release.outputs.result }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Verify version consistency
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          TAG_VER="${TAG#v}"
+          BASE_VER="${TAG_VER%%-*}"
+
+          PKG_VER=$(node -p "require('./package.json').version")
+          TAURI_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          CARGO_VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
+
+          echo "Tag: ${TAG} (version: ${TAG_VER})"
+          echo "package.json: ${PKG_VER}"
+          echo "tauri.conf.json: ${TAURI_VER}"
+          echo "Cargo.toml: ${CARGO_VER}"
+
+          if [ "${PKG_VER}" != "${TAURI_VER}" ] || [ "${PKG_VER}" != "${CARGO_VER}" ]; then
+            echo "::error::Version mismatch across package.json (${PKG_VER}), src-tauri/tauri.conf.json (${TAURI_VER}), and src-tauri/Cargo.toml (${CARGO_VER})."
+            exit 1
+          fi
+
+          if [ "${PKG_VER}" != "${TAG_VER}" ] && [ "${PKG_VER}" != "${BASE_VER}" ]; then
+            echo "::error::Tag ${TAG} does not match project version ${PKG_VER}."
+            exit 1
+          fi
+
+      - name: Create or reuse draft GitHub release
+        id: release
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const tag = context.ref.replace('refs/tags/', '');
+            const prerelease = tag.includes('-');
+            const { owner, repo } = context.repo;
+
+            const { data: releases } = await github.rest.repos.listReleases({
+              owner,
+              repo,
+              per_page: 50,
+            });
+
+            const existingDraft = releases.find(
+              (r) => r.draft && r.tag_name === tag
+            );
+            if (existingDraft) {
+              core.info(`Reusing existing draft release #${existingDraft.id} for ${tag}`);
+              return existingDraft.id;
+            }
+
+            let generatedNotes = '';
+            try {
+              const { data: notes } = await github.rest.repos.generateReleaseNotes({
+                owner,
+                repo,
+                tag_name: tag,
+              });
+              generatedNotes = notes.body ? `\n\n---\n\n${notes.body}` : '';
+            } catch (err) {
+              core.warning(`Could not auto-generate release notes: ${err.message}`);
+            }
+
+            const intro = [
+              `## MortisBox ${tag}`,
+              '',
+              '### Downloads / 安装包说明',
+              '- **Windows (x64 Installer)**: `*-setup.exe` (NSIS, English / 简体中文) or `*.msi`',
+              '- **Windows (x64 Portable / 绿色便携版)**: `*-x64-portable.zip` — extract to any writable folder and run `MortisBox.exe` (`MortisBoxData/` is created alongside the executable)',
+              '- **macOS (Apple Silicon M1/M2/M3/M4, Experimental)**: `*_aarch64.dmg` (macOS 12.3+)',
+              '- **macOS (Intel x64, Experimental)**: `*_x64.dmg` (macOS 12.3+)',
+              '',
+              '> **Unsigned Build Notice / 未签名提示**: Releases are currently unsigned.',
+              '> - **Windows**: If SmartScreen prompts, click **More info → Run anyway** (更多信息 → 仍要运行).',
+              '> - **macOS**: If Gatekeeper blocks opening the app, right-click `MortisBox.app` → **Open**, or run `xattr -cr /Applications/MortisBox.app` in Terminal.',
+            ].join('\n');
+
+            const { data: created } = await github.rest.repos.createRelease({
+              owner,
+              repo,
+              tag_name: tag,
+              name: `MortisBox ${tag}`,
+              body: `${intro}${generatedNotes}`,
+              draft: true,
+              prerelease,
+            });
+
+            core.info(`Created draft release #${created.id} for ${tag}`);
+            return created.id;
+
+  build-tauri:
+    needs: create-release
+    if: ${{ !failure() && !cancelled() }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            platform: windows-latest
+            rust_target: ''
+            tauri_args: ''
+            is_windows: true
+            is_macos: false
+          - name: macOS Apple Silicon (arm64)
+            platform: macos-latest
+            rust_target: aarch64-apple-darwin
+            tauri_args: --bundles dmg --target aarch64-apple-darwin
+            is_windows: false
+            is_macos: true
+          - name: macOS Intel (x64)
+            platform: macos-latest
+            rust_target: x86_64-apple-darwin
+            tauri_args: --bundles dmg --target x86_64-apple-darwin
+            is_windows: false
+            is_macos: true
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: ${{ matrix.rust_target || 'native' }}
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Tauri bundles
+        id: tauri_build
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MACOSX_DEPLOYMENT_TARGET: '12.3'
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          releaseDraft: ${{ github.event_name == 'push' }}
+          uploadUpdaterJson: false
+          uploadWorkflowArtifacts: ${{ github.event_name == 'workflow_dispatch' }}
+          retryAttempts: 2
+          args: ${{ matrix.tauri_args }}
+
+      - name: Package Windows portable zip
+        if: matrix.is_windows
+        id: portable
+        shell: pwsh
+        run: |
+          $version = "${{ steps.tauri_build.outputs.appVersion }}"
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          }
+          $stageDir = Join-Path $env:RUNNER_TEMP "MortisBox-portable"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          New-Item -ItemType Directory -Path $stageDir | Out-Null
+
+          $exePath = "src-tauri/target/release/mortisbox.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Compiled executable not found at $exePath"
+          }
+          Copy-Item $exePath (Join-Path $stageDir "MortisBox.exe")
+          Copy-Item "LICENSE" (Join-Path $stageDir "LICENSE")
+          Copy-Item "THIRD_PARTY_NOTICES.md" (Join-Path $stageDir "THIRD_PARTY_NOTICES.md")
+
+          $zipName = "MortisBox_${version}_x64-portable.zip"
+          $zipPath = Join-Path $env:RUNNER_TEMP $zipName
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload Windows portable zip to draft release
+        if: matrix.is_windows && github.event_name == 'push'
+        uses: actions/github-script@v8
+        env:
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          ZIP_NAME: ${{ steps.portable.outputs.zip_name }}
+          ZIP_PATH: ${{ steps.portable.outputs.zip_path }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const { owner, repo } = context.repo;
+            const release_id = Number(process.env.RELEASE_ID);
+            const name = process.env.ZIP_NAME;
+            const data = fs.readFileSync(process.env.ZIP_PATH);
+
+            const { data: assets } = await github.rest.repos.listReleaseAssets({
+              owner,
+              repo,
+              release_id,
+              per_page: 100,
+            });
+            const existing = assets.find((a) => a.name === name);
+            if (existing) {
+              await github.rest.repos.deleteReleaseAsset({
+                owner,
+                repo,
+                asset_id: existing.id,
+              });
+            }
+
+            await github.rest.repos.uploadReleaseAsset({
+              owner,
+              repo,
+              release_id,
+              name,
+              data,
+              headers: {
+                'content-type': 'application/zip',
+                'content-length': data.length,
+              },
+            });
+            core.info(`Uploaded ${name} to release #${release_id}`);
+
+      - name: Upload Windows portable zip workflow artifact
+        if: matrix.is_windows && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64-portable
+          path: ${{ steps.portable.outputs.zip_path }}
