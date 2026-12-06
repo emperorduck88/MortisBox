@@ -6,3 +6,4 @@ pub mod notes;
 pub mod recorder;
 pub mod reminders;
 pub mod settings;
+pub mod updater;

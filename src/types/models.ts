@@ -380,3 +380,30 @@ export interface PlatformPermissions {
   platform: "windows" | "macos" | "linux";
   items: PermissionItem[];
 }
+
+export type UpdateStage =
+  | "idle"
+  | "checking"
+  | "available"
+  | "up_to_date"
+  | "downloading"
+  | "extracting"
+  | "installing"
+  | "error";
+
+export interface UpdateStatus {
+  currentVersion: string;
+  latestVersion: string | null;
+  latestTag: string | null;
+  hasUpdate: boolean;
+  badgeVisible: boolean;
+  checking: boolean;
+  updating: boolean;
+  downloadPercent: number;
+  stage: UpdateStage;
+  errorMessage: string | null;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  installKind: "windows_portable" | "windows_installer" | "macos_app" | "unsupported";
+  lastCheckedAt: number | null;
+}

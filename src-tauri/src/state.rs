@@ -1,5 +1,6 @@
 use crate::models::{
     AppSettings, CaptureSessionPayload, ClipboardUrlPopupState, RecordingDraft, RecordingState,
+    UpdateStatus,
 };
 use crate::platform::{ActiveRecorderHandle, ScrollReverserHandle};
 use crate::storage::db::Database;
@@ -54,6 +55,10 @@ pub struct AppState {
     pub latest_clipboard_url: Mutex<Option<Option<String>>>,
     /// Active payload for the bottom-right clipboard URL quick-open popup
     pub url_popup_state: Mutex<Option<ClipboardUrlPopupState>>,
+    /// Cached application version / update check state across window rebuilds
+    pub update_status: Mutex<UpdateStatus>,
+    /// Release tag whose sidebar red-dot badge has already been dismissed in this session
+    pub update_badge_dismissed_tag: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -83,6 +88,8 @@ impl AppState {
             reminder_notify: Arc::new(tokio::sync::Notify::new()),
             latest_clipboard_url: Mutex::new(None),
             url_popup_state: Mutex::new(None),
+            update_status: Mutex::new(crate::modules::updater::default_update_status()),
+            update_badge_dismissed_tag: Mutex::new(None),
         })
     }
 

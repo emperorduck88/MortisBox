@@ -625,3 +625,22 @@ pub struct PlatformPermissions {
     pub platform: String,
     pub items: Vec<PermissionItem>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub latest_tag: Option<String>,
+    pub has_update: bool,
+    pub badge_visible: bool,
+    pub checking: bool,
+    pub updating: bool,
+    pub download_percent: f32,
+    pub stage: String,
+    pub error_message: Option<String>,
+    pub release_url: String,
+    pub download_url: Option<String>,
+    pub install_kind: String,
+    pub last_checked_at: Option<i64>,
+}

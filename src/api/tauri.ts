@@ -23,6 +23,7 @@ import type {
   StorageInitStatus,
   StorageSummary,
   TempOrphanItem,
+  UpdateStatus,
 } from "@/types/models";
 
 export const isTauriEnv = (): boolean =>
@@ -323,4 +324,10 @@ export const api = {
     safeInvoke<MediaRecord>("transcribe_media_record", { mediaId }),
   transcriptToNote: (mediaId: string) =>
     safeInvoke<NoteItem>("transcript_to_note", { mediaId }),
+
+  // App Updates
+  getUpdateStatus: () => safeInvoke<UpdateStatus>("get_update_status"),
+  dismissUpdateBadge: () => safeInvoke<UpdateStatus>("dismiss_update_badge"),
+  checkForUpdates: () => safeInvoke<UpdateStatus>("check_for_updates"),
+  installLatestUpdate: () => safeInvoke<void>("install_latest_update"),
 };

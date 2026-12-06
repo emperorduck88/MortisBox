@@ -797,6 +797,7 @@ pub fn run() {
             // Start ultra-low-footprint background listeners
             modules::clipboard::start_clipboard_watcher(handle.clone());
             modules::reminders::start_reminder_scheduler(handle.clone());
+            modules::updater::spawn_startup_update_check(handle.clone());
 
             // Lazily pre-warm hidden capture overlay so even the very first F1 press opens in < 50ms
             if settings.modules.screenshot {
@@ -965,6 +966,11 @@ pub fn run() {
             modules::asr::uninstall_extension,
             modules::asr::transcribe_media_record,
             modules::asr::transcript_to_note,
+            // App Updates
+            modules::updater::get_update_status,
+            modules::updater::dismiss_update_badge,
+            modules::updater::check_for_updates,
+            modules::updater::install_latest_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MortisBox")

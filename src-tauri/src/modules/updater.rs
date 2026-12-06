@@ -1,0 +1,819 @@
+use crate::models::UpdateStatus;
+use crate::state::{tr, AppState};
+use chrono::Utc;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+use uuid::Uuid;
+
+const REPO_SLUG: &str = "emperorduck88/MortisBox";
+const LATEST_RELEASE_PAGE: &str = "https://github.com/emperorduck88/MortisBox/releases/latest";
+
+pub fn current_app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+pub fn default_update_status() -> UpdateStatus {
+    UpdateStatus {
+        current_version: current_app_version().to_string(),
+        latest_version: None,
+        latest_tag: None,
+        has_update: false,
+        badge_visible: false,
+        checking: false,
+        updating: false,
+        download_percent: 0.0,
+        stage: "idle".to_string(),
+        error_message: None,
+        release_url: LATEST_RELEASE_PAGE.to_string(),
+        download_url: None,
+        install_kind: detect_install_kind().to_string(),
+        last_checked_at: None,
+    }
+}
+
+pub fn detect_install_kind() -> &'static str {
+    #[cfg(windows)]
+    {
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(exe_dir) = exe_path.parent() {
+                // NSIS installer places uninstall.exe right beside MortisBox.exe
+                if exe_dir.join("uninstall.exe").is_file() {
+                    return "windows_installer";
+                }
+                // Check writability of exe directory (MSI / Program Files is read-only)
+                let probe = exe_dir.join(".mortisbox_update_probe");
+                if fs::write(&probe, b"ok").is_ok() {
+                    let _ = fs::remove_file(&probe);
+                    return "windows_portable";
+                }
+                return "windows_installer";
+            }
+        }
+        "windows_portable"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if resolve_macos_app_bundle().is_some() {
+            "macos_app"
+        } else {
+            "unsupported"
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        "unsupported"
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_app_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    for anc in exe.ancestors() {
+        if anc.extension().and_then(|e| e.to_str()) == Some("app") {
+            return Some(anc.to_path_buf());
+        }
+    }
+    None
+}
+
+fn parse_tag_from_location(location: &str) -> Option<String> {
+    let trimmed = location.trim();
+    let (_, after_tag) = trimmed.rsplit_once("/tag/")?;
+    let clean = after_tag
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+fn parse_semver(raw: &str) -> Option<((u64, u64, u64), Option<String>)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let (core, pre) = match trimmed.split_once('-') {
+        Some((c, p)) => (c, Some(p.to_string())),
+        None => (trimmed, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some(((major, minor, patch), pre))
+}
+
+/// Returns true if `latest` is strictly newer than `current` using semantic version rules.
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    let (Some((cur_core, cur_pre)), Some((lat_core, lat_pre))) =
+        (parse_semver(current), parse_semver(latest))
+    else {
+        return false;
+    };
+    if lat_core != cur_core {
+        return lat_core > cur_core;
+    }
+    match (cur_pre, lat_pre) {
+        // Stable release is newer than a pre-release of the same core version
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => false,
+        (Some(c), Some(l)) => l > c,
+    }
+}
+
+fn build_download_url(tag: &str, install_kind: &str) -> Option<String> {
+    let tag_ver = tag.trim_start_matches(['v', 'V']);
+    let asset_ver = tag_ver.split('-').next().unwrap_or(tag_ver);
+    if asset_ver.is_empty() {
+        return None;
+    }
+    let asset_name = match install_kind {
+        "windows_portable" => format!("MortisBox_{asset_ver}_x64-portable.zip"),
+        "windows_installer" => format!("MortisBox_{asset_ver}_x64-setup.exe"),
+        "macos_app" => {
+            let arch = if cfg!(target_arch = "aarch64") {
+                "aarch64"
+            } else {
+                "x64"
+            };
+            format!("MortisBox_{asset_ver}_{arch}.dmg")
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "https://github.com/{REPO_SLUG}/releases/download/{tag}/{asset_name}"
+    ))
+}
+
+/// Resolve the latest release tag via GitHub's web 302 redirect (zero API calls, no 60/hr rate limit).
+async fn fetch_latest_release_tag() -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(12))
+        .user_agent(format!("MortisBox/{}", current_app_version()))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    // Try lightweight HEAD first; fall back to GET (still no redirect) if a proxy blocks HEAD
+    let resp = match client.head(LATEST_RELEASE_PAGE).send().await {
+        Ok(r) if r.headers().contains_key(reqwest::header::LOCATION) => r,
+        _ => client
+            .get(LATEST_RELEASE_PAGE)
+            .send()
+            .await
+            .map_err(|e| format!("{}: {e}", tr("无法连接 GitHub 检查更新", "Failed to reach GitHub")))?,
+    };
+
+    if let Some(loc) = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(tag) = parse_tag_from_location(loc) {
+            return Ok(tag);
+        }
+    }
+
+    Err(tr(
+        "未能解析最新版本号，请稍后重试",
+        "Could not resolve latest release version, please retry later",
+    )
+    .to_string())
+}
+
+fn emit_update_status(app: &AppHandle, status: &UpdateStatus) {
+    let _ = app.emit("update-status-changed", status);
+}
+
+/// Spawn a silent one-shot background update check shortly after startup.
+pub fn spawn_startup_update_check(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = run_update_check(&app, true).await;
+    });
+}
+
+async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus, String> {
+    let state = app.state::<AppState>();
+    {
+        let mut st = state.update_status.lock();
+        if st.updating || st.checking {
+            return Ok(st.clone());
+        }
+        st.checking = true;
+        st.stage = "checking".to_string();
+        st.error_message = None;
+        let snapshot = st.clone();
+        drop(st);
+        emit_update_status(app, &snapshot);
+    }
+
+    let result = fetch_latest_release_tag().await;
+    let now = Utc::now().timestamp_millis();
+
+    let mut st = state.update_status.lock();
+    st.checking = false;
+    st.last_checked_at = Some(now);
+
+    match result {
+        Ok(tag) => {
+            let latest_ver = tag.trim_start_matches(['v', 'V']).to_string();
+            let has_update = is_newer_version(&st.current_version, &latest_ver);
+            let install_kind = detect_install_kind().to_string();
+            st.latest_tag = Some(tag.clone());
+            st.latest_version = Some(latest_ver);
+            st.has_update = has_update;
+            st.install_kind = install_kind.clone();
+            st.release_url = format!("https://github.com/{REPO_SLUG}/releases/tag/{tag}");
+            st.download_url = if has_update {
+                build_download_url(&tag, &install_kind)
+            } else {
+                None
+            };
+            st.error_message = None;
+            st.stage = if has_update {
+                "available".to_string()
+            } else {
+                "up_to_date".to_string()
+            };
+
+            if has_update {
+                let dismissed = state.update_badge_dismissed_tag.lock().clone();
+                if silent {
+                    st.badge_visible = dismissed.as_deref() != Some(tag.as_str());
+                } else {
+                    // User manually triggered check inside Settings; badge stays hidden
+                    *state.update_badge_dismissed_tag.lock() = Some(tag);
+                    st.badge_visible = false;
+                }
+            } else {
+                st.badge_visible = false;
+            }
+
+            let snapshot = st.clone();
+            drop(st);
+            emit_update_status(app, &snapshot);
+            Ok(snapshot)
+        }
+        Err(err) => {
+            if silent {
+                st.stage = if st.has_update {
+                    "available".to_string()
+                } else {
+                    "idle".to_string()
+                };
+                st.error_message = None;
+            } else {
+                st.stage = "error".to_string();
+                st.error_message = Some(err.clone());
+            }
+            let snapshot = st.clone();
+            drop(st);
+            emit_update_status(app, &snapshot);
+            if silent {
+                Ok(snapshot)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+async fn download_to_file_with_progress(
+    app: &AppHandle,
+    url: &str,
+    dest: &Path,
+) -> Result<u64, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300))
+        .user_agent(format!("MortisBox/{}", current_app_version()))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("{}: {e}", tr("下载更新包失败", "Failed to download update")))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "{} (HTTP {})",
+            tr("下载更新包失败", "Failed to download update"),
+            resp.status().as_u16()
+        ));
+    }
+
+    let total = resp.content_length();
+    let mut file = File::create(dest).map_err(|e| e.to_string())?;
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+    let mut last_pct: f32 = -1.0;
+
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("{}: {e}", tr("下载中断", "Download interrupted")))?
+    {
+        file.write_all(&chunk).map_err(|e| e.to_string())?;
+        downloaded += chunk.len() as u64;
+
+        let pct = match total {
+            Some(t) if t > 0 => ((downloaded as f64 / t as f64) * 100.0).min(100.0) as f32,
+            _ => 0.0,
+        };
+        if last_emit.elapsed() >= Duration::from_millis(120) || (pct - last_pct).abs() >= 1.5 {
+            last_emit = Instant::now();
+            last_pct = pct;
+            let state = app.state::<AppState>();
+            let snapshot = {
+                let mut st = state.update_status.lock();
+                st.download_percent = pct;
+                st.clone()
+            };
+            emit_update_status(app, &snapshot);
+        }
+    }
+
+    file.flush().map_err(|e| e.to_string())?;
+    if downloaded < 100 * 1024 {
+        return Err(tr(
+            "下载的更新包不完整或无效",
+            "Downloaded update package appears incomplete or invalid",
+        )
+        .to_string());
+    }
+
+    let state = app.state::<AppState>();
+    let snapshot = {
+        let mut st = state.update_status.lock();
+        st.download_percent = 100.0;
+        st.clone()
+    };
+    emit_update_status(app, &snapshot);
+
+    Ok(downloaded)
+}
+
+#[cfg(windows)]
+fn verify_pe_header(path: &Path) -> Result<(), String> {
+    let data = fs::read(path).map_err(|e| e.to_string())?;
+    if data.len() < 100 * 1024 || &data[..2] != b"MZ" {
+        return Err(tr(
+            "更新文件校验失败（无效的可执行文件）",
+            "Update verification failed (invalid Windows executable)",
+        )
+        .to_string());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn extract_portable_exe_from_zip(zip_path: &Path, out_exe: &Path) -> Result<(), String> {
+    let file = File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("{}: {e}", tr("解压更新包失败", "Failed to extract update zip")))?;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
+        let name = entry.name().replace('\\', "/");
+        let file_name = name.rsplit('/').next().unwrap_or("");
+        if file_name.eq_ignore_ascii_case("MortisBox.exe") {
+            let mut out = File::create(out_exe).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            out.flush().map_err(|e| e.to_string())?;
+            verify_pe_header(out_exe)?;
+            return Ok(());
+        }
+    }
+
+    Err(tr(
+        "更新压缩包中未找到 MortisBox.exe",
+        "MortisBox.exe not found inside the portable update zip",
+    )
+    .to_string())
+}
+
+#[cfg(windows)]
+fn spawn_windows_hidden_powershell(script_path: &Path, extra_args: &[String]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+    ]);
+    cmd.arg(script_path);
+    for a in extra_args {
+        cmd.arg(a);
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map_err(|e| format!("{}: {e}", tr("启动更新替换进程失败", "Failed to spawn updater helper")))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_utf8_bom_script(path: &Path, content: &str) -> Result<(), String> {
+    let mut bytes = Vec::with_capacity(3 + content.len());
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(content.as_bytes());
+    fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn apply_windows_portable_update(
+    zip_path: &Path,
+    temp_dir: &Path,
+    target_exe: &Path,
+) -> Result<(), String> {
+    let new_exe = temp_dir.join("MortisBox.new.exe");
+    extract_portable_exe_from_zip(zip_path, &new_exe)?;
+
+    let script_path = temp_dir.join("apply-portable-update.ps1");
+    let script = r#"param(
+  [int]$OldPid,
+  [string]$TargetExe,
+  [string]$NewExe,
+  [string]$TempDir
+)
+$ErrorActionPreference = 'Stop'
+for ($i = 0; $i -lt 75; $i++) {
+  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 200
+}
+Start-Sleep -Milliseconds 350
+$BackupExe = "$TargetExe.old"
+try {
+  if (Test-Path -LiteralPath $BackupExe) {
+    Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue
+  }
+  Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force
+  try {
+    Move-Item -LiteralPath $NewExe -Destination $TargetExe -Force
+  } catch {
+    if (Test-Path -LiteralPath $BackupExe) {
+      Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
+  Unblock-File -LiteralPath $TargetExe -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue
+} finally {
+  if (Test-Path -LiteralPath $TargetExe) {
+    Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe)
+  }
+  Start-Sleep -Seconds 1
+  Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+"#;
+    write_utf8_bom_script(&script_path, script)?;
+
+    let pid = std::process::id().to_string();
+    spawn_windows_hidden_powershell(
+        &script_path,
+        &[
+            "-OldPid".into(),
+            pid,
+            "-TargetExe".into(),
+            target_exe.to_string_lossy().to_string(),
+            "-NewExe".into(),
+            new_exe.to_string_lossy().to_string(),
+            "-TempDir".into(),
+            temp_dir.to_string_lossy().to_string(),
+        ],
+    )
+}
+
+#[cfg(windows)]
+fn apply_windows_installer_update(
+    setup_exe: &Path,
+    temp_dir: &Path,
+    target_exe: &Path,
+) -> Result<(), String> {
+    verify_pe_header(setup_exe)?;
+
+    let script_path = temp_dir.join("apply-installer-update.ps1");
+    let script = r#"param(
+  [int]$OldPid,
+  [string]$SetupExe,
+  [string]$TargetExe,
+  [string]$TempDir
+)
+for ($i = 0; $i -lt 75; $i++) {
+  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 200
+}
+Start-Sleep -Milliseconds 350
+Unblock-File -LiteralPath $SetupExe -ErrorAction SilentlyContinue
+try {
+  Start-Process -FilePath $SetupExe -ArgumentList '/S' -Wait
+} finally {
+  if (Test-Path -LiteralPath $TargetExe) {
+    Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe)
+  }
+  Start-Sleep -Seconds 1
+  Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+"#;
+    write_utf8_bom_script(&script_path, script)?;
+
+    let pid = std::process::id().to_string();
+    spawn_windows_hidden_powershell(
+        &script_path,
+        &[
+            "-OldPid".into(),
+            pid,
+            "-SetupExe".into(),
+            setup_exe.to_string_lossy().to_string(),
+            "-TargetExe".into(),
+            target_exe.to_string_lossy().to_string(),
+            "-TempDir".into(),
+            temp_dir.to_string_lossy().to_string(),
+        ],
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_dmg_update(dmg_path: &Path, temp_dir: &Path) -> Result<(), String> {
+    let target_app = resolve_macos_app_bundle().ok_or_else(|| {
+        tr(
+            "未检测到当前 .app 运行路径，请前往发布页手动更新",
+            "Could not locate current .app bundle; please update from the release page",
+        )
+        .to_string()
+    })?;
+
+    let script_path = temp_dir.join("apply-macos-update.sh");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+OLD_PID="$1"
+DMG_PATH="$2"
+TARGET_APP="$3"
+TEMP_DIR="$4"
+MOUNT_DIR="${TEMP_DIR}/mount"
+mkdir -p "$MOUNT_DIR"
+
+cleanup() {
+  if mount | grep -Fq "$MOUNT_DIR"; then
+    hdiutil detach "$MOUNT_DIR" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet || true
+  fi
+  rm -rf "$TEMP_DIR" || true
+}
+trap cleanup EXIT
+
+for _ in $(seq 1 75); do
+  if ! kill -0 "$OLD_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.2
+done
+sleep 0.4
+
+hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT_DIR" "$DMG_PATH" >/dev/null
+SRC_APP="${MOUNT_DIR}/MortisBox.app"
+if [[ ! -d "$SRC_APP" ]]; then
+  exit 1
+fi
+
+BACKUP_APP="${TARGET_APP}.old"
+rm -rf "$BACKUP_APP" || true
+mv "$TARGET_APP" "$BACKUP_APP"
+if ditto "$SRC_APP" "$TARGET_APP"; then
+  xattr -cr "$TARGET_APP" 2>/dev/null || true
+  rm -rf "$BACKUP_APP" || true
+else
+  rm -rf "$TARGET_APP" || true
+  mv "$BACKUP_APP" "$TARGET_APP" || true
+  exit 1
+fi
+
+open -n "$TARGET_APP" >/dev/null 2>&1 || true
+"#;
+    fs::write(&script_path, script).map_err(|e| e.to_string())?;
+
+    std::process::Command::new("/bin/bash")
+        .arg(&script_path)
+        .arg(std::process::id().to_string())
+        .arg(dmg_path)
+        .arg(&target_app)
+        .arg(temp_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", tr("启动更新脚本失败", "Failed to spawn updater script")))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_update_status(state: tauri::State<'_, AppState>) -> UpdateStatus {
+    state.update_status.lock().clone()
+}
+
+#[tauri::command]
+pub fn dismiss_update_badge(app: AppHandle, state: tauri::State<'_, AppState>) -> UpdateStatus {
+    let mut st = state.update_status.lock();
+    if let Some(tag) = st.latest_tag.clone() {
+        *state.update_badge_dismissed_tag.lock() = Some(tag);
+    }
+    st.badge_visible = false;
+    let snapshot = st.clone();
+    drop(st);
+    emit_update_status(&app, &snapshot);
+    snapshot
+}
+
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> Result<UpdateStatus, String> {
+    run_update_check(&app, false).await
+}
+
+#[tauri::command]
+pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+
+    // Ensure we have latest release metadata
+    let mut current_st = state.update_status.lock().clone();
+    if current_st.updating {
+        return Ok(());
+    }
+    if !current_st.has_update || current_st.download_url.is_none() {
+        current_st = run_update_check(&app, false).await?;
+    }
+    if !current_st.has_update {
+        return Err(tr("当前已是最新版本", "You are already on the latest version").to_string());
+    }
+
+    let download_url = current_st.download_url.clone().ok_or_else(|| {
+        tr(
+            "当前平台暂不支持一键更新，请前往发布页手动下载",
+            "One-click update is not supported on this platform; please download from the release page",
+        )
+        .to_string()
+    })?;
+    let install_kind = current_st.install_kind.clone();
+
+    {
+        let mut st = state.update_status.lock();
+        st.updating = true;
+        st.download_percent = 0.0;
+        st.stage = "downloading".to_string();
+        st.error_message = None;
+        let snapshot = st.clone();
+        drop(st);
+        emit_update_status(&app, &snapshot);
+    }
+
+    let temp_dir = std::env::temp_dir().join(format!("mortisbox-update-{}", Uuid::new_v4()));
+    let run_res: Result<(), String> = async {
+        fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+        let file_name = download_url
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("MortisBox-update.bin");
+        let downloaded_path = temp_dir.join(file_name);
+
+        download_to_file_with_progress(&app, &download_url, &downloaded_path).await?;
+
+        {
+            let mut st = state.update_status.lock();
+            st.stage = if install_kind == "windows_portable" {
+                "extracting".to_string()
+            } else {
+                "installing".to_string()
+            };
+            let snapshot = st.clone();
+            drop(st);
+            emit_update_status(&app, &snapshot);
+        }
+
+        #[cfg(windows)]
+        {
+            let target_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let dl_clone = downloaded_path.clone();
+            let tmp_clone = temp_dir.clone();
+            let kind_clone = install_kind.clone();
+            tokio::task::spawn_blocking(move || match kind_clone.as_str() {
+                "windows_portable" => apply_windows_portable_update(&dl_clone, &tmp_clone, &target_exe),
+                "windows_installer" => apply_windows_installer_update(&dl_clone, &tmp_clone, &target_exe),
+                _ => Err(tr(
+                    "暂不支持当前安装模式的一键更新",
+                    "One-click update is not supported for this install mode",
+                )
+                .to_string()),
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let dl_clone = downloaded_path.clone();
+            let tmp_clone = temp_dir.clone();
+            tokio::task::spawn_blocking(move || apply_macos_dmg_update(&dl_clone, &tmp_clone))
+                .await
+                .map_err(|e| e.to_string())??;
+        }
+
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            return Err(tr(
+                "当前平台暂不支持一键更新",
+                "One-click update is not supported on this platform",
+            )
+            .to_string());
+        }
+
+        Ok(())
+    }
+    .await;
+
+    match run_res {
+        Ok(()) => {
+            {
+                let mut st = state.update_status.lock();
+                st.stage = "installing".to_string();
+                let snapshot = st.clone();
+                drop(st);
+                emit_update_status(&app, &snapshot);
+            }
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            app.exit(0);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = fs::remove_dir_all(&temp_dir);
+            let mut st = state.update_status.lock();
+            st.updating = false;
+            st.download_percent = 0.0;
+            st.stage = "error".to_string();
+            st.error_message = Some(err.clone());
+            let snapshot = st.clone();
+            drop(st);
+            emit_update_status(&app, &snapshot);
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_download_url, is_newer_version, parse_tag_from_location};
+
+    #[test]
+    fn parses_release_tag_from_github_redirect_location() {
+        assert_eq!(
+            parse_tag_from_location("https://github.com/emperorduck88/MortisBox/releases/tag/v0.5.0"),
+            Some("v0.5.0".into())
+        );
+        assert_eq!(
+            parse_tag_from_location("https://github.com/emperorduck88/MortisBox/releases/tag/v1.2.3-beta.1?foo=bar"),
+            Some("v1.2.3-beta.1".into())
+        );
+        assert_eq!(
+            parse_tag_from_location("https://github.com/emperorduck88/MortisBox/releases"),
+            None
+        );
+    }
+
+    #[test]
+    fn compares_semantic_versions_accurately() {
+        assert!(is_newer_version("0.4.0", "0.5.0"));
+        assert!(is_newer_version("0.4.0", "v0.10.0"));
+        assert!(is_newer_version("0.4.0", "1.0.0"));
+        assert!(is_newer_version("0.5.0-beta.1", "0.5.0"));
+        assert!(!is_newer_version("0.4.0", "0.4.0"));
+        assert!(!is_newer_version("0.5.0", "0.4.9"));
+        assert!(!is_newer_version("0.5.0", "0.5.0-beta.1"));
+    }
+
+    #[test]
+    fn builds_expected_asset_urls_for_all_install_kinds() {
+        assert_eq!(
+            build_download_url("v0.5.0", "windows_portable"),
+            Some("https://github.com/emperorduck88/MortisBox/releases/download/v0.5.0/MortisBox_0.5.0_x64-portable.zip".into())
+        );
+        assert_eq!(
+            build_download_url("v0.5.0", "windows_installer"),
+            Some("https://github.com/emperorduck88/MortisBox/releases/download/v0.5.0/MortisBox_0.5.0_x64-setup.exe".into())
+        );
+    }
+}

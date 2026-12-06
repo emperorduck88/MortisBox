@@ -7,6 +7,7 @@ import type {
   RecordingState,
   StorageInitStatus,
   TempOrphanItem,
+  UpdateStatus,
 } from "@/types/models";
 
 export type NavTab =
@@ -101,6 +102,22 @@ export const useAppStore = defineStore("app", () => {
     height: 0,
     fps: 0,
   });
+  const updateStatus = ref<UpdateStatus>({
+    currentVersion: "0.5.0",
+    latestVersion: null,
+    latestTag: null,
+    hasUpdate: false,
+    badgeVisible: false,
+    checking: false,
+    updating: false,
+    downloadPercent: 0,
+    stage: "idle",
+    errorMessage: null,
+    releaseUrl: "https://github.com/emperorduck88/MortisBox/releases/latest",
+    downloadUrl: null,
+    installKind: "windows_portable",
+    lastCheckedAt: null,
+  });
 
   function applyTheme(mode: AppSettings["theme"]) {
     const root = document.documentElement;
@@ -126,6 +143,15 @@ export const useAppStore = defineStore("app", () => {
     { immediate: true }
   );
 
+  watch(
+    () => activeTab.value,
+    (tab) => {
+      if (tab === "settings" && updateStatus.value.badgeVisible) {
+        void dismissUpdateBadge();
+      }
+    }
+  );
+
   if (typeof window !== "undefined" && window.matchMedia) {
     window
       .matchMedia("(prefers-color-scheme: light)")
@@ -138,12 +164,13 @@ export const useAppStore = defineStore("app", () => {
 
   async function bootstrap() {
     try {
-      const [initStatus, loadedSettings, recState, orphans] =
+      const [initStatus, loadedSettings, recState, orphans, updStatus] =
         await Promise.all([
           api.getStorageInitStatus(),
           api.getSettings(),
           api.getRecordingState(),
           api.listTempOrphans(),
+          api.getUpdateStatus(),
         ]);
       storageInit.value = initStatus;
       if (!Array.isArray(loadedSettings.clipboard.ignoredApps)) {
@@ -158,6 +185,7 @@ export const useAppStore = defineStore("app", () => {
       settings.value = loadedSettings;
       recordingState.value = recState;
       tempOrphans.value = orphans;
+      updateStatus.value = updStatus;
       applyTheme(loadedSettings.theme);
       setLocale(loadedSettings.language);
     } catch {
@@ -188,6 +216,36 @@ export const useAppStore = defineStore("app", () => {
       pendingNoteId.value = noteId;
       activeTab.value = "notes";
     });
+    await safeListen<UpdateStatus>("update-status-changed", (status) => {
+      updateStatus.value = status;
+      if (activeTab.value === "settings" && status.badgeVisible) {
+        void dismissUpdateBadge();
+      }
+    });
+  }
+
+  async function dismissUpdateBadge() {
+    updateStatus.value.badgeVisible = false;
+    if (!isTauriEnv()) return;
+    try {
+      updateStatus.value = await api.dismissUpdateBadge();
+    } catch {
+      // ignore
+    }
+  }
+
+  async function checkForUpdates(): Promise<UpdateStatus> {
+    if (!isTauriEnv()) {
+      return updateStatus.value;
+    }
+    const res = await api.checkForUpdates();
+    updateStatus.value = res;
+    return res;
+  }
+
+  async function installLatestUpdate(): Promise<void> {
+    if (!isTauriEnv()) return;
+    await api.installLatestUpdate();
   }
 
   async function updateSettings(next: AppSettings) {
@@ -235,10 +293,14 @@ export const useAppStore = defineStore("app", () => {
     storageInit,
     tempOrphans,
     recordingState,
+    updateStatus,
     bootstrap,
     updateSettings,
     toggleScrollReverse,
     toggleAlwaysOnTop,
     openNoteById,
+    dismissUpdateBadge,
+    checkForUpdates,
+    installLatestUpdate,
   };
 });

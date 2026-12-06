@@ -187,6 +187,43 @@ async function handleUninstallExtension(id: "ffmpeg" | "asr_sensevoice") {
     toast.error(t("settings.extUninstallFailed", { err: String(err) }));
   }
 }
+
+function updateInstallModeLabel(): string {
+  const kind = appStore.updateStatus.installKind;
+  if (kind === "windows_portable") return t("settings.updateModePortable");
+  if (kind === "windows_installer") return t("settings.updateModeInstaller");
+  if (kind === "macos_app") return t("settings.updateModeMac");
+  return "";
+}
+
+async function handleCheckUpdates() {
+  try {
+    const res = await appStore.checkForUpdates();
+    if (res.hasUpdate && res.latestVersion) {
+      toast.info(t("settings.updateFoundToast", { ver: res.latestVersion }));
+    } else {
+      toast.success(t("settings.updateLatestToast"));
+    }
+  } catch (err) {
+    toast.error(t("settings.updateCheckFailed", { err: String(err) }));
+  }
+}
+
+async function handleInstallUpdate() {
+  try {
+    await appStore.installLatestUpdate();
+  } catch (err) {
+    toast.error(t("settings.updateError", { err: String(err) }));
+  }
+}
+
+async function openReleasePage() {
+  try {
+    await api.openUrlInBrowser(appStore.updateStatus.releaseUrl);
+  } catch (err) {
+    toast.error(t("clipboard.openUrlFailed", { err: String(err) }));
+  }
+}
 </script>
 
 <template>
@@ -619,6 +656,153 @@ async function handleUninstallExtension(id: "ffmpeg" | "asr_sensevoice") {
         >
           {{ t("settings.grant") }}
         </AppButton>
+      </div>
+    </section>
+
+    <!-- Version & Updates (Bottom) -->
+    <section class="panel-card p-4.5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0 space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-[15px] font-semibold text-[var(--text-primary)]">
+              {{ t("settings.updateTitle") }}
+            </h3>
+            <span
+              class="px-2 py-0.5 rounded-md text-[11.5px] font-mono bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
+            >
+              {{ t("settings.currentVersion", { ver: appStore.updateStatus.currentVersion }) }}
+            </span>
+            <span
+              v-if="updateInstallModeLabel()"
+              class="px-2 py-0.5 rounded-md text-[11.5px] bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+            >
+              {{ updateInstallModeLabel() }}
+            </span>
+            <span
+              v-if="appStore.updateStatus.hasUpdate && appStore.updateStatus.latestVersion"
+              class="px-2 py-0.5 rounded-full text-[11.5px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]"
+            >
+              v{{ appStore.updateStatus.latestVersion }}
+            </span>
+          </div>
+
+          <p
+            class="text-[12.5px] leading-relaxed"
+            :class="
+              appStore.updateStatus.stage === 'error'
+                ? 'text-[var(--danger)]'
+                : appStore.updateStatus.hasUpdate
+                  ? 'text-[var(--accent)]'
+                  : 'text-[var(--text-muted)]'
+            "
+          >
+            <template v-if="appStore.updateStatus.stage === 'checking'">
+              {{ t("settings.updateChecking") }}
+            </template>
+            <template v-else-if="appStore.updateStatus.stage === 'downloading'">
+              {{
+                t("settings.updateDownloading", {
+                  pct: Math.round(appStore.updateStatus.downloadPercent),
+                })
+              }}
+            </template>
+            <template v-else-if="appStore.updateStatus.stage === 'extracting'">
+              {{ t("settings.updateExtracting") }}
+            </template>
+            <template v-else-if="appStore.updateStatus.stage === 'installing'">
+              {{ t("settings.updateInstalling") }}
+            </template>
+            <template v-else-if="appStore.updateStatus.stage === 'error'">
+              {{
+                t("settings.updateError", {
+                  err: appStore.updateStatus.errorMessage || "",
+                })
+              }}
+            </template>
+            <template
+              v-else-if="appStore.updateStatus.hasUpdate && appStore.updateStatus.latestVersion"
+            >
+              {{
+                t("settings.updateAvailable", {
+                  ver: appStore.updateStatus.latestVersion,
+                })
+              }}
+            </template>
+            <template v-else-if="appStore.updateStatus.stage === 'up_to_date'">
+              {{ t("settings.updateUpToDate") }}
+            </template>
+            <template v-else>
+              {{ t("settings.updateIdleHint") }}
+            </template>
+          </p>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <AppButton
+            size="xs"
+            :disabled="appStore.updateStatus.checking || appStore.updateStatus.updating"
+            @click="handleCheckUpdates"
+          >
+            <AppIcon
+              name="rotate-cw"
+              :size="13"
+              :class="appStore.updateStatus.checking ? 'animate-spin' : ''"
+            />
+            {{
+              appStore.updateStatus.checking
+                ? t("settings.updateChecking")
+                : t("settings.updateCheck")
+            }}
+          </AppButton>
+
+          <AppButton
+            v-if="appStore.updateStatus.hasUpdate && appStore.updateStatus.downloadUrl"
+            size="xs"
+            variant="primary"
+            :disabled="appStore.updateStatus.updating"
+            @click="handleInstallUpdate"
+          >
+            <AppIcon name="download" :size="13" />
+            {{
+              appStore.updateStatus.updating
+                ? appStore.updateStatus.stage === "downloading"
+                  ? `${Math.round(appStore.updateStatus.downloadPercent)}%`
+                  : t("settings.updateInstalling")
+                : t("settings.updateNow")
+            }}
+          </AppButton>
+
+          <AppButton
+            size="xs"
+            variant="ghost"
+            :title="t('settings.updateViewRelease')"
+            @click="openReleasePage"
+          >
+            <AppIcon name="external-link" :size="14" />
+          </AppButton>
+        </div>
+      </div>
+
+      <!-- Download / Install Progress Bar -->
+      <div
+        v-if="appStore.updateStatus.updating"
+        class="w-full h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden"
+      >
+        <div
+          class="h-full rounded-full bg-[var(--accent)] transition-all duration-150"
+          :class="
+            appStore.updateStatus.stage === 'extracting' ||
+            appStore.updateStatus.stage === 'installing'
+              ? 'animate-pulse'
+              : ''
+          "
+          :style="{
+            width:
+              appStore.updateStatus.stage === 'downloading'
+                ? `${Math.max(4, Math.min(100, appStore.updateStatus.downloadPercent))}%`
+                : '100%',
+          }"
+        />
       </div>
     </section>
   </div>

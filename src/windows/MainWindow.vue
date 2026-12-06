@@ -390,7 +390,7 @@ async function copyOcrResult() {
         </button>
         <button
           type="button"
-          class="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] transition-colors cursor-pointer"
+          class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] text-[13.5px] transition-colors cursor-pointer"
           :class="
             appStore.activeTab === 'settings'
               ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
@@ -398,8 +398,14 @@ async function copyOcrResult() {
           "
           @click="appStore.activeTab = 'settings'"
         >
-          <AppIcon name="settings" :size="16" />
-          <span>{{ t("nav.settings") }}</span>
+          <span class="flex items-center gap-2.5 min-w-0">
+            <AppIcon name="settings" :size="16" />
+            <span class="truncate">{{ t("nav.settings") }}</span>
+          </span>
+          <span
+            v-if="appStore.updateStatus.badgeVisible"
+            class="w-2 h-2 rounded-full bg-[var(--danger)] shrink-0 shadow-[0_0_0_2px_var(--bg-sidebar)]"
+          />
         </button>
       </div>
     </aside>
