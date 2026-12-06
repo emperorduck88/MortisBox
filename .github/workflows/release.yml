@@ -85,7 +85,17 @@ jobs:
             const intro = [
               `## MortisBox ${tag}`,
               '',
-              '### Downloads / 安装包说明',
+              '### Quick Install / 一键安装（推荐）',
+              '- **macOS** (Terminal — auto-detects Apple Silicon / Intel, native folder picker defaulting to `/Applications`, avoids Gatekeeper "damaged" prompt):',
+              '  ```bash',
+              '  curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.sh | bash',
+              '  ```',
+              '- **Windows** (PowerShell — native folder picker defaulting to `Desktop\\MortisBox`, installs portable edition with shortcuts):',
+              '  ```powershell',
+              '  irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 | iex',
+              '  ```',
+              '',
+              '### Manual Downloads / 手动安装包说明',
               '- **Windows (x64 Installer)**: `*-setup.exe` (NSIS, English / 简体中文) or `*.msi`',
               '- **Windows (x64 Portable / 绿色便携版)**: `*-x64-portable.zip` — extract to any writable folder and run `MortisBox.exe` (`MortisBoxData/` is created alongside the executable)',
               '- **macOS (Apple Silicon M1/M2/M3/M4, Experimental)**: `*_aarch64.dmg` (macOS 12.3+)',
@@ -93,7 +103,7 @@ jobs:
               '',
               '> **Unsigned Build Notice / 未签名提示**: Releases are currently unsigned.',
               '> - **Windows**: If SmartScreen prompts, click **More info → Run anyway** (更多信息 → 仍要运行).',
-              '> - **macOS**: If Gatekeeper blocks opening the app, right-click `MortisBox.app` → **Open**, or run `xattr -cr /Applications/MortisBox.app` in Terminal.',
+              '> - **macOS**: If Gatekeeper blocks opening the app, drag `MortisBox.app` into **Applications**, then open **System Settings → Privacy & Security → Open Anyway** (系统设置 → 隐私与安全性 → 仍要打开). If macOS still reports it as damaged, run `xattr -cr /Applications/MortisBox.app` in Terminal.',
             ].join('\n');
 
             const { data: created } = await github.rest.repos.createRelease({

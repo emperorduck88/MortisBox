@@ -29,7 +29,21 @@
 
 It brings everyday desktop tools into one native app: **screenshots, high-FPS screen recording, and audio capture**, with **lightweight editing and export for images and local audio/video** (annotations, pinning, OCR, multi-track trimming & overlays, audio/video detachment, compression, and offline transcription) supporting **`PNG`**, **`MP4 / GIF`**, and **`M4A / MP3 / WAV`** output; alongside **clipboard history, rich-media notes, scheduled reminders, and an offline QR code generator**. Built to run 100% locally with **no accounts, no cloud sync, and no telemetry**, keeping all files in a clean, transparent local folder structure.
 
-> **Download & Install**: Grab the latest build from [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) — on **Windows**, the **portable zip** (`*-x64-portable.zip`, unzip to any writable folder and run `MortisBox.exe`) is recommended (`setup.exe` installer is also available); on **macOS**, open the `.dmg` for your architecture and drag MortisBox to Applications.
+## Quick Install
+
+**macOS** (Terminal — auto-detects Apple Silicon / Intel, pops up a native folder picker defaulting to `/Applications`, and avoids Gatekeeper "damaged" warning):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.sh | bash
+```
+
+**Windows** (PowerShell — pops up a native folder picker defaulting to `Desktop\MortisBox`, installs portable edition with shortcuts; set `$env:MORTISBOX_MODE="installer"` to run `setup.exe`):
+
+```powershell
+irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 | iex
+```
+
+> **Manual Download**: You can also grab the installers directly from [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) — on **Windows**, the **portable zip** (`*-x64-portable.zip`, unzip to any writable folder and run `MortisBox.exe`) is recommended (`setup.exe` installer is also available); on **macOS**, open the `.dmg` for your architecture and drag MortisBox to Applications.
 
 ## Screenshots
 

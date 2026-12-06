@@ -29,7 +29,21 @@
 
 它将日常高频工具整合于一体：支持**截图、高刷录屏与录音**，并提供**图片与本地音视频的轻量剪辑处理与导出**（涵盖标注贴图、OCR、多轨裁剪遮挡、音视频分离、压缩与离线转文字），支持保存为 **`PNG`**、**`MP4 / GIF`** 及 **`M4A / MP3 / WAV`** 等常用格式；同时内置**剪贴簿、富媒体备忘录、日程提醒与离线二维码生成**。坚持纯本地离线运行，**无账号体系、无云同步、无遥测**，所有数据均以透明可读的目录结构保存在本地。
 
-> **下载与安装**：前往 [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) 获取安装包 —— **Windows 推荐使用绿色便携版**（`*-x64-portable.zip`，解压到任意可写目录直接运行 `MortisBox.exe`，亦提供 `setup.exe` 安装版）；**macOS** 下载对应芯片的 `.dmg` 拖入应用程序即可。
+## 一键安装
+
+**macOS**（终端执行 —— 自动识别 Apple Silicon / Intel 芯片，弹出系统文件夹选择框默认装到 `/Applications`，且避免浏览器下载触发“已损坏”拦截）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.sh | bash
+```
+
+**Windows**（PowerShell 执行 —— 弹出系统文件夹选择框默认装到 `桌面\MortisBox` 绿色便携版并建快捷方式，如需安装版可先执行 `$env:MORTISBOX_MODE="installer"`）：
+
+```powershell
+irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 | iex
+```
+
+> **手动下载**：也可直接前往 [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) 获取安装包 —— **Windows 推荐使用绿色便携版**（`*-x64-portable.zip`，解压到任意可写目录直接运行 `MortisBox.exe`，亦提供 `setup.exe` 安装版）；**macOS** 下载对应芯片的 `.dmg` 拖入应用程序即可。
 
 ## 界面预览
 

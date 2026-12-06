@@ -22,6 +22,7 @@ type ToolMode =
 
 type SelHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type SelInteractKind = "new" | "move" | SelHandle;
+type RectInteractKind = "move" | SelHandle;
 
 interface DrawOp {
   tool: Exclude<ToolMode, "select" | "eyedropper">;
@@ -32,6 +33,15 @@ interface DrawOp {
   points: Array<{ x: number; y: number }>;
   text?: string;
 }
+
+type HistoryAction =
+  | { type: "push"; op: DrawOp }
+  | {
+      type: "update";
+      index: number;
+      before: Array<{ x: number; y: number }>;
+      after: Array<{ x: number; y: number }>;
+    };
 
 interface PixelSample {
   natX: number;
@@ -73,8 +83,18 @@ const strokeColor = ref("#ef4444");
 const brushSize = ref(3);
 const fontSize = ref(18);
 const ops = ref<DrawOp[]>([]);
-const redoOps = ref<DrawOp[]>([]);
+const undoStack = ref<HistoryAction[]>([]);
+const redoStack = ref<HistoryAction[]>([]);
 const activeOp = ref<DrawOp | null>(null);
+const hoveredRectIdx = ref<number | null>(null);
+const rectInteract = ref<{
+  index: number;
+  kind: RectInteractKind;
+  pointerX: number;
+  pointerY: number;
+  box: { x: number; y: number; w: number; h: number };
+  beforePoints: Array<{ x: number; y: number }>;
+} | null>(null);
 const pickedHex = ref("");
 const ocrText = ref("");
 const ocrBusy = ref(false);
@@ -149,6 +169,10 @@ function selectTool(next: ToolMode) {
   }
   // Clicking an active annotation tool toggles back to selection move/resize mode
   tool.value = tool.value === next && next !== "select" ? "select" : next;
+  if (tool.value !== "rect" && tool.value !== "select") {
+    hoveredRectIdx.value = null;
+    rectInteract.value = null;
+  }
   measureToolbarWidth();
   scheduleRender();
 }
@@ -267,6 +291,121 @@ function getHandlePoints(box: { x: number; y: number; w: number; h: number }) {
     { key: "sw" as SelHandle, x: box.x, y: box.y + box.h, cursor: "nesw-resize" },
     { key: "w" as SelHandle, x: box.x, y: my, cursor: "ew-resize" },
   ];
+}
+
+function getRectBounds(op: DrawOp): { x: number; y: number; w: number; h: number } | null {
+  if (op.tool !== "rect" || op.points.length < 2) return null;
+  const p0 = op.points[0];
+  const pLast = op.points[op.points.length - 1];
+  return {
+    x: Math.min(p0.x, pLast.x),
+    y: Math.min(p0.y, pLast.y),
+    w: Math.abs(pLast.x - p0.x),
+    h: Math.abs(pLast.y - p0.y),
+  };
+}
+
+function getRectHandlePoints(box: { x: number; y: number; w: number; h: number }) {
+  const handles = getHandlePoints(box);
+  return handles.filter((h) => {
+    if (h.key === "n" || h.key === "s") return box.w >= 24;
+    if (h.key === "e" || h.key === "w") return box.h >= 24;
+    return true;
+  });
+}
+
+function hitTestSingleRect(
+  op: DrawOp,
+  x: number,
+  y: number,
+  includeHandles: boolean
+): { kind: RectInteractKind; cursor: string } | null {
+  const box = getRectBounds(op);
+  if (!box) return null;
+
+  if (includeHandles) {
+    const handleRadius = 8;
+    for (const h of getRectHandlePoints(box)) {
+      if (Math.abs(x - h.x) <= handleRadius && Math.abs(y - h.y) <= handleRadius) {
+        return { kind: h.key, cursor: h.cursor };
+      }
+    }
+  }
+
+  const band = Math.max(6, op.lineWidth / 2 + 4);
+  const inOuterX = x >= box.x - band && x <= box.x + box.w + band;
+  const inOuterY = y >= box.y - band && y <= box.y + box.h + band;
+  if (!inOuterX || !inOuterY) return null;
+
+  const nearTop = Math.abs(y - box.y) <= band;
+  const nearBottom = Math.abs(y - (box.y + box.h)) <= band;
+  const nearLeft = Math.abs(x - box.x) <= band;
+  const nearRight = Math.abs(x - (box.x + box.w)) <= band;
+  if (nearTop || nearBottom || nearLeft || nearRight) {
+    return { kind: "move", cursor: "move" };
+  }
+
+  return null;
+}
+
+function hitTestRectAnnotations(
+  x: number,
+  y: number
+): { index: number; kind: RectInteractKind; cursor: string } | null {
+  if (isRegionMode.value || (tool.value !== "rect" && tool.value !== "select")) {
+    return null;
+  }
+
+  // Prioritize the currently hovered rectangle's resize handles so dragging corners never flickers
+  const curIdx = hoveredRectIdx.value;
+  if (curIdx !== null && curIdx >= 0 && curIdx < ops.value.length) {
+    const curOp = ops.value[curIdx];
+    if (curOp.tool === "rect") {
+      const box = getRectBounds(curOp);
+      if (box) {
+        for (const h of getRectHandlePoints(box)) {
+          if (Math.abs(x - h.x) <= 8 && Math.abs(y - h.y) <= 8) {
+            return { index: curIdx, kind: h.key, cursor: h.cursor };
+          }
+        }
+      }
+    }
+  }
+
+  // Topmost rectangle first: check border and handles
+  for (let i = ops.value.length - 1; i >= 0; i--) {
+    const op = ops.value[i];
+    if (op.tool !== "rect") continue;
+    const hit = hitTestSingleRect(op, x, y, true);
+    if (hit) {
+      return { index: i, ...hit };
+    }
+  }
+
+  return null;
+}
+
+function drawRectHoverHandles(ctx: CanvasRenderingContext2D, op: DrawOp) {
+  const box = getRectBounds(op);
+  if (!box) return;
+  ctx.save();
+  // Subtle Snipaste-style dashed highlight & circular corner/midpoint control points
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.75)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeRect(box.x, box.y, box.w, box.h);
+  ctx.setLineDash([]);
+
+  for (const h of getRectHandlePoints(box)) {
+    ctx.beginPath();
+    ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#5e6ad2";
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function hitTestSelection(
@@ -480,6 +619,21 @@ function renderCanvas() {
     for (const op of allOps) {
       drawOperation(ctx, op, cssW, cssH);
     }
+
+    // Draw Snipaste-style hover / drag handles for hovered or actively dragged rectangle
+    const focusRectIdx = rectInteract.value?.index ?? hoveredRectIdx.value;
+    if (
+      focusRectIdx !== null &&
+      !isRegionMode.value &&
+      !selInteract.value &&
+      !activeOp.value &&
+      (tool.value === "rect" || tool.value === "select")
+    ) {
+      const targetOp = ops.value[focusRectIdx];
+      if (targetOp && targetOp.tool === "rect") {
+        drawRectHoverHandles(ctx, targetOp);
+      }
+    }
     ctx.restore();
 
     // Crisp selection border + 8 resize handles (4 corners + 4 midpoints)
@@ -644,25 +798,42 @@ function drawOperation(
 
 function pushOp(op: DrawOp) {
   ops.value.push(op);
-  redoOps.value = [];
+  undoStack.value.push({ type: "push", op });
+  redoStack.value = [];
 }
 
 function undoOp() {
-  if (ops.value.length === 0) return;
-  const popped = ops.value.pop();
-  if (popped) {
-    redoOps.value.push(popped);
-    scheduleRender();
+  const action = undoStack.value.pop();
+  if (!action) return;
+  if (action.type === "push") {
+    ops.value.pop();
+  } else {
+    const target = ops.value[action.index];
+    if (target) {
+      target.points = action.before.map((p) => ({ ...p }));
+    }
   }
+  redoStack.value.push(action);
+  if (hoveredRectIdx.value !== null && hoveredRectIdx.value >= ops.value.length) {
+    hoveredRectIdx.value = null;
+  }
+  rectInteract.value = null;
+  scheduleRender();
 }
 
 function redoOp() {
-  if (redoOps.value.length === 0) return;
-  const restored = redoOps.value.pop();
-  if (restored) {
-    ops.value.push(restored);
-    scheduleRender();
+  const action = redoStack.value.pop();
+  if (!action) return;
+  if (action.type === "push") {
+    ops.value.push(action.op);
+  } else {
+    const target = ops.value[action.index];
+    if (target) {
+      target.points = action.after.map((p) => ({ ...p }));
+    }
   }
+  undoStack.value.push(action);
+  scheduleRender();
 }
 
 function onPointerDown(e: PointerEvent) {
@@ -676,10 +847,38 @@ function onPointerDown(e: PointerEvent) {
     return;
   }
 
+  // Snipaste-style: hovering a drawn rectangle's border or handles lets you move/resize it directly
+  if (sel.value) {
+    const rectHit = hitTestRectAnnotations(x, y);
+    if (rectHit) {
+      const targetOp = ops.value[rectHit.index];
+      const box = targetOp ? getRectBounds(targetOp) : null;
+      if (targetOp && box) {
+        if (textDraft.value) commitTextAnnotation();
+        hoveredRectIdx.value = rectHit.index;
+        hoverCursor.value = rectHit.cursor;
+        rectInteract.value = {
+          index: rectHit.index,
+          kind: rectHit.kind,
+          pointerX: x,
+          pointerY: y,
+          box: { ...box },
+          beforePoints: [
+            { x: box.x, y: box.y },
+            { x: box.x + box.w, y: box.y + box.h },
+          ],
+        };
+        scheduleRender();
+        return;
+      }
+    }
+  }
+
   // Always allow grabbing selection resize handles (or moving selection in select/region mode)
   const hit = hitTestSelection(x, y);
   if (hit && sel.value) {
     if (textDraft.value) commitTextAnnotation();
+    hoveredRectIdx.value = null;
     selInteract.value = hit.kind;
     selOrigin.value = {
       pointerX: x,
@@ -725,11 +924,15 @@ function onPointerDown(e: PointerEvent) {
     selOrigin.value = { pointerX: x, pointerY: y, x, y, w: 0, h: 0 };
     sel.value = { x, y, w: 0, h: 0 };
     ops.value = [];
-    redoOps.value = [];
+    undoStack.value = [];
+    redoStack.value = [];
+    hoveredRectIdx.value = null;
+    rectInteract.value = null;
     scheduleRender();
     return;
   }
 
+  hoveredRectIdx.value = null;
   activeOp.value = {
     tool: tool.value,
     color: strokeColor.value,
@@ -745,6 +948,44 @@ function onPointerMove(e: PointerEvent) {
   const cssW = window.innerWidth;
   const cssH = window.innerHeight;
   pointerPos.value = { x, y, inside: true };
+
+  if (rectInteract.value) {
+    const ri = rectInteract.value;
+    const targetOp = ops.value[ri.index];
+    if (targetOp) {
+      const dx = x - ri.pointerX;
+      const dy = y - ri.pointerY;
+      const b = ri.box;
+
+      if (ri.kind === "move") {
+        const nx = Math.max(0, Math.min(cssW - b.w, b.x + dx));
+        const ny = Math.max(0, Math.min(cssH - b.h, b.y + dy));
+        targetOp.points = [
+          { x: nx, y: ny },
+          { x: nx + b.w, y: ny + b.h },
+        ];
+      } else {
+        let x1 = b.x;
+        let y1 = b.y;
+        let x2 = b.x + b.w;
+        let y2 = b.y + b.h;
+        if (ri.kind.includes("w")) x1 = Math.max(0, Math.min(cssW, b.x + dx));
+        if (ri.kind.includes("e")) x2 = Math.max(0, Math.min(cssW, b.x + b.w + dx));
+        if (ri.kind.includes("n")) y1 = Math.max(0, Math.min(cssH, b.y + dy));
+        if (ri.kind.includes("s")) y2 = Math.max(0, Math.min(cssH, b.y + b.h + dy));
+        const nx = Math.min(x1, x2);
+        const ny = Math.min(y1, y2);
+        const nw = Math.max(4, Math.abs(x2 - x1));
+        const nh = Math.max(4, Math.abs(y2 - y1));
+        targetOp.points = [
+          { x: nx, y: ny },
+          { x: nx + nw, y: ny + nh },
+        ];
+      }
+      scheduleRender();
+    }
+    return;
+  }
 
   if (selInteract.value) {
     const o = selOrigin.value;
@@ -789,32 +1030,105 @@ function onPointerMove(e: PointerEvent) {
     return;
   }
 
-  // Update dynamic cursor & live magnifier
+  // Update dynamic cursor, rectangle hover highlight & live magnifier
+  const prevHoverIdx = hoveredRectIdx.value;
   if (tool.value === "eyedropper") {
+    hoveredRectIdx.value = null;
     hoverCursor.value = "crosshair";
   } else {
-    const hit = hitTestSelection(x, y);
-    hoverCursor.value = hit ? hit.cursor : "crosshair";
+    const rectHit = sel.value ? hitTestRectAnnotations(x, y) : null;
+    if (rectHit) {
+      hoveredRectIdx.value = rectHit.index;
+      hoverCursor.value = rectHit.cursor;
+    } else {
+      hoveredRectIdx.value = null;
+      const hit = hitTestSelection(x, y);
+      hoverCursor.value = hit ? hit.cursor : "crosshair";
+    }
   }
-  if (!sel.value || sel.value.w <= 4 || tool.value === "eyedropper") {
+  if (
+    prevHoverIdx !== hoveredRectIdx.value ||
+    !sel.value ||
+    sel.value.w <= 4 ||
+    tool.value === "eyedropper"
+  ) {
     scheduleRender();
   }
 }
 
 function onPointerUp() {
+  if (rectInteract.value) {
+    const ri = rectInteract.value;
+    const targetOp = ops.value[ri.index];
+    if (targetOp) {
+      const finalBox = getRectBounds(targetOp);
+      if (finalBox) {
+        const afterPoints = [
+          { x: finalBox.x, y: finalBox.y },
+          { x: finalBox.x + finalBox.w, y: finalBox.y + finalBox.h },
+        ];
+        targetOp.points = afterPoints;
+        const changed =
+          ri.beforePoints[0].x !== afterPoints[0].x ||
+          ri.beforePoints[0].y !== afterPoints[0].y ||
+          ri.beforePoints[1].x !== afterPoints[1].x ||
+          ri.beforePoints[1].y !== afterPoints[1].y;
+        if (changed) {
+          undoStack.value.push({
+            type: "update",
+            index: ri.index,
+            before: ri.beforePoints.map((p) => ({ ...p })),
+            after: afterPoints.map((p) => ({ ...p })),
+          });
+          redoStack.value = [];
+        }
+      }
+    }
+    rectInteract.value = null;
+    if (pointerPos.value.inside && sel.value) {
+      const rectHit = hitTestRectAnnotations(pointerPos.value.x, pointerPos.value.y);
+      hoveredRectIdx.value = rectHit ? rectHit.index : null;
+      hoverCursor.value = rectHit
+        ? rectHit.cursor
+        : hitTestSelection(pointerPos.value.x, pointerPos.value.y)?.cursor || "crosshair";
+    }
+    scheduleRender();
+    return;
+  }
+
   if (selInteract.value) {
     selInteract.value = null;
     scheduleRender();
     measureToolbarWidth();
   } else if (activeOp.value) {
-    pushOp(activeOp.value);
+    const op = activeOp.value;
     activeOp.value = null;
+    if (op.tool === "rect") {
+      const box = getRectBounds(op);
+      if (box && (box.w >= 3 || box.h >= 3)) {
+        op.points = [
+          { x: box.x, y: box.y },
+          { x: box.x + box.w, y: box.y + box.h },
+        ];
+        pushOp(op);
+        if (pointerPos.value.inside) {
+          const rectHit = hitTestRectAnnotations(pointerPos.value.x, pointerPos.value.y);
+          hoveredRectIdx.value = rectHit ? rectHit.index : null;
+          hoverCursor.value = rectHit ? rectHit.cursor : "crosshair";
+        }
+      }
+    } else {
+      pushOp(op);
+    }
     scheduleRender();
   }
 }
 
 function onPointerLeave() {
   pointerPos.value.inside = false;
+  if (!rectInteract.value) {
+    hoveredRectIdx.value = null;
+  }
   scheduleRender();
 }
 
@@ -1098,8 +1412,11 @@ function resetOverlayState() {
   hoverCursor.value = "crosshair";
   tool.value = "select";
   ops.value = [];
-  redoOps.value = [];
+  undoStack.value = [];
+  redoStack.value = [];
   activeOp.value = null;
+  hoveredRectIdx.value = null;
+  rectInteract.value = null;
   pickedHex.value = "";
   ocrText.value = "";
   ocrBusy.value = false;
@@ -1316,7 +1633,7 @@ onBeforeUnmount(() => {
         <AppButton
           size="xs"
           variant="ghost"
-          :disabled="ops.length === 0"
+          :disabled="undoStack.length === 0"
           :title="t('capture.undoTitle')"
           @click="undoOp"
         >
@@ -1325,7 +1642,7 @@ onBeforeUnmount(() => {
         <AppButton
           size="xs"
           variant="ghost"
-          :disabled="redoOps.length === 0"
+          :disabled="redoStack.length === 0"
           :title="t('capture.redoTitle')"
           @click="redoOp"
         >

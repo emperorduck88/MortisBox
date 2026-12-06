@@ -13,6 +13,11 @@ pub fn sync_hotkeys(
     hotkeys: &HotkeySettings,
     modules: &ModuleSwitches,
 ) -> Result<(), String> {
+    if let Some(state) = app.try_state::<AppState>() {
+        state
+            .hotkeys_recording_suspended
+            .store(false, Ordering::SeqCst);
+    }
     let mgr = app.global_shortcut();
     let _ = mgr.unregister_all();
 
@@ -76,22 +81,13 @@ pub fn sync_hotkeys(
         modules.scroll_reverse,
     ));
 
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<u32> = HashSet::new();
     let mut errors: Vec<String> = Vec::new();
     let en = is_english();
 
     for (action, label, combo, enabled) in bindings {
         let trimmed = combo.trim();
         if !enabled || trimmed.is_empty() {
-            continue;
-        }
-        let key_norm = trimmed.to_lowercase();
-        if !seen.insert(key_norm) {
-            errors.push(if en {
-                format!("Hotkey conflict for \"{label}\": {trimmed} is already assigned")
-            } else {
-                format!("「{label}」快捷键冲突：{trimmed} 被重复绑定")
-            });
             continue;
         }
 
@@ -106,6 +102,15 @@ pub fn sync_hotkeys(
                 continue;
             }
         };
+
+        if !seen.insert(shortcut.id()) {
+            errors.push(if en {
+                format!("Hotkey conflict for \"{label}\": {trimmed} is already assigned")
+            } else {
+                format!("「{label}」快捷键冲突：{trimmed} 被重复绑定")
+            });
+            continue;
+        }
 
         let action_owned = action.to_string();
         if let Err(e) = mgr.on_shortcut(shortcut, move |app_handle, _shortcut, event| {
@@ -223,5 +228,35 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
         _ => {
             let _ = app.emit("hotkey-triggered", action);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Shortcut;
+
+    #[test]
+    fn parses_macos_and_cross_platform_hotkeys() {
+        let cases = [
+            "F1",
+            "Cmd+Shift+A",
+            "Cmd+1",
+            "Cmd+Alt+S",
+            "Ctrl+Shift+Space",
+            "Alt+E",
+            "Super+Shift+A",
+            "Cmd+Backspace",
+            "Ctrl+NumpadEnter",
+        ];
+        for combo in cases {
+            assert!(
+                combo.parse::<Shortcut>().is_ok(),
+                "expected hotkey `{combo}` to parse cleanly"
+            );
+        }
+
+        let cmd_a: Shortcut = "Cmd+Shift+A".parse().unwrap();
+        let super_a: Shortcut = "Super+Shift+A".parse().unwrap();
+        assert_eq!(cmd_a.id(), super_a.id());
     }
 }

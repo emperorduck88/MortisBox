@@ -12,7 +12,7 @@ MortisBox relies on open-source libraries at build time and optionally downloads
 - **Purpose**: Screen recording capture/encoding on Windows, media trimming, timed video image overlays, resolution/FPS downscaling, GIF export, and audio track extraction for speech-to-text.
 - **Upstream Sources**:
   - Windows: [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (`ffmpeg-master-latest-win64-gpl.zip`)
-  - macOS: [evermeet.cx FFmpeg builds](https://evermeet.cx/ffmpeg/)
+  - macOS: [Martin Riedl FFmpeg builds](https://ffmpeg.martin-riedl.de/) (`arm64` / `amd64` release zip)
 - **License**: **GNU General Public License (GPL v2 / GPL v3)** (the prebuilt binaries enable `--enable-gpl` / `--enable-version3` and GPL encoders such as `libx264`).
 - **Usage Note**: FFmpeg is NOT bundled with or linked into MortisBox. Users may optionally download it via Settings or provide their own `ffmpeg` binary on `PATH` / in `<MortisBoxData>/models/ffmpeg/`. If you redistribute prebuilt FFmpeg binaries alongside a fork, you must comply with the GPL license terms.
 

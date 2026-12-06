@@ -201,7 +201,7 @@ async fn download_ffmpeg_bundle(data_root: &Path) -> Result<(), String> {
         // Native Apple Silicon (arm64) release build — avoids Rosetta 2 requirement
         "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip"
     } else {
-        "https://evermeet.cx/ffmpeg/getrelease/zip"
+        "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip"
     };
 
     let tmp_zip = data_root
