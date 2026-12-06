@@ -225,6 +225,17 @@ pub fn exclude_window_from_capture(win: &WebviewWindow) {
     }
 }
 
+pub fn show_window_no_activate(win: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        windows::show_window_no_activate(win);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win.show();
+    }
+}
+
 pub fn focus_window(win: &WebviewWindow) {
     #[cfg(windows)]
     {

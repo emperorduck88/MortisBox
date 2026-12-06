@@ -71,6 +71,12 @@ pub fn sync_hotkeys(
             hotkeys.open_clipboard.as_str(),
             modules.clipboard,
         ),
+        (
+            "openClipboardUrl",
+            tr("快捷打开剪贴板网址", "Quick Open Clipboard URL"),
+            hotkeys.open_clipboard_url.as_str(),
+            modules.clipboard,
+        ),
     ];
 
     #[cfg(target_os = "macos")]
@@ -225,6 +231,12 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
         "openClipboard" => {
             crate::show_main_window_and_navigate(app, "clipboard");
         }
+        "openClipboardUrl" => {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::modules::clipboard::open_latest_clipboard_url(&app_clone);
+            });
+        }
         _ => {
             let _ = app.emit("hotkey-triggered", action);
         }
@@ -239,6 +251,7 @@ mod tests {
     fn parses_macos_and_cross_platform_hotkeys() {
         let cases = [
             "F1",
+            "Ctrl+O",
             "Cmd+Shift+A",
             "Cmd+1",
             "Cmd+Alt+S",

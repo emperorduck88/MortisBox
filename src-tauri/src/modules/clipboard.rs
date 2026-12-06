@@ -1,4 +1,4 @@
-use crate::models::{ClipboardItem, NoteItem, UpsertNotePayload};
+use crate::models::{ClipboardItem, ClipboardUrlPopupState, NoteItem, UpsertNotePayload};
 use crate::platform;
 use crate::state::AppState;
 use arboard::{Clipboard, ImageData};
@@ -8,13 +8,416 @@ use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 static LAST_IMAGE_HASH: AtomicU64 = AtomicU64::new(0);
+static URL_POPUP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub const URL_POPUP_LABEL: &str = "clipboard-url-popup";
+const URL_POPUP_DURATION_MS: u64 = 3000;
+
+const COMMON_WEB_TLDS: &[&str] = &[
+    "com", "cn", "net", "org", "edu", "gov", "io", "co", "ai", "dev", "app", "me", "tv", "gg",
+    "xyz", "top", "vip", "info", "biz", "site", "online", "tech", "store", "cloud", "pro", "club",
+    "icu", "fun", "live", "wiki", "blog", "news", "shop", "link", "im", "to", "uk", "jp", "kr",
+    "de", "fr", "ca", "au", "hk", "tw", "sg", "eu", "us", "ly", "be", "gl", "so", "fm", "la",
+    "cc", "ac", "asia", "mobi", "name", "tel", "page", "win", "wang", "xin", "ren", "red", "pub",
+    "ltd", "group", "team", "zone", "world", "space", "life", "today", "plus", "show", "video",
+    "music", "game", "games", "chat", "social", "design", "studio", "digital", "media", "network",
+    "systems", "solutions", "center", "company", "services", "support", "academy", "software",
+    "tools", "run", "codes", "wtf", "moe", "in", "ru", "it", "nl", "se", "ch", "es", "br", "pl",
+    "cz", "id", "vn", "th", "my", "ph", "nz", "mx", "tr", "ua", "il", "za", "at", "dk", "no",
+    "fi", "ie", "pt", "gr", "hu", "ro", "sk", "bg", "hr", "si", "ee", "lv", "lt", "is", "lu",
+    "mt", "cy",
+];
+
+const DISALLOWED_FILE_EXTS: &[&str] = &[
+    "md", "txt", "js", "ts", "py", "go", "rb", "ps1", "bat", "cmd", "exe", "dll", "png", "jpg",
+    "jpeg", "gif", "webp", "svg", "mp3", "mp4", "wav", "m4a", "pdf", "doc", "docx", "xls", "xlsx",
+    "ppt", "pptx", "zip", "rar", "7z", "tar", "gz", "json", "yaml", "yml", "toml", "xml", "html",
+    "htm", "css", "scss", "vue", "jsx", "tsx", "java", "kt", "swift", "cpp", "hpp", "cs", "php",
+    "sql", "db", "log", "ini", "cfg", "conf", "env", "lock", "map", "bak", "tmp", "iso", "dmg",
+    "pkg", "msi", "apk",
+];
+
+fn is_url_body_char(c: char) -> bool {
+    c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '<' | '>' | '`' | '{' | '}' | '|' | '\\' | '^')
+}
+
+fn trim_trailing_url_punct(raw: &str) -> &str {
+    let mut s = raw;
+    loop {
+        let Some(last) = s.chars().last() else {
+            break;
+        };
+        let strip = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '>' => true,
+            ')' => s.matches('(').count() < s.matches(')').count(),
+            ']' => s.matches('[').count() < s.matches(']').count(),
+            _ => false,
+        };
+        if strip {
+            s = &s[..s.len() - last.len_utf8()];
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn split_authority_and_rest(s: &str) -> (&str, &str) {
+    match s.find(['/', '?', '#']) {
+        Some(pos) => (&s[..pos], &s[pos..]),
+        None => (s, ""),
+    }
+}
+
+fn split_host_and_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if !host.is_empty() && !port_str.is_empty() && port_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            let port = port_str.parse::<u16>().ok()?;
+            if port == 0 {
+                return None;
+            }
+            return Some((host, Some(port)));
+        }
+        return None;
+    }
+    Some((authority, None))
+}
+
+fn is_valid_domain_labels(host: &str) -> bool {
+    if host.len() > 253 || !host.contains('.') {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return false;
+        }
+        if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_valid_explicit_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if host.parse::<Ipv4Addr>().is_ok() {
+        return true;
+    }
+    if !is_valid_domain_labels(host) {
+        return false;
+    }
+    let Some(tld) = host.rsplit('.').next() else {
+        return false;
+    };
+    tld.len() >= 2 && tld.len() <= 24 && tld.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+fn normalize_bare_candidate(candidate: &str) -> Option<String> {
+    if candidate.contains('@') {
+        return None;
+    }
+    let (authority, rest) = split_authority_and_rest(candidate);
+    let (host, port) = split_host_and_port(authority)?;
+
+    if host.eq_ignore_ascii_case("localhost") {
+        if port.is_some() {
+            return Some(format!("http://{candidate}"));
+        }
+        return None;
+    }
+
+    if host.parse::<Ipv4Addr>().is_ok() {
+        if port.is_some() {
+            return Some(format!("http://{candidate}"));
+        }
+        return None;
+    }
+
+    if !is_valid_domain_labels(host) {
+        return None;
+    }
+
+    let tld_lower = host.rsplit('.').next()?.to_ascii_lowercase();
+    if tld_lower.len() < 2
+        || tld_lower.len() > 24
+        || !tld_lower.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return None;
+    }
+
+    let host_lower = host.to_ascii_lowercase();
+    let label_count = host_lower.split('.').count();
+    let is_www = host_lower.starts_with("www.") && label_count >= 3;
+    let is_known_tld = COMMON_WEB_TLDS.contains(&tld_lower.as_str());
+    let is_path_dev_tld = matches!(tld_lower.as_str(), "rs" | "sh") && rest.starts_with('/');
+
+    if is_www && !DISALLOWED_FILE_EXTS.contains(&tld_lower.as_str()) {
+        return Some(format!("https://{candidate}"));
+    }
+    if is_known_tld || is_path_dev_tld {
+        return Some(format!("https://{candidate}"));
+    }
+
+    None
+}
+
+/// Extract the first HTTP(S) URL or bare web domain contained anywhere in `text`.
+/// Bare domains (e.g. `www.bilibili.com`, `github.com/user/repo`) are normalized with `https://`,
+/// while `localhost:PORT` and `IPv4:PORT` are normalized with `http://`.
+pub fn extract_first_url(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        let ch = text[i..].chars().next()?;
+        let prev_char = if i == 0 {
+            None
+        } else {
+            text[..i].chars().next_back()
+        };
+
+        // 1. Explicit http:// or https://
+        let rest_bytes = &bytes[i..];
+        let explicit_scheme_len = if rest_bytes
+            .get(..8)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"https://"))
+        {
+            Some(8)
+        } else if rest_bytes
+            .get(..7)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"http://"))
+        {
+            Some(7)
+        } else {
+            None
+        };
+
+        if let Some(scheme_len) = explicit_scheme_len {
+            let valid_left = prev_char
+                .map(|p| !(p.is_ascii_alphanumeric() || p == '_' || p == '-'))
+                .unwrap_or(true);
+            if valid_left {
+                let mut end = i + scheme_len;
+                for c in text[end..].chars() {
+                    if is_url_body_char(c) {
+                        end += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let raw = trim_trailing_url_punct(&text[i..end]);
+                if raw.len() > scheme_len {
+                    let after_scheme = &raw[scheme_len..];
+                    let (authority, _) = split_authority_and_rest(after_scheme);
+                    let host_port = authority.rsplit_once('@').map(|(_, hp)| hp).unwrap_or(authority);
+                    if let Some((host, _)) = split_host_and_port(host_port) {
+                        if is_valid_explicit_host(host) {
+                            let scheme_lower = raw[..scheme_len].to_ascii_lowercase();
+                            return Some(format!("{scheme_lower}{after_scheme}"));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Bare domain / localhost:port / ipv4:port
+        if ch.is_ascii_alphanumeric() {
+            let valid_left = prev_char
+                .map(|p| {
+                    !(p.is_ascii_alphanumeric()
+                        || matches!(p, '_' | '-' | '.' | '/' | '\\' | ':' | '@'))
+                })
+                .unwrap_or(true);
+            if valid_left {
+                let mut end = i;
+                for c in text[i..].chars() {
+                    if is_url_body_char(c) {
+                        end += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let raw = trim_trailing_url_punct(&text[i..end]);
+                if raw.contains('.') || raw.contains(':') {
+                    if let Some(normalized) = normalize_bare_candidate(raw) {
+                        return Some(normalized);
+                    }
+                }
+                i = end.max(i + ch.len_utf8());
+                continue;
+            }
+        }
+
+        i += ch.len_utf8();
+    }
+
+    None
+}
+
+fn validate_http_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(crate::state::tr("网址为空", "URL is empty").into());
+    }
+    if let Some(extracted) = extract_first_url(trimmed) {
+        if extracted.starts_with("http://") || extracted.starts_with("https://") {
+            return Ok(extracted);
+        }
+    }
+    Err(crate::state::tr("仅支持打开 http/https 网址", "Only http/https URLs are supported").into())
+}
+
+pub fn open_url_in_default_browser(app: &AppHandle, url: &str) -> Result<(), String> {
+    let normalized = validate_http_url(url)?;
+    app.opener()
+        .open_url(&normalized, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+pub fn close_clipboard_url_popup(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.url_popup_state.lock() = None;
+    }
+    if let Some(win) = app.get_webview_window(URL_POPUP_LABEL) {
+        let _ = win.destroy();
+    }
+}
+
+fn active_url_hotkey_label(state: &AppState) -> String {
+    let settings = state.settings.read();
+    if settings.hotkeys.paused {
+        String::new()
+    } else {
+        settings.hotkeys.open_clipboard_url.trim().to_string()
+    }
+}
+
+pub fn show_clipboard_url_popup(app: &AppHandle, url: String) {
+    let state = app.state::<AppState>();
+    let seq = URL_POPUP_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let payload = ClipboardUrlPopupState {
+        url,
+        hotkey: active_url_hotkey_label(&state),
+        duration_ms: URL_POPUP_DURATION_MS,
+        seq,
+    };
+    *state.url_popup_state.lock() = Some(payload.clone());
+
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(win) = app_c.get_webview_window(URL_POPUP_LABEL) {
+            let _ = win.emit("clipboard-url-popup-update", &payload);
+            platform::show_window_no_activate(&win);
+            return;
+        }
+
+        let win_w = 348.0;
+        let win_h = 114.0;
+        let margin_right = 16.0;
+        let margin_bottom = 16.0;
+
+        let (pos_x, pos_y) = if let Ok(Some(mon)) = app_c.primary_monitor() {
+            let sf = mon.scale_factor().max(1.0);
+            let wa = mon.work_area();
+            let wa_x = (wa.position.x as f64) / sf;
+            let wa_y = (wa.position.y as f64) / sf;
+            let wa_w = (wa.size.width as f64) / sf;
+            let wa_h = (wa.size.height as f64) / sf;
+            let x = (wa_x + wa_w - win_w - margin_right).max(wa_x + 12.0);
+            let y = (wa_y + wa_h - win_h - margin_bottom).max(wa_y + 12.0);
+            (x, y)
+        } else {
+            (1000.0, 620.0)
+        };
+
+        if let Ok(win) = WebviewWindowBuilder::new(
+            &app_c,
+            URL_POPUP_LABEL,
+            WebviewUrl::App("index.html?window=clipboard-url-popup".into()),
+        )
+        .title(crate::state::tr("MortisBox 快捷链接", "MortisBox Quick Link"))
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .browser_accelerator_keys(false)
+        .zoom_hotkeys_enabled(false)
+        .devtools(false)
+        .inner_size(win_w, win_h)
+        .position(pos_x, pos_y)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .build()
+        {
+            platform::show_window_no_activate(&win);
+        }
+    });
+}
+
+/// Triggered by the global hotkey (default Ctrl+O): opens the latest clipboard URL in the default browser.
+pub fn open_latest_clipboard_url(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let cached = state.latest_clipboard_url.lock().clone();
+
+    let target_url = match cached {
+        Some(url_opt) => url_opt,
+        None => {
+            // Unobserved since startup: inspect current system clipboard text once
+            Clipboard::new()
+                .ok()
+                .and_then(|mut cb| {
+                    if cb.get_image().is_ok() {
+                        return None;
+                    }
+                    let text = cb.get_text().ok()?;
+                    extract_first_url(&text)
+                })
+        }
+    };
+
+    if let Some(url) = target_url {
+        let _ = open_url_in_default_browser(app, &url);
+        close_clipboard_url_popup(app);
+    }
+}
+
+#[tauri::command]
+pub fn get_clipboard_url_popup_state(
+    state: tauri::State<'_, AppState>,
+) -> Option<ClipboardUrlPopupState> {
+    state.url_popup_state.lock().clone()
+}
+
+#[tauri::command]
+pub fn open_url_in_browser(app: AppHandle, url: String) -> Result<(), String> {
+    open_url_in_default_browser(&app, &url)
+}
+
+#[tauri::command]
+pub fn dismiss_clipboard_url_popup(app: AppHandle) {
+    close_clipboard_url_popup(&app);
+}
 
 pub fn start_clipboard_watcher(app: AppHandle) {
     platform::start_clipboard_listener(app.clone(), move || {
@@ -178,6 +581,8 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                                 created_at: now,
                             };
                             persist_clipboard_item(app, &state, &item, settings.clipboard.max_items);
+                            *state.latest_clipboard_url.lock() = Some(None);
+                            close_clipboard_url_popup(app);
                             return;
                         }
                     }
@@ -206,12 +611,15 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                 created_at: now,
             };
             persist_clipboard_item(app, &state, &item, settings.clipboard.max_items);
+            *state.latest_clipboard_url.lock() = Some(None);
+            close_clipboard_url_popup(app);
             return;
         }
 
         // 3. Save Text
         if let Some(text) = text_opt {
             LAST_IMAGE_HASH.store(0, Ordering::SeqCst);
+            let detected_url = extract_first_url(&text);
             let item = ClipboardItem {
                 id: Uuid::new_v4().to_string(),
                 kind: "text".into(),
@@ -224,6 +632,14 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                 created_at: now,
             };
             persist_clipboard_item(app, &state, &item, settings.clipboard.max_items);
+            *state.latest_clipboard_url.lock() = Some(detected_url.clone());
+            if let Some(url) = detected_url {
+                if settings.clipboard.url_popup_enabled {
+                    show_clipboard_url_popup(app, url);
+                }
+            } else {
+                close_clipboard_url_popup(app);
+            }
             return;
         }
 
@@ -289,6 +705,12 @@ pub fn copy_clipboard_item(
         .get_clipboard_item(&id)?
         .ok_or_else(|| crate::state::tr("剪贴板记录不存在", "Clipboard item not found").to_string())?;
 
+    let url_after_copy = if item.kind == "text" || item.kind == "rtf" {
+        extract_first_url(&item.content_text)
+    } else {
+        None
+    };
+
     state.clipboard_self_write.store(true, Ordering::SeqCst);
     let write_res: Result<(), String> = (|| {
         let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
@@ -324,6 +746,8 @@ pub fn copy_clipboard_item(
 
     if write_res.is_err() {
         state.clipboard_self_write.store(false, Ordering::SeqCst);
+    } else {
+        *state.latest_clipboard_url.lock() = Some(url_after_copy);
     }
     write_res
 }
@@ -396,5 +820,72 @@ pub fn clipboard_item_to_note(
             tags: vec![crate::state::tr("剪贴板", "Clipboard").into()],
             is_pinned: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::extract_first_url;
+
+    #[test]
+    fn extracts_explicit_and_embedded_urls() {
+        assert_eq!(
+            extract_first_url("https://github.com/tauri-apps/tauri"),
+            Some("https://github.com/tauri-apps/tauri".into())
+        );
+        assert_eq!(
+            extract_first_url("推荐一个视频 https://b23.tv/abc123 快来看看"),
+            Some("https://b23.tv/abc123".into())
+        );
+        assert_eq!(
+            extract_first_url("看这里https://example.com/a?x=1&y=2。真不错"),
+            Some("https://example.com/a?x=1&y=2".into())
+        );
+        assert_eq!(
+            extract_first_url("(https://en.wikipedia.org/wiki/Rust_(programming_language))"),
+            Some("https://en.wikipedia.org/wiki/Rust_(programming_language)".into())
+        );
+        assert_eq!(
+            extract_first_url("先看 first.com 再看 https://second.com"),
+            Some("https://first.com".into())
+        );
+        assert_eq!(
+            extract_first_url("先看 https://first.com 再看 second.com"),
+            Some("https://first.com".into())
+        );
+    }
+
+    #[test]
+    fn extracts_bare_domains_and_localhost_ports() {
+        assert_eq!(
+            extract_first_url("www.bilibili.com"),
+            Some("https://www.bilibili.com".into())
+        );
+        assert_eq!(
+            extract_first_url("去 github.com/emperorduck/MortisBox 看看！"),
+            Some("https://github.com/emperorduck/MortisBox".into())
+        );
+        assert_eq!(
+            extract_first_url("打开 docs.rs/tauri/latest 查看文档"),
+            Some("https://docs.rs/tauri/latest".into())
+        );
+        assert_eq!(
+            extract_first_url("本地预览 localhost:1420/settings 即可"),
+            Some("http://localhost:1420/settings".into())
+        );
+        assert_eq!(
+            extract_first_url("服务地址 127.0.0.1:8080/api"),
+            Some("http://127.0.0.1:8080/api".into())
+        );
+    }
+
+    #[test]
+    fn ignores_non_urls_filenames_and_emails() {
+        assert_eq!(extract_first_url("联系 user@example.com 咨询"), None);
+        assert_eq!(extract_first_url("修改 src/main.rs 和 README.md"), None);
+        assert_eq!(extract_first_url("版本号 v1.2.3 或 3.14"), None);
+        assert_eq!(extract_first_url("C:\\Users\\demo\\report.pdf"), None);
+        assert_eq!(extract_first_url("file://C:/Users/demo/test.com"), None);
+        assert_eq!(extract_first_url("console.log(window.location)"), None);
     }
 }

@@ -26,10 +26,18 @@ impl Default for ModuleSwitches {
     }
 }
 
+fn default_open_clipboard_url_hotkey() -> String {
+    "Ctrl+O".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeySettings {
-    /// Only screenshot defaults to "F1"; all others default to empty string ""
+    /// Screenshot defaults to "F1", quick open clipboard URL defaults to "Ctrl+O"; all others default to ""
     pub screenshot: String,
     pub toggle_main_window: String,
     pub toggle_screen_record: String,
@@ -38,6 +46,8 @@ pub struct HotkeySettings {
     pub toggle_pins_visibility: String,
     pub quick_note: String,
     pub open_clipboard: String,
+    #[serde(default = "default_open_clipboard_url_hotkey")]
+    pub open_clipboard_url: String,
     pub paused: bool,
 }
 
@@ -52,6 +62,7 @@ impl Default for HotkeySettings {
             toggle_pins_visibility: String::new(),
             quick_note: String::new(),
             open_clipboard: String::new(),
+            open_clipboard_url: default_open_clipboard_url_hotkey(),
             paused: false,
         }
     }
@@ -65,6 +76,8 @@ pub struct ClipboardSettings {
     pub max_image_mb: u32,
     #[serde(default)]
     pub ignored_apps: Vec<String>,
+    #[serde(default = "default_true")]
+    pub url_popup_enabled: bool,
 }
 
 impl Default for ClipboardSettings {
@@ -74,8 +87,18 @@ impl Default for ClipboardSettings {
             paused: false,
             max_image_mb: 20,
             ignored_apps: Vec::new(),
+            url_popup_enabled: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardUrlPopupState {
+    pub url: String,
+    pub hotkey: String,
+    pub duration_ms: u64,
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,7 +192,7 @@ impl Default for AppSettings {
         Self {
             theme: "system".into(),
             language: default_language(),
-            launch_at_startup: false,
+            launch_at_startup: true,
             silent_startup: true,
             close_to_tray: true,
             always_on_top: false,

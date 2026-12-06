@@ -902,6 +902,9 @@ pub fn run() {
             modules::clipboard::delete_clipboard_item,
             modules::clipboard::clear_clipboard_history,
             modules::clipboard::clipboard_item_to_note,
+            modules::clipboard::get_clipboard_url_popup_state,
+            modules::clipboard::open_url_in_browser,
+            modules::clipboard::dismiss_clipboard_url_popup,
             // Notes
             modules::notes::list_notes,
             modules::notes::upsert_note,

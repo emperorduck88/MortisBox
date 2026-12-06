@@ -5,6 +5,7 @@ import { cloneSettings, useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { useI18n } from "@/i18n";
 import { formatBytes, formatRelativeTime } from "@/utils/format";
+import { extractFirstUrl } from "@/utils/url";
 import type { ClipboardItem } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
@@ -123,6 +124,27 @@ async function handleClearAll() {
     toast.success(t("clipboard.cleared"));
   } catch (err) {
     toast.error(t("clipboard.clearFailed", { err: String(err) }));
+  }
+}
+
+const itemUrlMap = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {};
+  for (const item of items.value) {
+    if (item.kind === "text" || item.kind === "rtf") {
+      const url = extractFirstUrl(item.contentText);
+      if (url) {
+        map[item.id] = url;
+      }
+    }
+  }
+  return map;
+});
+
+async function handleOpenUrl(url: string) {
+  try {
+    await api.openUrlInBrowser(url);
+  } catch (err) {
+    toast.error(t("clipboard.openUrlFailed", { err: String(err) }));
   }
 }
 
@@ -327,6 +349,16 @@ async function togglePaused() {
               @click="handleDelete(item)"
             >
               <AppIcon name="trash" :size="14" />
+            </AppButton>
+            <AppButton
+              v-if="itemUrlMap[item.id]"
+              size="xs"
+              variant="ghost"
+              class="!text-[var(--accent)]"
+              :title="t('clipboard.openUrlTitle')"
+              @click="handleOpenUrl(itemUrlMap[item.id])"
+            >
+              <AppIcon name="globe" :size="14" />
             </AppButton>
           </div>
         </div>

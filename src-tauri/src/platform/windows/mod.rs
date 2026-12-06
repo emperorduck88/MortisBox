@@ -32,8 +32,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow,
-    ASFW_ANY, GA_ROOT, SW_RESTORE, SW_SHOW, WDA_EXCLUDEFROMCAPTURE,
+    GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, ASFW_ANY, GA_ROOT, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
 };
 
 struct ActiveDisplayMeta {
@@ -306,6 +307,27 @@ pub fn exclude_window_from_capture(win: &WebviewWindow) {
             let hwnd = HWND(hwnd_raw.0 as _);
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
+    }
+}
+
+/// Show an auxiliary floating popup window without stealing keyboard focus from the active app.
+pub fn show_window_no_activate(win: &WebviewWindow) {
+    if let Ok(hwnd_raw) = win.hwnd() {
+        unsafe {
+            let hwnd = HWND(hwnd_raw.0 as _);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    } else {
+        let _ = win.show();
     }
 }
 

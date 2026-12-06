@@ -21,7 +21,7 @@ export type NavTab =
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
   language: "zh",
-  launchAtStartup: false,
+  launchAtStartup: true,
   silentStartup: true,
   closeToTray: true,
   alwaysOnTop: false,
@@ -43,6 +43,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     togglePinsVisibility: "",
     quickNote: "",
     openClipboard: "",
+    openClipboardUrl: "Ctrl+O",
     paused: false,
   },
   clipboard: {
@@ -50,6 +51,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     paused: false,
     maxImageMb: 20,
     ignoredApps: [],
+    urlPopupEnabled: true,
   },
   recorder: {
     defaultResolution: "native",
@@ -147,6 +149,12 @@ export const useAppStore = defineStore("app", () => {
       if (!Array.isArray(loadedSettings.clipboard.ignoredApps)) {
         loadedSettings.clipboard.ignoredApps = [];
       }
+      if (typeof loadedSettings.clipboard.urlPopupEnabled !== "boolean") {
+        loadedSettings.clipboard.urlPopupEnabled = true;
+      }
+      if (typeof loadedSettings.hotkeys.openClipboardUrl !== "string") {
+        loadedSettings.hotkeys.openClipboardUrl = "Ctrl+O";
+      }
       settings.value = loadedSettings;
       recordingState.value = recState;
       tempOrphans.value = orphans;
@@ -161,6 +169,12 @@ export const useAppStore = defineStore("app", () => {
     await safeListen<AppSettings>("settings-changed", (updated) => {
       if (!Array.isArray(updated.clipboard.ignoredApps)) {
         updated.clipboard.ignoredApps = [];
+      }
+      if (typeof updated.clipboard.urlPopupEnabled !== "boolean") {
+        updated.clipboard.urlPopupEnabled = true;
+      }
+      if (typeof updated.hotkeys.openClipboardUrl !== "string") {
+        updated.hotkeys.openClipboardUrl = "Ctrl+O";
       }
       settings.value = updated;
     });

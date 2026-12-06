@@ -13,7 +13,7 @@ export interface ModuleSwitches {
 }
 
 export interface HotkeySettings {
-  /** Default: "F1", all other actions default to "" (empty) */
+  /** Default: "F1" for screenshot, "Ctrl+O" for quick open clipboard URL */
   screenshot: string;
   toggleMainWindow: string;
   toggleScreenRecord: string;
@@ -22,6 +22,7 @@ export interface HotkeySettings {
   togglePinsVisibility: string;
   quickNote: string;
   openClipboard: string;
+  openClipboardUrl: string;
   paused: boolean;
 }
 
@@ -30,6 +31,14 @@ export interface ClipboardSettings {
   paused: boolean;
   maxImageMb: number;
   ignoredApps: string[];
+  urlPopupEnabled: boolean;
+}
+
+export interface ClipboardUrlPopupState {
+  url: string;
+  hotkey: string;
+  durationMs: number;
+  seq: number;
 }
 
 export interface RecorderSettings {

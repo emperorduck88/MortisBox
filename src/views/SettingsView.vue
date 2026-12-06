@@ -144,6 +144,7 @@ async function resetHotkeys() {
       togglePinsVisibility: "",
       quickNote: "",
       openClipboard: "",
+      openClipboardUrl: "Ctrl+O",
       paused: false,
     };
   }
@@ -341,6 +342,14 @@ async function handleUninstallExtension(id: "ffmpeg" | "asr_sensevoice") {
             @update:model-value="commitSettings"
           />
         </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkOpenClipboardUrl") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.openClipboardUrl"
+            placeholder="Ctrl+O"
+            @update:model-value="commitSettings"
+          />
+        </div>
       </div>
     </section>
 
@@ -370,6 +379,19 @@ async function handleUninstallExtension(id: "ffmpeg" | "asr_sensevoice") {
             {{ appStore.settings.clipboard.maxItems }}
           </span>
         </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-4 pt-3 border-t border-[var(--border-subtle)]">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.clipboardUrlPopup") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.clipboardUrlPopupDesc") }}
+          </div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.clipboard.urlPopupEnabled"
+          @update:model-value="commitSettings"
+        />
       </div>
 
       <!-- Ignored Apps Blacklist (default empty) -->

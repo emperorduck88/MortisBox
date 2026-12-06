@@ -1,4 +1,6 @@
-use crate::models::{AppSettings, CaptureSessionPayload, RecordingDraft, RecordingState};
+use crate::models::{
+    AppSettings, CaptureSessionPayload, ClipboardUrlPopupState, RecordingDraft, RecordingState,
+};
 use crate::platform::{ActiveRecorderHandle, ScrollReverserHandle};
 use crate::storage::db::Database;
 use crate::storage::StorageManager;
@@ -47,6 +49,11 @@ pub struct AppState {
     pub tray_scroll_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
     pub tray_pause_hk_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
     pub reminder_notify: Arc<tokio::sync::Notify>,
+    /// Latest URL extracted from the most recent clipboard item:
+    /// `None` = unobserved since startup, `Some(None)` = latest item is not a URL, `Some(Some(url))` = latest URL
+    pub latest_clipboard_url: Mutex<Option<Option<String>>>,
+    /// Active payload for the bottom-right clipboard URL quick-open popup
+    pub url_popup_state: Mutex<Option<ClipboardUrlPopupState>>,
 }
 
 impl AppState {
@@ -74,6 +81,8 @@ impl AppState {
             tray_scroll_item: Mutex::new(None),
             tray_pause_hk_item: Mutex::new(None),
             reminder_notify: Arc::new(tokio::sync::Notify::new()),
+            latest_clipboard_url: Mutex::new(None),
+            url_popup_state: Mutex::new(None),
         })
     }
 

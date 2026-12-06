@@ -10,7 +10,8 @@
     "recorder-bar",
     "region-frame",
     "editor-*",
-    "reminder-alert-*"
+    "reminder-alert-*",
+    "clipboard-url-popup"
   ],
   "permissions": [
     "core:default",

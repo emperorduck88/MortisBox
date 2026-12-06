@@ -5,6 +5,7 @@ import type {
   AudioDeviceInfo,
   CaptureSessionPayload,
   ClipboardItem,
+  ClipboardUrlPopupState,
   DisplayInfo,
   ExportMediaRequest,
   ExtensionStatus,
@@ -145,6 +146,12 @@ export const api = {
   clearClipboardHistory: () => safeInvoke<void>("clear_clipboard_history"),
   clipboardItemToNote: (id: string) =>
     safeInvoke<NoteItem>("clipboard_item_to_note", { id }),
+  getClipboardUrlPopupState: () =>
+    safeInvoke<ClipboardUrlPopupState | null>("get_clipboard_url_popup_state"),
+  openUrlInBrowser: (url: string) =>
+    safeInvoke<void>("open_url_in_browser", { url }),
+  dismissClipboardUrlPopup: () =>
+    safeInvoke<void>("dismiss_clipboard_url_popup"),
 
   // Notes (Auto-save permanent storage)
   listNotes: (query?: string, tag?: string, includeTrash?: boolean) =>
