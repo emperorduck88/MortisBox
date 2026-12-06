@@ -4,6 +4,7 @@ use crate::storage::db::Database;
 use crate::storage::StorageManager;
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -32,6 +33,10 @@ pub struct AppState {
     pub capture_sessions: Mutex<HashMap<String, CaptureSessionPayload>>,
     /// Transient in-memory screenshot buffer (cleared to 0 bytes as soon as capture closes)
     pub capture_image_cache: Mutex<HashMap<String, (Vec<u8>, &'static str)>>,
+    /// Transient text content for pinned clipboard text cards (cleared when pin closes)
+    pub pin_text_cache: Mutex<HashMap<String, String>>,
+    /// Session-scoped external local media files explicitly picked by user for zero-copy streaming
+    pub external_media_map: Mutex<HashMap<String, PathBuf>>,
     pub recording_state: Mutex<RecordingState>,
     pub active_recorder: Mutex<Option<Box<dyn ActiveRecorderHandle>>>,
     pub recording_drafts: Mutex<HashMap<String, RecordingDraft>>,
@@ -57,6 +62,8 @@ impl AppState {
             settings: RwLock::new(settings),
             capture_sessions: Mutex::new(HashMap::new()),
             capture_image_cache: Mutex::new(HashMap::new()),
+            pin_text_cache: Mutex::new(HashMap::new()),
+            external_media_map: Mutex::new(HashMap::new()),
             recording_state: Mutex::new(RecordingState::default()),
             active_recorder: Mutex::new(None),
             recording_drafts: Mutex::new(HashMap::new()),

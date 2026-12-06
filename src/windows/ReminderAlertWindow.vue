@@ -55,6 +55,18 @@ async function dismissAlert() {
   await closeWindow();
 }
 
+async function openLinkedNote() {
+  const noteId = item.value?.noteId;
+  if (!noteId) return;
+  stopRingtone();
+  try {
+    await api.openNoteInMainWindow(noteId);
+  } catch {
+    // ignore
+  }
+  await closeWindow();
+}
+
 function onKeyDown(e: KeyboardEvent) {
   if (e.key === "Escape") {
     void dismissAlert();
@@ -135,9 +147,14 @@ onBeforeUnmount(() => {
         <AppButton size="xs" @click="snooze(15)">{{ t("alert.snooze15") }}</AppButton>
         <AppButton size="xs" @click="snooze(30)">{{ t("alert.snooze30") }}</AppButton>
       </div>
-      <AppButton size="xs" variant="primary" @click="dismissAlert">
-        <AppIcon name="check" :size="13" /> {{ t("alert.gotIt") }}
-      </AppButton>
+      <div class="flex items-center gap-1.5">
+        <AppButton v-if="item?.noteId" size="xs" variant="ghost" @click="openLinkedNote">
+          <AppIcon name="note" :size="13" /> {{ t("alert.openNote") }}
+        </AppButton>
+        <AppButton size="xs" variant="primary" @click="dismissAlert">
+          <AppIcon name="check" :size="13" /> {{ t("alert.gotIt") }}
+        </AppButton>
+      </div>
     </div>
   </div>
 </template>

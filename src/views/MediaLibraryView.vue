@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { api, fallbackToOriginalImage, safeListen, toMediaUrl } from "@/api/tauri";
 import { useToastStore } from "@/stores/toast";
 import { useI18n } from "@/i18n";
@@ -134,6 +135,45 @@ async function handleDelete(item: MediaRecord) {
     toast.error(t("media.deleteFailed", { err: String(err) }));
   }
 }
+
+async function handleImportLocalMedia() {
+  try {
+    const picked = await openFileDialog({
+      multiple: false,
+      filters: [
+        {
+          name: t("media.importLocal"),
+          extensions: [
+            "mp4", "mov", "mkv", "webm", "avi", "m4v",
+            "mp3", "m4a", "wav", "ogg", "flac", "aac",
+          ],
+        },
+      ],
+    });
+    if (!picked || Array.isArray(picked)) return;
+    await api.importLocalMediaForEditor(picked);
+  } catch (err) {
+    toast.error(t("media.importFailed", { err: String(err) }));
+  }
+}
+
+async function handleOpenInEditor(item: MediaRecord) {
+  try {
+    await api.openMediaEditor({
+      sessionId: `lib-${item.id.slice(0, 8)}-${Date.now()}`,
+      mode: item.kind === "recording" ? "screen" : "audio",
+      tempRelPath: item.relPath,
+      byteSize: item.byteSize,
+      durationMs: item.durationMs,
+      width: item.width,
+      height: item.height,
+      fps: item.fps || 60,
+      hasAudio: true,
+    });
+  } catch (err) {
+    toast.error(t("media.importFailed", { err: String(err) }));
+  }
+}
 </script>
 
 <template>
@@ -147,6 +187,9 @@ async function handleDelete(item: MediaRecord) {
           {{ t("media.itemsCount", { n: records.length }) }}
         </span>
       </div>
+      <AppButton size="xs" variant="primary" @click="handleImportLocalMedia">
+        <AppIcon name="upload" :size="13" /> {{ t("media.importLocal") }}
+      </AppButton>
     </div>
 
     <div class="flex flex-wrap items-center gap-2.5">
@@ -252,6 +295,9 @@ async function handleDelete(item: MediaRecord) {
             <AppButton size="xs" variant="ghost" @click="handleOcr(item)">{{ t("media.ocr") }}</AppButton>
           </template>
           <template v-if="item.kind === 'audio' || item.kind === 'recording'">
+            <AppButton size="xs" variant="ghost" @click="handleOpenInEditor(item)">
+              <AppIcon name="scissors" :size="13" /> {{ t("media.editInEditor") }}
+            </AppButton>
             <AppButton
               size="xs"
               variant="ghost"

@@ -263,6 +263,15 @@ function testSound() {
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
+          <AppButton
+            v-if="item.noteId"
+            size="xs"
+            variant="ghost"
+            :title="t('reminders.openNote')"
+            @click="appStore.openNoteById(item.noteId)"
+          >
+            <AppIcon name="note" :size="13" /> {{ t("reminders.openNote") }}
+          </AppButton>
           <template v-if="item.status !== 'done'">
             <AppButton size="xs" variant="ghost" @click="handleSnooze(item, 10)">
               {{ t("reminders.snooze10") }}

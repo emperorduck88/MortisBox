@@ -1,6 +1,7 @@
 use crate::models::{
     AudioDeviceInfo, DisplayInfo, ExportMediaRequest, ExportProgressEvent, MediaRecord,
-    RecordingDraft, RecordingRegion, RecordingState, StagedImageInfo, StartRecordingRequest,
+    ProbedMediaInfo, RecordingDraft, RecordingRegion, RecordingState, StagedImageInfo,
+    StartRecordingRequest,
 };
 use crate::platform;
 use crate::state::AppState;
@@ -494,6 +495,229 @@ pub async fn open_media_editor(app: AppHandle, draft: RecordingDraft) -> Result<
     open_media_editor_window(&app, draft)
 }
 
+fn resolve_editor_media_path(state: &AppState, rel_or_ext: &str) -> Result<PathBuf, String> {
+    if let Some(token) = rel_or_ext.strip_prefix("ext/") {
+        return state
+            .external_media_map
+            .lock()
+            .get(token)
+            .cloned()
+            .filter(|p| p.is_file())
+            .ok_or_else(|| {
+                crate::state::tr("找不到导入的本地媒体文件", "Imported local media file not found")
+                    .into()
+            });
+    }
+    let raw = PathBuf::from(rel_or_ext);
+    if raw.is_absolute() && raw.is_file() {
+        return Ok(raw);
+    }
+    state.storage.read().resolve_media_path(rel_or_ext)
+}
+
+struct ProbedMeta {
+    is_video: bool,
+    duration_ms: u64,
+    width: u32,
+    height: u32,
+    fps: u32,
+    has_audio: bool,
+}
+
+fn parse_hms_duration_ms(s: &str) -> Option<u64> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h: f64 = parts[0].parse().ok()?;
+    let m: f64 = parts[1].parse().ok()?;
+    let sec: f64 = parts[2].parse().ok()?;
+    Some(((h * 3600.0 + m * 60.0 + sec) * 1000.0).round().max(0.0) as u64)
+}
+
+fn probe_media_meta(data_root: &Path, abs_path: &Path) -> ProbedMeta {
+    let ext = abs_path
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let ext_is_video = matches!(
+        ext.as_str(),
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "flv" | "ts" | "wmv"
+    );
+
+    let mut meta = ProbedMeta {
+        is_video: ext_is_video,
+        duration_ms: 0,
+        width: 0,
+        height: 0,
+        fps: if ext_is_video { 30 } else { 0 },
+        has_audio: !ext_is_video,
+    };
+
+    let Some(ffmpeg) = crate::modules::asr::find_ffmpeg_binary(data_root) else {
+        // Without FFmpeg we can still preview in WebView; assume video may have audio
+        if ext_is_video {
+            meta.has_audio = true;
+        }
+        return meta;
+    };
+
+    let mut cmd = Command::new(ffmpeg);
+    hide_console(&mut cmd);
+    let Ok(output) = cmd
+        .args(["-hide_banner", "-i"])
+        .arg(abs_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+    else {
+        return meta;
+    };
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut saw_video = false;
+    let mut saw_audio = false;
+
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Duration:") {
+            if let Some(dur_tok) = rest.split(',').next() {
+                if let Some(ms) = parse_hms_duration_ms(dur_tok) {
+                    meta.duration_ms = ms;
+                }
+            }
+        }
+        if trimmed.starts_with("Stream #") && trimmed.contains("Video:") {
+            // Skip attached album art / cover pics (e.g. mjpeg/png in MP3/M4A)
+            if !trimmed.contains("(attached pic)") {
+                saw_video = true;
+                for token in trimmed.split(',') {
+                    let tok = token.trim();
+                    if meta.width == 0 {
+                        // Look for WxH pattern (e.g. "1920x1080" or "1920x1080 [SAR 1:1 DAR 16:9]")
+                        if let Some(dim_part) = tok.split_whitespace().next() {
+                            if let Some((ws, hs)) = dim_part.split_once('x') {
+                                if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
+                                    if w >= 16 && h >= 16 {
+                                        meta.width = w;
+                                        meta.height = h;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if tok.ends_with(" fps") {
+                        if let Some(num) = tok.strip_suffix(" fps") {
+                            if let Ok(f) = num.trim().parse::<f64>() {
+                                if (1.0..=240.0).contains(&f) {
+                                    meta.fps = f.round() as u32;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if trimmed.starts_with("Stream #") && trimmed.contains("Audio:") {
+            saw_audio = true;
+        }
+    }
+
+    if saw_video || saw_audio {
+        meta.is_video = saw_video;
+        meta.has_audio = saw_audio;
+    }
+    meta
+}
+
+/// Zero-copy import of an external local video/audio file into a new Media Editor window.
+#[tauri::command]
+pub async fn import_local_media_for_editor(
+    app: AppHandle,
+    source_path: String,
+) -> Result<RecordingDraft, String> {
+    let abs = PathBuf::from(&source_path);
+    if !abs.is_file() {
+        return Err(crate::state::tr("所选媒体文件不存在", "Selected media file does not exist").into());
+    }
+    let state = app.state::<AppState>();
+    let data_root = state.storage.read().data_root.clone();
+    let abs_c = abs.clone();
+    let meta = tokio::task::spawn_blocking(move || probe_media_meta(&data_root, &abs_c))
+        .await
+        .map_err(|e| format!("{}: {e}", crate::state::tr("探测媒体信息失败", "Failed to probe media")))?;
+
+    let token = Uuid::new_v4().to_string();
+    state.external_media_map.lock().insert(token.clone(), abs.clone());
+
+    let byte_size = fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+    let draft = RecordingDraft {
+        session_id: Uuid::new_v4().to_string(),
+        mode: if meta.is_video { "screen".into() } else { "audio".into() },
+        temp_rel_path: format!("ext/{token}"),
+        byte_size,
+        duration_ms: meta.duration_ms,
+        width: meta.width,
+        height: meta.height,
+        fps: meta.fps,
+        has_audio: meta.has_audio,
+    };
+    open_media_editor_window(&app, draft.clone())?;
+    Ok(draft)
+}
+
+/// Zero-copy registration of an external local video/audio file as an additional editor track.
+#[tauri::command]
+pub async fn stage_editor_track_media(
+    app: AppHandle,
+    source_path: String,
+) -> Result<ProbedMediaInfo, String> {
+    let abs = PathBuf::from(&source_path);
+    if !abs.is_file() {
+        return Err(crate::state::tr("所选媒体文件不存在", "Selected media file does not exist").into());
+    }
+    let state = app.state::<AppState>();
+    let data_root = state.storage.read().data_root.clone();
+    let abs_c = abs.clone();
+    let meta = tokio::task::spawn_blocking(move || probe_media_meta(&data_root, &abs_c))
+        .await
+        .map_err(|e| format!("{}: {e}", crate::state::tr("探测媒体信息失败", "Failed to probe media")))?;
+
+    let token = Uuid::new_v4().to_string();
+    state.external_media_map.lock().insert(token.clone(), abs.clone());
+
+    let byte_size = fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+    let title = abs
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "media".into());
+
+    Ok(ProbedMediaInfo {
+        rel_path: format!("ext/{token}"),
+        title,
+        mode: if meta.is_video { "screen".into() } else { "audio".into() },
+        byte_size,
+        duration_ms: meta.duration_ms,
+        width: meta.width,
+        height: meta.height,
+        fps: meta.fps,
+        has_audio: meta.has_audio,
+    })
+}
+
+#[tauri::command]
+pub fn release_external_media_tokens(
+    state: tauri::State<'_, AppState>,
+    tokens: Vec<String>,
+) -> Result<(), String> {
+    let mut map = state.external_media_map.lock();
+    for raw in tokens {
+        let key = raw.strip_prefix("ext/").unwrap_or(&raw);
+        map.remove(key);
+    }
+    Ok(())
+}
+
 /// Copy a user-selected overlay image into `temp/` so WebView can preview it via `mortismedia://`
 #[tauri::command]
 pub fn stage_overlay_image(
@@ -532,7 +756,21 @@ pub async fn export_recorded_media(
     request: ExportMediaRequest,
 ) -> Result<MediaRecord, String> {
     let data_root = state.storage.read().data_root.clone();
-    let src_abs = state.storage.read().resolve_media_path(&request.temp_rel_path)?;
+    let src_abs = resolve_editor_media_path(&state, &request.temp_rel_path)?;
+
+    // Resolve all track source paths up front while we have AppState
+    let mut resolved_video_tracks: Vec<(crate::models::VideoTrackClip, PathBuf)> = Vec::new();
+    for vt in &request.video_tracks {
+        if let Ok(p) = resolve_editor_media_path(&state, &vt.source_path) {
+            resolved_video_tracks.push((vt.clone(), p));
+        }
+    }
+    let mut resolved_audio_tracks: Vec<(crate::models::AudioTrackClip, PathBuf)> = Vec::new();
+    for at in &request.audio_tracks {
+        if let Ok(p) = resolve_editor_media_path(&state, &at.source_path) {
+            resolved_audio_tracks.push((at.clone(), p));
+        }
+    }
 
     let is_screen = request.mode == "screen";
     let id = Uuid::new_v4().to_string();
@@ -550,8 +788,12 @@ pub async fn export_recorded_media(
     let abs_out = data_root.join(&rel_out);
 
     let effective_dur_sec = (request.trim_end_sec - request.trim_start_sec).max(0.1);
+    let has_multitrack_or_audio_edits = !resolved_video_tracks.is_empty()
+        || !resolved_audio_tracks.is_empty()
+        || request.main_audio_muted
+        || (request.main_audio_volume - 1.0).abs() > 0.01;
 
-    if request.fast_native_save && request.overlays.is_empty() {
+    if request.fast_native_save && request.overlays.is_empty() && !has_multitrack_or_audio_edits {
         let _ = app.emit(
             "export-progress",
             ExportProgressEvent {
@@ -560,15 +802,21 @@ pub async fn export_recorded_media(
                 stage: crate::state::tr("原生秒存移动中...", "Fast-saving native file...").into(),
             },
         );
-        // If audio master is WAV and user asked for fast native m4a, only fast-move when extensions match
+        // If audio master is WAV and user asked for fast native m4a, only fast-move/copy when extensions match
         let src_ext = src_abs
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         if src_ext == ext {
-            fs::rename(&src_abs, &abs_out)
-                .or_else(|_| fs::copy(&src_abs, &abs_out).map(|_| ()))
-                .map_err(|e| format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file")))?;
+            // Only rename transient temp/ drafts; never move external or library source files!
+            if request.temp_rel_path.starts_with("temp/") {
+                fs::rename(&src_abs, &abs_out)
+                    .or_else(|_| fs::copy(&src_abs, &abs_out).map(|_| ()))
+                    .map_err(|e| format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file")))?;
+            } else {
+                fs::copy(&src_abs, &abs_out)
+                    .map_err(|e| format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file")))?;
+            }
         } else {
             let app_c = app.clone();
             let root_c = data_root.clone();
@@ -576,7 +824,15 @@ pub async fn export_recorded_media(
             let out_c = abs_out.clone();
             let req_c = request.clone();
             tokio::task::spawn_blocking(move || {
-                run_ffmpeg_export(&app_c, &root_c, &src_c, &out_c, &req_c)
+                run_ffmpeg_export(
+                    &app_c,
+                    &root_c,
+                    &src_c,
+                    &out_c,
+                    &req_c,
+                    &resolved_video_tracks,
+                    &resolved_audio_tracks,
+                )
             })
             .await
             .map_err(|e| format!("{}: {e}", crate::state::tr("转码线程异常", "Transcode task failed")))??;
@@ -588,7 +844,15 @@ pub async fn export_recorded_media(
         let out_c = abs_out.clone();
         let req_c = request.clone();
         tokio::task::spawn_blocking(move || {
-            run_ffmpeg_export(&app_c, &root_c, &src_c, &out_c, &req_c)
+            run_ffmpeg_export(
+                &app_c,
+                &root_c,
+                &src_c,
+                &out_c,
+                &req_c,
+                &resolved_video_tracks,
+                &resolved_audio_tracks,
+            )
         })
         .await
         .map_err(|e| format!("{}: {e}", crate::state::tr("转码线程异常", "Transcode task failed")))??;
@@ -659,30 +923,98 @@ fn run_ffmpeg_export(
     src_abs: &Path,
     abs_out: &Path,
     req: &ExportMediaRequest,
+    video_tracks: &[(crate::models::VideoTrackClip, PathBuf)],
+    audio_tracks: &[(crate::models::AudioTrackClip, PathBuf)],
 ) -> Result<(), String> {
     let ffmpeg = crate::modules::asr::find_ffmpeg_binary(data_root).ok_or_else(|| {
         crate::state::tr(
-            "尚未安装 FFmpeg 扩展组件，请先前往「设置 → 可选扩展组件」按需下载 FFmpeg（用于裁剪、视频插入图片、降级压缩与 GIF 导出）",
-            "FFmpeg extension is not installed. Please download FFmpeg in Settings → Optional Extensions (needed for trimming, image overlays, downscaling, and GIF export)",
+            "尚未安装 FFmpeg 扩展组件，请先前往「设置 → 可选扩展组件」按需下载 FFmpeg（用于裁剪、多轨合成、视频插入图片、降级压缩与 GIF 导出）",
+            "FFmpeg extension is not installed. Please download FFmpeg in Settings → Optional Extensions (needed for trimming, multi-track mixing, image overlays, downscaling, and GIF export)",
         )
         .to_string()
     })?;
+
+    let main_meta = probe_media_meta(data_root, src_abs);
+    let effective_dur_sec = (req.trim_end_sec - req.trim_start_sec).max(0.1);
 
     let mut cmd = Command::new(&ffmpeg);
     hide_console(&mut cmd);
     cmd.arg("-y");
 
-    // Input 0: source master with precise `-ss <start> -i <src> -t <duration>` so output timestamps always begin at t = 0
+    // Input 0: source master trimmed to [trim_start_sec, trim_end_sec]
     if req.trim_start_sec > 0.01 {
         cmd.args(["-ss", &format!("{:.3}", req.trim_start_sec)]);
     }
     cmd.arg("-i").arg(src_abs);
     if req.trim_end_sec > req.trim_start_sec + 0.05 {
-        let dur = (req.trim_end_sec - req.trim_start_sec).max(0.1);
-        cmd.args(["-t", &format!("{:.3}", dur)]);
+        cmd.args(["-t", &format!("{:.3}", effective_dur_sec)]);
     }
+    let mut next_input_idx: usize = 1;
 
     if req.mode == "audio" {
+        let mut audio_inputs: Vec<(usize, &crate::models::AudioTrackClip)> = Vec::new();
+        for (at, abs_p) in audio_tracks {
+            if at.muted || !abs_p.is_file() {
+                continue;
+            }
+            let clip_dur = (at.end_sec - at.start_sec).max(0.1);
+            if at.trim_in_sec > 0.01 {
+                cmd.args(["-ss", &format!("{:.3}", at.trim_in_sec)]);
+            }
+            cmd.arg("-i").arg(abs_p);
+            cmd.args(["-t", &format!("{:.3}", clip_dur)]);
+            audio_inputs.push((next_input_idx, at));
+            next_input_idx += 1;
+        }
+
+        let mut filters: Vec<String> = Vec::new();
+        let mut mix_labels: Vec<String> = Vec::new();
+
+        if !req.main_audio_muted && main_meta.has_audio {
+            let vol = req.main_audio_volume.clamp(0.0, 2.0);
+            filters.push(format!("[0:a]asetpts=PTS-STARTPTS,volume={vol:.2}[amain]"));
+            mix_labels.push("[amain]".into());
+        }
+
+        for (i, (in_idx, at)) in audio_inputs.iter().enumerate() {
+            let vol = at.volume.clamp(0.0, 2.0);
+            let rel_ms = ((at.start_sec - req.trim_start_sec).max(0.0) * 1000.0).round() as u64;
+            let lbl = format!("aat_{i}");
+            if rel_ms > 0 {
+                filters.push(format!(
+                    "[{in_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.2},adelay={rel_ms}:all=1[{lbl}]"
+                ));
+            } else {
+                filters.push(format!(
+                    "[{in_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.2}[{lbl}]"
+                ));
+            }
+            mix_labels.push(format!("[{lbl}]"));
+        }
+
+        if mix_labels.is_empty() {
+            return Err(crate::state::tr(
+                "所有音轨均已静音，无法导出音频",
+                "All audio tracks are muted; cannot export audio",
+            )
+            .into());
+        }
+
+        let out_audio_label = if mix_labels.len() == 1 {
+            mix_labels[0].clone()
+        } else {
+            filters.push(format!(
+                "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout]",
+                mix_labels.join(""),
+                mix_labels.len()
+            ));
+            "[aout]".into()
+        };
+
+        cmd.args(["-filter_complex", &filters.join(";")]);
+        cmd.args(["-map", &out_audio_label]);
+        cmd.args(["-t", &format!("{:.3}", effective_dur_sec)]);
+
         match req.format.as_str() {
             "wav" => {
                 cmd.args(["-c:a", "pcm_s16le"]);
@@ -705,8 +1037,8 @@ fn run_ffmpeg_export(
             }
         }
     } else {
-        // Attach each overlay image as additional FFmpeg input (-i img_k)
-        let mut valid_overlays = Vec::new();
+        // 1. Attach image overlays
+        let mut valid_overlays: Vec<(usize, &crate::models::VideoImageOverlay)> = Vec::new();
         for ov in &req.overlays {
             let img_abs = if Path::new(&ov.image_path).is_absolute() {
                 PathBuf::from(&ov.image_path)
@@ -715,11 +1047,54 @@ fn run_ffmpeg_export(
             };
             if img_abs.exists() {
                 cmd.arg("-i").arg(&img_abs);
-                valid_overlays.push(ov);
+                valid_overlays.push((next_input_idx, ov));
+                next_input_idx += 1;
             }
         }
 
-        // Build filter_complex: scale -> fps -> timed image overlays -> (optional GIF palette)
+        // 2. Attach additional video tracks
+        let mut valid_vtracks: Vec<(usize, &crate::models::VideoTrackClip, bool)> = Vec::new();
+        for (vt, abs_p) in video_tracks {
+            if !abs_p.is_file() {
+                continue;
+            }
+            let clip_dur = (vt.end_sec - vt.start_sec).max(0.1);
+            if vt.trim_in_sec > 0.01 {
+                cmd.args(["-ss", &format!("{:.3}", vt.trim_in_sec)]);
+            }
+            cmd.arg("-i").arg(abs_p);
+            cmd.args(["-t", &format!("{:.3}", clip_dur)]);
+            let vt_has_audio = if !vt.muted && !vt.audio_detached && vt.has_audio {
+                probe_media_meta(data_root, abs_p).has_audio
+            } else {
+                false
+            };
+            valid_vtracks.push((next_input_idx, vt, vt_has_audio));
+            next_input_idx += 1;
+        }
+
+        // 3. Attach additional audio tracks (including detached audio tracks)
+        let mut valid_atracks: Vec<(usize, &crate::models::AudioTrackClip)> = Vec::new();
+        if req.format != "gif" {
+            for (at, abs_p) in audio_tracks {
+                if at.muted || !abs_p.is_file() {
+                    continue;
+                }
+                if !probe_media_meta(data_root, abs_p).has_audio {
+                    continue;
+                }
+                let clip_dur = (at.end_sec - at.start_sec).max(0.1);
+                if at.trim_in_sec > 0.01 {
+                    cmd.args(["-ss", &format!("{:.3}", at.trim_in_sec)]);
+                }
+                cmd.arg("-i").arg(abs_p);
+                cmd.args(["-t", &format!("{:.3}", clip_dur)]);
+                valid_atracks.push((next_input_idx, at));
+                next_input_idx += 1;
+            }
+        }
+
+        // Build video filter_complex: base scale/fps -> video tracks -> image overlays -> (optional GIF palette)
         let mut filters: Vec<String> = Vec::new();
         let mut base_chain = Vec::new();
         if let (Some(w), Some(h)) = (req.target_width, req.target_height) {
@@ -744,20 +1119,40 @@ fn run_ffmpeg_export(
         let out_w = req.target_width.unwrap_or(1920) as f64;
         let out_h = req.target_height.unwrap_or(1080) as f64;
 
-        for (idx, ov) in valid_overlays.iter().enumerate() {
-            let input_idx = idx + 1;
+        // Composite additional video tracks
+        for (idx, (input_idx, vt, _)) in valid_vtracks.iter().enumerate() {
+            let vw = (((vt.w_ratio * out_w).round() as i32) / 2 * 2).max(2);
+            let vh = (((vt.h_ratio * out_h).round() as i32) / 2 * 2).max(2);
+            let vx = (vt.x_ratio * out_w).round() as i32;
+            let vy = (vt.y_ratio * out_h).round() as i32;
+            let rel_start = (vt.start_sec - req.trim_start_sec).max(0.0);
+            let rel_end = (vt.end_sec - req.trim_start_sec).max(rel_start + 0.05);
+            let alpha = vt.opacity.clamp(0.05, 1.0);
+
+            let clip_label = format!("vt_{idx}");
+            let next_label = format!("v_vt_{idx}");
+            filters.push(format!(
+                "[{input_idx}:v]scale={vw}:{vh},format=rgba,colorchannelmixer=aa={alpha:.2},setpts=PTS-STARTPTS+{rel_start:.3}/TB[{clip_label}]"
+            ));
+            filters.push(format!(
+                "[{current_label}][{clip_label}]overlay=x={vx}:y={vy}:eof_action=pass:enable='between(t,{rel_start:.3},{rel_end:.3})'[{next_label}]"
+            ));
+            current_label = next_label;
+        }
+
+        // Composite image overlays on top
+        for (idx, (input_idx, ov)) in valid_overlays.iter().enumerate() {
             let ov_w = ((ov.w_ratio * out_w).round() as i32).max(2);
             let ov_h = ((ov.h_ratio * out_h).round() as i32).max(2);
             let ov_x = (ov.x_ratio * out_w).round() as i32;
             let ov_y = (ov.y_ratio * out_h).round() as i32;
 
-            // Align overlay timestamps relative to trimmed video start
             let rel_start = (ov.start_sec - req.trim_start_sec).max(0.0);
             let rel_end = (ov.end_sec - req.trim_start_sec).max(rel_start + 0.05);
             let alpha = ov.opacity.clamp(0.05, 1.0);
 
             let scaled_label = format!("ov_{idx}");
-            let next_label = format!("v{}", idx + 1);
+            let next_label = format!("v_ov_{idx}");
 
             filters.push(format!(
                 "[{input_idx}:v]scale={ov_w}:{ov_h},format=rgba,colorchannelmixer=aa={alpha:.2}[{scaled_label}]"
@@ -775,14 +1170,75 @@ fn run_ffmpeg_export(
             cmd.args(["-filter_complex", &filters.join(";")]);
             cmd.args(["-map", "[vout]", "-loop", "0"]);
         } else {
+            // Build multi-track audio mix graph
+            let mut audio_mix_labels: Vec<String> = Vec::new();
+            if !req.main_audio_muted && main_meta.has_audio {
+                let vol = req.main_audio_volume.clamp(0.0, 2.0);
+                filters.push(format!("[0:a]asetpts=PTS-STARTPTS,volume={vol:.2}[amain]"));
+                audio_mix_labels.push("[amain]".into());
+            }
+            for (idx, (input_idx, vt, vt_has_audio)) in valid_vtracks.iter().enumerate() {
+                if !vt_has_audio {
+                    continue;
+                }
+                let vol = vt.volume.clamp(0.0, 2.0);
+                let rel_ms = ((vt.start_sec - req.trim_start_sec).max(0.0) * 1000.0).round() as u64;
+                let lbl = format!("avt_{idx}");
+                if rel_ms > 0 {
+                    filters.push(format!(
+                        "[{input_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.2},adelay={rel_ms}:all=1[{lbl}]"
+                    ));
+                } else {
+                    filters.push(format!(
+                        "[{input_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.2}[{lbl}]"
+                    ));
+                }
+                audio_mix_labels.push(format!("[{lbl}]"));
+            }
+            for (idx, (input_idx, at)) in valid_atracks.iter().enumerate() {
+                let vol = at.volume.clamp(0.0, 2.0);
+                let rel_ms = ((at.start_sec - req.trim_start_sec).max(0.0) * 1000.0).round() as u64;
+                let lbl = format!("aat_{idx}");
+                if rel_ms > 0 {
+                    filters.push(format!(
+                        "[{input_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.2},adelay={rel_ms}:all=1[{lbl}]"
+                    ));
+                } else {
+                    filters.push(format!(
+                        "[{input_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.2}[{lbl}]"
+                    ));
+                }
+                audio_mix_labels.push(format!("[{lbl}]"));
+            }
+
+            let final_audio_map: Option<String> = if audio_mix_labels.is_empty() {
+                None
+            } else if audio_mix_labels.len() == 1 {
+                Some(audio_mix_labels[0].clone())
+            } else {
+                filters.push(format!(
+                    "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout]",
+                    audio_mix_labels.join(""),
+                    audio_mix_labels.len()
+                ));
+                Some("[aout]".into())
+            };
+
             let crf = match req.quality.as_str() {
                 "high" => "19",
                 "medium" => "24",
                 _ => "29",
             };
             cmd.args(["-filter_complex", &filters.join(";")]);
-            cmd.args(["-map", &format!("[{current_label}]"), "-map", "0:a?"]);
+            cmd.args(["-map", &format!("[{current_label}]")]);
+            if let Some(amap) = final_audio_map {
+                cmd.args(["-map", &amap, "-c:a", "aac", "-b:a", "128k"]);
+            } else {
+                cmd.arg("-an");
+            }
             cmd.args([
+                "-t",
+                &format!("{:.3}", effective_dur_sec),
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -793,10 +1249,6 @@ fn run_ffmpeg_export(
                 "yuv420p",
                 "-movflags",
                 "+faststart",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
             ]);
         }
     }

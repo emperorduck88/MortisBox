@@ -63,6 +63,8 @@ pub struct ClipboardSettings {
     pub max_items: u32,
     pub paused: bool,
     pub max_image_mb: u32,
+    #[serde(default)]
+    pub ignored_apps: Vec<String>,
 }
 
 impl Default for ClipboardSettings {
@@ -71,6 +73,7 @@ impl Default for ClipboardSettings {
             max_items: 20,
             paused: false,
             max_image_mb: 20,
+            ignored_apps: Vec::new(),
         }
     }
 }
@@ -467,6 +470,68 @@ pub struct VideoImageOverlay {
     pub opacity: f64,
 }
 
+fn default_one_f64() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoTrackClip {
+    pub id: String,
+    pub source_path: String,
+    pub title: String,
+    pub source_duration_sec: f64,
+    #[serde(default)]
+    pub trim_in_sec: f64,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub x_ratio: f64,
+    pub y_ratio: f64,
+    pub w_ratio: f64,
+    pub h_ratio: f64,
+    #[serde(default = "default_one_f64")]
+    pub opacity: f64,
+    #[serde(default = "default_one_f64")]
+    pub volume: f64,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub has_audio: bool,
+    #[serde(default)]
+    pub audio_detached: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTrackClip {
+    pub id: String,
+    pub source_path: String,
+    pub title: String,
+    pub source_duration_sec: f64,
+    #[serde(default)]
+    pub trim_in_sec: f64,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    #[serde(default = "default_one_f64")]
+    pub volume: f64,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbedMediaInfo {
+    pub rel_path: String,
+    pub title: String,
+    pub mode: String,
+    pub byte_size: u64,
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub has_audio: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportMediaRequest {
@@ -481,6 +546,14 @@ pub struct ExportMediaRequest {
     pub trim_start_sec: f64,
     pub trim_end_sec: f64,
     pub overlays: Vec<VideoImageOverlay>,
+    #[serde(default)]
+    pub video_tracks: Vec<VideoTrackClip>,
+    #[serde(default)]
+    pub audio_tracks: Vec<AudioTrackClip>,
+    #[serde(default)]
+    pub main_audio_muted: bool,
+    #[serde(default = "default_one_f64")]
+    pub main_audio_volume: f64,
     pub title: Option<String>,
     pub fast_native_save: bool,
 }

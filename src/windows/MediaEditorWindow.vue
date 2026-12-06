@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { api, safeListen, toMediaUrl } from "@/api/tauri";
@@ -13,9 +13,11 @@ import {
   RESOLUTION_PRESETS,
 } from "@/utils/format";
 import type {
+  AudioTrackClip,
   ExportProgressEvent,
   RecordingDraft,
   VideoImageOverlay,
+  VideoTrackClip,
 } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
@@ -38,10 +40,45 @@ const currentTimeSec = ref(0);
 const trimStartSec = ref(0);
 const trimEndSec = ref(0);
 
-// Video image overlays (insert image over a position for a time range)
+// Main track audio state
+const mainAudioDetached = ref(false);
+const mainAudioMuted = ref(false);
+const mainAudioVolume = ref(1);
+
+// Multi-track layers: Image overlays + Video tracks + Audio tracks
 const overlays = ref<VideoImageOverlay[]>([]);
 const selectedOverlayId = ref<string | null>(null);
 const stagedOverlayPaths = new Set<string>();
+
+const videoTracks = ref<VideoTrackClip[]>([]);
+const selectedVideoTrackId = ref<string | null>(null);
+
+const audioTracks = ref<AudioTrackClip[]>([]);
+const selectedAudioTrackId = ref<string | null>(null);
+
+// Zero-copy external file tokens to release when closing editor
+const externalMediaTokens = new Set<string>();
+
+// Sub-track media DOM elements for real-time synchronized playback
+const videoTrackEls = new Map<string, HTMLVideoElement>();
+const audioTrackEls = new Map<string, HTMLAudioElement>();
+let syncRafId: number | null = null;
+
+function setVideoTrackEl(id: string, el: unknown) {
+  if (el instanceof HTMLVideoElement) {
+    videoTrackEls.set(id, el);
+  } else {
+    videoTrackEls.delete(id);
+  }
+}
+
+function setAudioTrackEl(id: string, el: unknown) {
+  if (el instanceof HTMLAudioElement) {
+    audioTrackEls.set(id, el);
+  } else {
+    audioTrackEls.delete(id);
+  }
+}
 
 // Export parameters
 const title = ref("");
@@ -72,8 +109,7 @@ const isVideo = computed(() => draft.value?.mode === "screen");
 
 const visibleOverlaysNow = computed(() =>
   overlays.value.filter(
-    (ov) =>
-      currentTimeSec.value >= ov.startSec && currentTimeSec.value <= ov.endSec
+    (ov) => currentTimeSec.value >= ov.startSec && currentTimeSec.value <= ov.endSec
   )
 );
 
@@ -109,14 +145,24 @@ const isTrimmed = computed(
     (durationSec.value > 0 && trimEndSec.value < durationSec.value - 0.05)
 );
 
+const hasMultiTrackOrAudioEdits = computed(
+  () =>
+    videoTracks.value.length > 0 ||
+    audioTracks.value.length > 0 ||
+    mainAudioDetached.value ||
+    mainAudioMuted.value ||
+    Math.abs(mainAudioVolume.value - 1) > 0.01
+);
+
 const canFastNativeSave = computed(() => {
   if (!draft.value) return false;
   if (isTrimmed.value) return false;
+  if (hasMultiTrackOrAudioEdits.value) return false;
   if (isVideo.value) {
     return (
       format.value === "mp4" &&
       resolutionKey.value === "native" &&
-      targetFps.value === draft.value.fps &&
+      targetFps.value === (draft.value.fps || 60) &&
       overlays.value.length === 0
     );
   }
@@ -138,7 +184,10 @@ const estimatedSizeBytes = computed(() => {
     height: resolvedTargetDims.value.height,
     fps: targetFps.value,
     quality: quality.value,
-    hasAudio: draft.value.hasAudio,
+    hasAudio:
+      (!mainAudioMuted.value && !mainAudioDetached.value && draft.value.hasAudio) ||
+      audioTracks.value.some((a) => !a.muted) ||
+      videoTracks.value.some((v) => v.hasAudio && !v.muted && !v.audioDetached),
   });
 });
 
@@ -153,13 +202,127 @@ function getMediaEl(): HTMLMediaElement | null {
   return isVideo.value ? videoRef.value : audioRef.value;
 }
 
+function applyMainAudioProps() {
+  const el = getMediaEl();
+  if (!el) return;
+  el.muted = mainAudioMuted.value || mainAudioDetached.value;
+  el.volume = Math.min(1, Math.max(0, mainAudioVolume.value));
+}
+
+watch([mainAudioMuted, mainAudioDetached, mainAudioVolume], () => {
+  applyMainAudioProps();
+});
+
+function syncSubTracks(tSec: number, playing: boolean) {
+  // Sync additional video tracks (only play clips active at current playhead)
+  for (const vt of videoTracks.value) {
+    const el = videoTrackEls.get(vt.id);
+    if (!el) continue;
+    const active = tSec >= vt.startSec && tSec < vt.endSec;
+    el.muted = vt.muted || vt.audioDetached;
+    el.volume = Math.min(1, Math.max(0, vt.volume));
+    if (active) {
+      const targetTime = Math.max(
+        0,
+        Math.min(Math.max(0, vt.sourceDurationSec - 0.05), vt.trimInSec + (tSec - vt.startSec))
+      );
+      if (Math.abs(el.currentTime - targetTime) > (playing ? 0.25 : 0.05)) {
+        try {
+          el.currentTime = targetTime;
+        } catch {
+          // ignore before metadata loaded
+        }
+      }
+      if (playing && el.paused) {
+        void el.play().catch(() => {});
+      } else if (!playing && !el.paused) {
+        el.pause();
+      }
+    } else if (!el.paused) {
+      el.pause();
+    }
+  }
+
+  // Sync audio tracks (including detached video audio)
+  for (const at of audioTracks.value) {
+    const el = audioTrackEls.get(at.id);
+    if (!el) continue;
+    const active = tSec >= at.startSec && tSec < at.endSec;
+    el.muted = at.muted;
+    el.volume = Math.min(1, Math.max(0, at.volume));
+    if (active) {
+      const targetTime = Math.max(
+        0,
+        Math.min(Math.max(0, at.sourceDurationSec - 0.05), at.trimInSec + (tSec - at.startSec))
+      );
+      if (Math.abs(el.currentTime - targetTime) > (playing ? 0.25 : 0.05)) {
+        try {
+          el.currentTime = targetTime;
+        } catch {
+          // ignore before metadata loaded
+        }
+      }
+      if (playing && el.paused) {
+        void el.play().catch(() => {});
+      } else if (!playing && !el.paused) {
+        el.pause();
+      }
+    } else if (!el.paused) {
+      el.pause();
+    }
+  }
+}
+
+function pauseAllSubTracks() {
+  for (const el of videoTrackEls.values()) {
+    if (!el.paused) el.pause();
+  }
+  for (const el of audioTrackEls.values()) {
+    if (!el.paused) el.pause();
+  }
+}
+
+function startSyncLoop() {
+  if (syncRafId !== null) return;
+  const tick = () => {
+    const el = getMediaEl();
+    if (!el || el.paused) {
+      syncRafId = null;
+      return;
+    }
+    const cur = Number(el.currentTime.toFixed(2));
+    currentTimeSec.value = cur;
+    if (cur >= trimEndSec.value) {
+      el.pause();
+      el.currentTime = trimStartSec.value;
+      currentTimeSec.value = trimStartSec.value;
+      isPlaying.value = false;
+      pauseAllSubTracks();
+      syncRafId = null;
+      return;
+    }
+    syncSubTracks(cur, true);
+    syncRafId = window.requestAnimationFrame(tick);
+  };
+  syncRafId = window.requestAnimationFrame(tick);
+}
+
+function stopSyncLoop() {
+  if (syncRafId !== null) {
+    window.cancelAnimationFrame(syncRafId);
+    syncRafId = null;
+  }
+}
+
 function onLoadedMetadata() {
   mediaError.value = "";
   const el = getMediaEl();
   if (!el) return;
-  const dur = Number.isFinite(el.duration) && el.duration > 0
-    ? el.duration
-    : (draft.value?.durationMs || 1000) / 1000;
+  applyMainAudioProps();
+  const dur =
+    Number.isFinite(el.duration) && el.duration > 0
+      ? el.duration
+      : (draft.value?.durationMs || 1000) / 1000;
   durationSec.value = Number(dur.toFixed(2));
   trimStartSec.value = 0;
   trimEndSec.value = durationSec.value;
@@ -186,12 +349,14 @@ function onMediaError() {
       : t("editor.errGeneric");
   mediaError.value = desc;
   isPlaying.value = false;
+  pauseAllSubTracks();
   toast.error(desc);
 }
 
 function reloadMediaPreview() {
   mediaError.value = "";
   isPlaying.value = false;
+  pauseAllSubTracks();
   mediaReloadKey.value++;
 }
 
@@ -203,6 +368,8 @@ function onTimeUpdate() {
     el.pause();
     el.currentTime = trimStartSec.value;
     isPlaying.value = false;
+    pauseAllSubTracks();
+    stopSyncLoop();
   }
 }
 
@@ -210,15 +377,20 @@ async function togglePlay() {
   const el = getMediaEl();
   if (!el) return;
   if (el.paused) {
+    applyMainAudioProps();
     if (el.currentTime < trimStartSec.value || el.currentTime >= trimEndSec.value) {
       el.currentTime = trimStartSec.value;
+      currentTimeSec.value = trimStartSec.value;
     }
     try {
       await el.play();
       mediaError.value = "";
       isPlaying.value = true;
+      syncSubTracks(el.currentTime, true);
+      startSyncLoop();
     } catch (err) {
       isPlaying.value = false;
+      pauseAllSubTracks();
       const msg = t("editor.playFailed", { err: String(err) });
       mediaError.value = msg;
       toast.error(msg);
@@ -226,6 +398,8 @@ async function togglePlay() {
   } else {
     el.pause();
     isPlaying.value = false;
+    pauseAllSubTracks();
+    stopSyncLoop();
   }
 }
 
@@ -233,6 +407,7 @@ function seekTo(sec: number) {
   const el = getMediaEl();
   if (el) el.currentTime = sec;
   currentTimeSec.value = sec;
+  syncSubTracks(sec, isPlaying.value);
 }
 
 function onFormatChange() {
@@ -241,6 +416,8 @@ function onFormatChange() {
     if (targetFps.value > 15) targetFps.value = 15;
   }
 }
+
+// ==================== Add Image / Video / Audio Tracks ====================
 
 async function addImageOverlay() {
   try {
@@ -252,7 +429,6 @@ async function addImageOverlay() {
     const staged = await api.stageOverlayImage(picked);
     stagedOverlayPaths.add(staged.relPath);
 
-    // Preserve the image's natural aspect ratio relative to the video canvas
     const videoW = Math.max(2, draft.value?.width || 1920);
     const videoH = Math.max(2, draft.value?.height || 1080);
     const imgW = Math.max(1, staged.width || 300);
@@ -292,8 +468,193 @@ async function addImageOverlay() {
   }
 }
 
+async function addVideoTrack() {
+  try {
+    const picked = await openFileDialog({
+      multiple: false,
+      filters: [
+        {
+          name: t("editor.addVideoTrack"),
+          extensions: ["mp4", "mov", "webm", "mkv", "avi", "m4v"],
+        },
+      ],
+    });
+    if (!picked || Array.isArray(picked)) return;
+    const probed = await api.stageEditorTrackMedia(picked);
+    if (probed.relPath.startsWith("ext/")) {
+      externalMediaTokens.add(probed.relPath);
+    }
+
+    const baseW = Math.max(2, draft.value?.width || 1920);
+    const baseH = Math.max(2, draft.value?.height || 1080);
+    const clipW = Math.max(2, probed.width || 640);
+    const clipH = Math.max(2, probed.height || 360);
+    const aspect = clipW / clipH;
+
+    let wRatio = 0.34;
+    let hRatio = (wRatio * baseW) / aspect / baseH;
+    if (hRatio > 0.48) {
+      hRatio = 0.48;
+      wRatio = (hRatio * baseH * aspect) / baseW;
+    }
+    wRatio = Math.min(0.95, Math.max(0.08, wRatio));
+    hRatio = Math.min(0.95, Math.max(0.08, hRatio));
+
+    const maxDur = trimEndSec.value || durationSec.value || 1;
+    const srcDur = probed.durationMs > 0 ? probed.durationMs / 1000 : Math.max(1, maxDur);
+    const start = Math.max(0, Math.min(maxDur - 0.2, Math.max(trimStartSec.value, currentTimeSec.value)));
+    const end = Math.min(maxDur, start + srcDur);
+    const id = `vt_${Date.now()}`;
+
+    videoTracks.value.push({
+      id,
+      sourcePath: probed.relPath,
+      title: probed.title,
+      sourceDurationSec: Number(srcDur.toFixed(2)),
+      trimInSec: 0,
+      startSec: Number(start.toFixed(2)),
+      endSec: Number(Math.max(start + 0.2, end).toFixed(2)),
+      xRatio: Math.max(0, 1 - wRatio - 0.04),
+      yRatio: Math.max(0, 1 - hRatio - 0.04),
+      wRatio,
+      hRatio,
+      opacity: 1,
+      volume: 1,
+      muted: false,
+      hasAudio: probed.hasAudio,
+      audioDetached: false,
+    });
+    selectedVideoTrackId.value = id;
+    toast.success(t("editor.videoAdded"));
+  } catch (err) {
+    toast.error(t("editor.trackAddFailed", { err: String(err) }));
+  }
+}
+
+async function addAudioTrack() {
+  try {
+    const picked = await openFileDialog({
+      multiple: false,
+      filters: [
+        {
+          name: t("editor.addAudioTrack"),
+          extensions: ["mp3", "m4a", "wav", "ogg", "flac", "aac", "mp4", "mov", "webm"],
+        },
+      ],
+    });
+    if (!picked || Array.isArray(picked)) return;
+    const probed = await api.stageEditorTrackMedia(picked);
+    if (probed.relPath.startsWith("ext/")) {
+      externalMediaTokens.add(probed.relPath);
+    }
+    if (!probed.hasAudio) {
+      toast.warning(t("editor.noAudioStream"));
+      return;
+    }
+
+    const maxDur = trimEndSec.value || durationSec.value || 1;
+    const srcDur = probed.durationMs > 0 ? probed.durationMs / 1000 : Math.max(1, maxDur);
+    const start = Math.max(0, Math.min(maxDur - 0.2, Math.max(trimStartSec.value, currentTimeSec.value)));
+    const end = Math.min(maxDur, start + srcDur);
+    const id = `at_${Date.now()}`;
+
+    audioTracks.value.push({
+      id,
+      sourcePath: probed.relPath,
+      title: probed.title,
+      sourceDurationSec: Number(srcDur.toFixed(2)),
+      trimInSec: 0,
+      startSec: Number(start.toFixed(2)),
+      endSec: Number(Math.max(start + 0.2, end).toFixed(2)),
+      volume: 1,
+      muted: false,
+    });
+    selectedAudioTrackId.value = id;
+    toast.success(t("editor.audioAdded"));
+  } catch (err) {
+    toast.error(t("editor.trackAddFailed", { err: String(err) }));
+  }
+}
+
+// ==================== Logical Audio/Video Detachment (0ms, 0 copy) ====================
+
+function detachMainVideoAudio() {
+  if (!draft.value || !isVideo.value) return;
+  if (!draft.value.hasAudio) {
+    toast.warning(t("editor.noAudioStream"));
+    return;
+  }
+  if (mainAudioDetached.value) return;
+  mainAudioDetached.value = true;
+  applyMainAudioProps();
+
+  const id = `at_main_${Date.now()}`;
+  audioTracks.value.push({
+    id,
+    sourcePath: draft.value.tempRelPath,
+    title: t("timeline.detachedShort"),
+    sourceDurationSec: Number(durationSec.value.toFixed(2)),
+    trimInSec: Number(trimStartSec.value.toFixed(2)),
+    startSec: Number(trimStartSec.value.toFixed(2)),
+    endSec: Number(trimEndSec.value.toFixed(2)),
+    volume: mainAudioVolume.value,
+    muted: false,
+  });
+  selectedAudioTrackId.value = id;
+  syncSubTracks(currentTimeSec.value, isPlaying.value);
+  toast.success(t("editor.audioDetachedToast"));
+}
+
+function restoreMainVideoAudio() {
+  mainAudioDetached.value = false;
+  applyMainAudioProps();
+}
+
+function detachVideoTrackAudio(videoTrackId: string) {
+  const vt = videoTracks.value.find((v) => v.id === videoTrackId);
+  if (!vt) return;
+  if (!vt.hasAudio) {
+    toast.warning(t("editor.noAudioStream"));
+    return;
+  }
+  if (vt.audioDetached) return;
+  vt.audioDetached = true;
+
+  const id = `at_vt_${Date.now()}`;
+  audioTracks.value.push({
+    id,
+    sourcePath: vt.sourcePath,
+    title: `${vt.title} (${t("timeline.detachedShort")})`,
+    sourceDurationSec: vt.sourceDurationSec,
+    trimInSec: vt.trimInSec,
+    startSec: vt.startSec,
+    endSec: vt.endSec,
+    volume: vt.volume,
+    muted: false,
+  });
+  selectedAudioTrackId.value = id;
+  syncSubTracks(currentTimeSec.value, isPlaying.value);
+  toast.success(t("editor.audioDetachedToast"));
+}
+
+// ==================== Track Update / Remove Handlers ====================
+
 function handleUpdateOverlayTime(payload: { id: string; startSec: number; endSec: number }) {
   const target = overlays.value.find((o) => o.id === payload.id);
+  if (!target) return;
+  target.startSec = payload.startSec;
+  target.endSec = payload.endSec;
+}
+
+function handleUpdateVideoTrackTime(payload: { id: string; startSec: number; endSec: number }) {
+  const target = videoTracks.value.find((v) => v.id === payload.id);
+  if (!target) return;
+  target.startSec = payload.startSec;
+  target.endSec = payload.endSec;
+}
+
+function handleUpdateAudioTrackTime(payload: { id: string; startSec: number; endSec: number }) {
+  const target = audioTracks.value.find((a) => a.id === payload.id);
   if (!target) return;
   target.startSec = payload.startSec;
   target.endSec = payload.endSec;
@@ -306,17 +667,48 @@ function removeOverlay(id: string) {
   }
 }
 
+function removeVideoTrack(id: string) {
+  videoTrackEls.get(id)?.pause();
+  videoTrackEls.delete(id);
+  videoTracks.value = videoTracks.value.filter((v) => v.id !== id);
+  if (selectedVideoTrackId.value === id) {
+    selectedVideoTrackId.value = videoTracks.value[0]?.id ?? null;
+  }
+}
+
+function removeAudioTrack(id: string) {
+  audioTrackEls.get(id)?.pause();
+  audioTrackEls.delete(id);
+  audioTracks.value = audioTracks.value.filter((a) => a.id !== id);
+  if (selectedAudioTrackId.value === id) {
+    selectedAudioTrackId.value = audioTracks.value[0]?.id ?? null;
+  }
+}
+
+function toggleMuteAudioTrack(id: string) {
+  const target = audioTracks.value.find((a) => a.id === id);
+  if (!target) return;
+  target.muted = !target.muted;
+  syncSubTracks(currentTimeSec.value, isPlaying.value);
+}
+
+// ==================== Stage Drag & Resize (shared for Image & Video overlays) ====================
+
 let activeDragCleanup: (() => void) | null = null;
 
-function startDragOverlay(
-  ov: VideoImageOverlay,
+function startDragStageRect(
+  box: { id: string; xRatio: number; yRatio: number; wRatio: number; hRatio: number },
+  kind: "overlay" | "video",
   mode: "move" | "resize",
   ev: PointerEvent
 ) {
+  if (ev.button !== 0) return;
   ev.preventDefault();
   ev.stopPropagation();
   activeDragCleanup?.();
-  selectedOverlayId.value = ov.id;
+  if (kind === "overlay") selectedOverlayId.value = box.id;
+  else selectedVideoTrackId.value = box.id;
+
   const stage = stageRef.value;
   if (!stage) return;
   const rect = stage.getBoundingClientRect();
@@ -324,10 +716,10 @@ function startDragOverlay(
   const startX = ev.clientX;
   const startY = ev.clientY;
   const orig = {
-    x: ov.xRatio,
-    y: ov.yRatio,
-    w: ov.wRatio,
-    h: ov.hRatio,
+    x: box.xRatio,
+    y: box.yRatio,
+    w: box.wRatio,
+    h: box.hRatio,
   };
 
   const origPxW = Math.max(1, orig.w * rect.width);
@@ -338,27 +730,25 @@ function startDragOverlay(
     const dx = (e.clientX - startX) / rect.width;
     const dy = (e.clientY - startY) / rect.height;
     if (mode === "move") {
-      ov.xRatio = Math.min(1 - ov.wRatio, Math.max(0, orig.x + dx));
-      ov.yRatio = Math.min(1 - ov.hRatio, Math.max(0, orig.y + dy));
+      box.xRatio = Math.min(1 - box.wRatio, Math.max(0, orig.x + dx));
+      box.yRatio = Math.min(1 - box.hRatio, Math.max(0, orig.y + dy));
     } else if (e.shiftKey) {
-      // Hold Shift for free non-uniform resize
-      ov.wRatio = Math.min(1 - ov.xRatio, Math.max(0.04, orig.w + dx));
-      ov.hRatio = Math.min(1 - ov.yRatio, Math.max(0.04, orig.h + dy));
+      box.wRatio = Math.min(1 - box.xRatio, Math.max(0.04, orig.w + dx));
+      box.hRatio = Math.min(1 - box.yRatio, Math.max(0.04, orig.h + dy));
     } else {
-      // Proportional resize by default so inserted images never stretch
-      let nextW = Math.min(1 - ov.xRatio, Math.max(0.04, orig.w + dx));
+      let nextW = Math.min(1 - box.xRatio, Math.max(0.04, orig.w + dx));
       let nextH = (nextW * rect.width) / origAspect / rect.height;
-      const maxH = 1 - ov.yRatio;
+      const maxH = 1 - box.yRatio;
       if (nextH > maxH) {
         nextH = maxH;
         nextW = (nextH * rect.height * origAspect) / rect.width;
       }
       if (nextH < 0.04) {
         nextH = 0.04;
-        nextW = Math.min(1 - ov.xRatio, (nextH * rect.height * origAspect) / rect.width);
+        nextW = Math.min(1 - box.xRatio, (nextH * rect.height * origAspect) / rect.width);
       }
-      ov.wRatio = nextW;
-      ov.hRatio = nextH;
+      box.wRatio = nextW;
+      box.hRatio = nextH;
     }
   };
   const cleanup = () => {
@@ -371,9 +761,24 @@ function startDragOverlay(
   window.addEventListener("pointerup", cleanup);
 }
 
+// ==================== Export & Cleanup ====================
+
+async function releaseAllExternalTokens() {
+  if (externalMediaTokens.size === 0) return;
+  const list = Array.from(externalMediaTokens);
+  externalMediaTokens.clear();
+  try {
+    await api.releaseExternalMediaTokens(list);
+  } catch {
+    // ignore
+  }
+}
+
 async function handleExport() {
   if (!draft.value) return;
   const didUnloadForFastSave = canFastNativeSave.value;
+  stopSyncLoop();
+  pauseAllSubTracks();
   if (didUnloadForFastSave) {
     const el = getMediaEl();
     if (el) {
@@ -385,7 +790,9 @@ async function handleExport() {
   }
   exporting.value = true;
   exportProgress.value = 0;
-  exportStage.value = didUnloadForFastSave ? t("editor.fastSavingStage") : t("editor.exportingStage");
+  exportStage.value = didUnloadForFastSave
+    ? t("editor.fastSavingStage")
+    : t("editor.exportingStage");
   try {
     const rec = await api.exportRecordedMedia({
       sessionId: draft.value.sessionId,
@@ -399,13 +806,18 @@ async function handleExport() {
       trimStartSec: trimStartSec.value,
       trimEndSec: trimEndSec.value,
       overlays: isVideo.value ? overlays.value : [],
+      videoTracks: isVideo.value ? videoTracks.value : [],
+      audioTracks: audioTracks.value,
+      mainAudioMuted: mainAudioMuted.value || mainAudioDetached.value,
+      mainAudioVolume: mainAudioVolume.value,
       title: title.value.trim() || undefined,
       fastNativeSave: didUnloadForFastSave,
     });
     exportedCount.value++;
-    toast.success(t("editor.exportedToast", { title: rec.title, size: formatBytes(rec.byteSize) }));
+    toast.success(
+      t("editor.exportedToast", { title: rec.title, size: formatBytes(rec.byteSize) })
+    );
     if (didUnloadForFastSave) {
-      // Master was moved (or copied on fallback) into permanent directory; clean temp master, draft entry & staged overlays
       try {
         await api.finishRecordingEditor(
           draft.value.sessionId,
@@ -415,6 +827,7 @@ async function handleExport() {
       } catch {
         // ignore cleanup errors on close
       }
+      await releaseAllExternalTokens();
       await getCurrentWindow().close();
     }
   } catch (err) {
@@ -428,6 +841,8 @@ async function handleExport() {
 }
 
 async function handleFinishAndClean() {
+  stopSyncLoop();
+  pauseAllSubTracks();
   const el = getMediaEl();
   if (el) {
     el.pause();
@@ -442,6 +857,7 @@ async function handleFinishAndClean() {
         Array.from(stagedOverlayPaths)
       );
     }
+    await releaseAllExternalTokens();
   } catch {
     // Always allow closing the editor window
   } finally {
@@ -452,6 +868,9 @@ async function handleFinishAndClean() {
 onMounted(async () => {
   try {
     draft.value = await api.getRecordingDraft(props.sessionId);
+    if (draft.value.tempRelPath.startsWith("ext/")) {
+      externalMediaTokens.add(draft.value.tempRelPath);
+    }
     if (draft.value.mode === "audio") {
       format.value = "m4a";
     } else {
@@ -463,15 +882,12 @@ onMounted(async () => {
   } catch (err) {
     toast.error(t("editor.loadDraftFailed", { err: String(err) }));
   }
-  unlistenProgress = await safeListen<ExportProgressEvent>(
-    "export-progress",
-    (ev) => {
-      if (ev.sessionId === props.sessionId) {
-        exportProgress.value = ev.percent;
-        exportStage.value = ev.stage;
-      }
+  unlistenProgress = await safeListen<ExportProgressEvent>("export-progress", (ev) => {
+    if (ev.sessionId === props.sessionId) {
+      exportProgress.value = ev.percent;
+      exportStage.value = ev.stage;
     }
-  );
+  });
   try {
     const win = getCurrentWindow();
     isMaximized.value = await win.isMaximized();
@@ -488,9 +904,12 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  stopSyncLoop();
+  pauseAllSubTracks();
   activeDragCleanup?.();
   unlistenProgress?.();
   unlistenResize?.();
+  void releaseAllExternalTokens();
   const el = getMediaEl();
   if (el) {
     el.pause();
@@ -515,8 +934,8 @@ onBeforeUnmount(() => {
         </span>
         <span v-if="draft" data-tauri-drag-region class="text-[12px] text-[var(--text-muted)] font-mono truncate">
           {{ t("editor.masterMeta", { size: formatBytes(draft.byteSize) }) }}
-          <template v-if="isVideo">
-            · {{ draft.width }}×{{ draft.height }} {{ draft.fps }}fps
+          <template v-if="isVideo && draft.width > 0">
+            · {{ draft.width }}×{{ draft.height }} {{ draft.fps || 60 }}fps
           </template>
         </span>
       </div>
@@ -580,9 +999,9 @@ onBeforeUnmount(() => {
 
     <!-- Main editor workspace -->
     <div class="flex-1 flex min-h-0 overflow-hidden">
-      <!-- Left: Preview stage + trim timeline -->
+      <!-- Left: Preview stage + multi-track timeline -->
       <div class="flex-1 p-4 flex flex-col gap-3 min-w-0">
-        <!-- Video stage with draggable/resizable time-ranged inserted images -->
+        <!-- Video stage -->
         <div
           v-if="isVideo && draft"
           class="flex-1 bg-black rounded-xl border border-[var(--border-subtle)] flex items-center justify-center overflow-hidden p-2 relative"
@@ -594,17 +1013,54 @@ onBeforeUnmount(() => {
               :src="`${toMediaUrl(draft.tempRelPath)}?r=${mediaReloadKey}`"
               preload="auto"
               playsinline
-              class="max-w-full max-h-[46vh] block rounded"
+              class="max-w-full max-h-[44vh] block rounded"
               @loadedmetadata="onLoadedMetadata"
               @timeupdate="onTimeUpdate"
               @play="isPlaying = true"
               @pause="isPlaying = false"
-              @ended="isPlaying = false"
+              @ended="
+                isPlaying = false;
+                pauseAllSubTracks();
+              "
               @error="onMediaError"
               @click="togglePlay"
             />
 
-            <!-- Real-time inserted image overlay layer -->
+            <!-- Real-time additional video track layers (mounted with metadata preload, visible in time range) -->
+            <div
+              v-for="vt in videoTracks"
+              :key="vt.id"
+              v-show="currentTimeSec >= vt.startSec && currentTimeSec <= vt.endSec"
+              class="absolute cursor-move border-2 transition-colors overflow-hidden"
+              :class="
+                selectedVideoTrackId === vt.id
+                  ? 'border-sky-400 shadow-lg'
+                  : 'border-sky-400/50 hover:border-sky-300'
+              "
+              :style="{
+                left: `${vt.xRatio * 100}%`,
+                top: `${vt.yRatio * 100}%`,
+                width: `${vt.wRatio * 100}%`,
+                height: `${vt.hRatio * 100}%`,
+                opacity: vt.opacity,
+              }"
+              @pointerdown="(e) => startDragStageRect(vt, 'video', 'move', e)"
+            >
+              <video
+                :ref="(el) => setVideoTrackEl(vt.id, el)"
+                :src="toMediaUrl(vt.sourcePath)"
+                preload="metadata"
+                playsinline
+                class="w-full h-full object-contain pointer-events-none block bg-black/40"
+              />
+              <div
+                class="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 rounded-sm bg-sky-400 cursor-nwse-resize"
+                :title="t('editor.resizeHint')"
+                @pointerdown="(e) => startDragStageRect(vt, 'video', 'resize', e)"
+              />
+            </div>
+
+            <!-- Real-time inserted image overlay layers -->
             <div
               v-for="ov in visibleOverlaysNow"
               :key="ov.id"
@@ -621,18 +1077,17 @@ onBeforeUnmount(() => {
                 height: `${ov.hRatio * 100}%`,
                 opacity: ov.opacity,
               }"
-              @pointerdown="(e) => startDragOverlay(ov, 'move', e)"
+              @pointerdown="(e) => startDragStageRect(ov, 'overlay', 'move', e)"
             >
               <img
                 :src="ov.previewUrl || toMediaUrl(ov.imagePath)"
                 draggable="false"
                 class="w-full h-full object-contain pointer-events-none"
               />
-              <!-- Bottom-right resize handle (default proportional, hold Shift to stretch freely) -->
               <div
                 class="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 rounded-sm bg-amber-400 cursor-nwse-resize"
                 :title="t('editor.resizeHint')"
-                @pointerdown="(e) => startDragOverlay(ov, 'resize', e)"
+                @pointerdown="(e) => startDragStageRect(ov, 'overlay', 'resize', e)"
               />
             </div>
           </div>
@@ -665,7 +1120,10 @@ onBeforeUnmount(() => {
             @timeupdate="onTimeUpdate"
             @play="isPlaying = true"
             @pause="isPlaying = false"
-            @ended="isPlaying = false"
+            @ended="
+              isPlaying = false;
+              pauseAllSubTracks();
+            "
             @error="onMediaError"
           />
           <div class="text-xs text-[var(--text-secondary)]">
@@ -673,10 +1131,21 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- Transport + Trim Timeline -->
+        <!-- Hidden synchronized <audio> elements for multi-audio tracks -->
+        <div class="hidden">
+          <audio
+            v-for="at in audioTracks"
+            :key="at.id"
+            :ref="(el) => setAudioTrackEl(at.id, el)"
+            :src="toMediaUrl(at.sourcePath)"
+            preload="metadata"
+          />
+        </div>
+
+        <!-- Transport + Multi-Track Timeline -->
         <div class="panel-card p-3 space-y-2.5">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
               <AppButton size="xs" variant="primary" @click="togglePlay">
                 <AppIcon :name="isPlaying ? 'pause' : 'play'" :size="12" />
                 {{ isPlaying ? t("recorder.pause") : t("editor.playPreview") }}
@@ -693,9 +1162,17 @@ onBeforeUnmount(() => {
               </AppButton>
             </div>
 
-            <AppButton v-if="isVideo" size="xs" @click="addImageOverlay">
-              <AppIcon name="layers" :size="12" /> {{ t("editor.insertImage") }}
-            </AppButton>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <AppButton v-if="isVideo" size="xs" @click="addVideoTrack">
+                <AppIcon name="film" :size="12" /> {{ t("editor.addVideoTrack") }}
+              </AppButton>
+              <AppButton v-if="isVideo" size="xs" @click="addImageOverlay">
+                <AppIcon name="layers" :size="12" /> {{ t("editor.insertImage") }}
+              </AppButton>
+              <AppButton size="xs" @click="addAudioTrack">
+                <AppIcon name="music" :size="12" /> {{ t("editor.addAudioTrack") }}
+              </AppButton>
+            </div>
           </div>
 
           <TrimTimeline
@@ -703,22 +1180,297 @@ onBeforeUnmount(() => {
             :current-time-sec="currentTimeSec"
             v-model:trim-start-sec="trimStartSec"
             v-model:trim-end-sec="trimEndSec"
+            :is-video="isVideo"
+            :main-has-audio="draft?.hasAudio"
+            :main-audio-detached="mainAudioDetached"
             :overlays="isVideo ? overlays : []"
             :selected-overlay-id="selectedOverlayId"
+            :video-tracks="isVideo ? videoTracks : []"
+            :selected-video-track-id="selectedVideoTrackId"
+            :audio-tracks="audioTracks"
+            :selected-audio-track-id="selectedAudioTrackId"
             @seek="seekTo"
             @select-overlay="selectedOverlayId = $event"
             @update-overlay-time="handleUpdateOverlayTime"
+            @select-video-track="selectedVideoTrackId = $event"
+            @update-video-track-time="handleUpdateVideoTrackTime"
+            @detach-video-track-audio="detachVideoTrackAudio"
+            @remove-video-track="removeVideoTrack"
+            @select-audio-track="selectedAudioTrackId = $event"
+            @update-audio-track-time="handleUpdateAudioTrackTime"
+            @toggle-mute-audio-track="toggleMuteAudioTrack"
+            @remove-audio-track="removeAudioTrack"
+            @detach-main-audio="detachMainVideoAudio"
+            @restore-main-audio="restoreMainVideoAudio"
           />
         </div>
       </div>
 
-      <!-- Right sidebar: Inserted Image inspector + Export parameters -->
+      <!-- Right sidebar: Track Inspectors + Export parameters -->
       <aside
-        class="w-80 shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-4 overflow-y-auto flex flex-col gap-4"
+        class="w-80 shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-4 overflow-y-auto flex flex-col gap-3.5"
       >
-        <!-- Inserted image time & opacity controls -->
+        <!-- Main Track Audio Control (quick detach/mute/volume) -->
+        <div v-if="draft && draft.hasAudio" class="elevated-card p-2.5 space-y-2 text-[11px]">
+          <div class="flex items-center justify-between">
+            <span class="font-semibold text-xs">
+              {{ isVideo ? t("editor.mainVideoTrack") : t("editor.mainAudioTrack") }}
+            </span>
+            <div class="flex items-center gap-1.5">
+              <button
+                v-if="isVideo && !mainAudioDetached"
+                type="button"
+                class="text-[var(--accent)] hover:underline cursor-pointer"
+                @click="detachMainVideoAudio"
+              >
+                {{ t("editor.detachAudio") }}
+              </button>
+              <button
+                v-else-if="isVideo && mainAudioDetached"
+                type="button"
+                class="text-amber-400 hover:underline cursor-pointer"
+                @click="restoreMainVideoAudio"
+              >
+                {{ t("editor.restoreAudio") }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="!mainAudioDetached" class="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] cursor-pointer"
+              @click="mainAudioMuted = !mainAudioMuted"
+            >
+              <AppIcon :name="mainAudioMuted ? 'volume-off' : 'volume'" :size="11" />
+              {{ mainAudioMuted ? t("editor.unmuteTrack") : t("editor.muteTrack") }}
+            </button>
+            <div class="flex items-center gap-1.5">
+              <span>{{ t("editor.volume", { pct: Math.round(mainAudioVolume * 100) }) }}</span>
+              <input
+                v-model.number="mainAudioVolume"
+                type="range"
+                min="0"
+                max="1.5"
+                step="0.05"
+                class="w-20 accent-[var(--accent)]"
+              />
+            </div>
+          </div>
+          <div v-else class="text-[10.5px] text-amber-400/90">
+            {{ t("editor.audioDetachedBadge") }}
+          </div>
+        </div>
+
+        <!-- Video Tracks Inspector -->
+        <div v-if="isVideo && videoTracks.length > 0" class="elevated-card p-2.5 space-y-2">
+          <div class="text-xs font-semibold text-sky-400">
+            {{ t("editor.videoTracks", { n: videoTracks.length }) }}
+          </div>
+          <div class="space-y-1.5">
+            <div
+              v-for="(vt, idx) in videoTracks"
+              :key="vt.id"
+              class="p-2 rounded border text-[11px] space-y-1.5 cursor-pointer"
+              :class="
+                selectedVideoTrackId === vt.id
+                  ? 'border-sky-400/70 bg-sky-500/10'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+              "
+              @click="
+                selectedVideoTrackId = vt.id;
+                seekTo(vt.startSec);
+              "
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-medium text-sky-300 truncate">
+                  #{{ idx + 1 }} {{ vt.title }}
+                </span>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button
+                    v-if="vt.hasAudio && !vt.audioDetached"
+                    type="button"
+                    class="text-[var(--accent)] hover:underline cursor-pointer"
+                    @click.stop="detachVideoTrackAudio(vt.id)"
+                  >
+                    {{ t("editor.detachAudio") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="text-[var(--danger)] hover:underline cursor-pointer"
+                    @click.stop="removeVideoTrack(vt.id)"
+                  >
+                    {{ t("editor.remove") }}
+                  </button>
+                </div>
+              </div>
+              <div class="grid grid-cols-3 gap-1">
+                <label class="space-y-0.5">
+                  <span class="text-[10px] text-[var(--text-muted)]">{{ t("editor.startSec") }}</span>
+                  <input
+                    v-model.number="vt.startSec"
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    :max="durationSec"
+                    class="w-full h-6 px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono"
+                  />
+                </label>
+                <label class="space-y-0.5">
+                  <span class="text-[10px] text-[var(--text-muted)]">{{ t("editor.endSec") }}</span>
+                  <input
+                    v-model.number="vt.endSec"
+                    type="number"
+                    step="0.1"
+                    :min="vt.startSec"
+                    :max="durationSec"
+                    class="w-full h-6 px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono"
+                  />
+                </label>
+                <label class="space-y-0.5">
+                  <span class="text-[10px] text-[var(--text-muted)]">{{ t("editor.clipOffset") }}</span>
+                  <input
+                    v-model.number="vt.trimInSec"
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    :max="vt.sourceDurationSec"
+                    class="w-full h-6 px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono"
+                  />
+                </label>
+              </div>
+              <label class="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+                <span>{{ t("editor.opacity", { pct: Math.round(vt.opacity * 100) }) }}</span>
+                <input
+                  v-model.number="vt.opacity"
+                  type="range"
+                  min="0.1"
+                  max="1"
+                  step="0.05"
+                  class="w-24 accent-sky-400"
+                />
+              </label>
+              <div
+                v-if="vt.hasAudio && !vt.audioDetached"
+                class="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]"
+              >
+                <button
+                  type="button"
+                  class="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] cursor-pointer"
+                  @click.stop="vt.muted = !vt.muted"
+                >
+                  {{ vt.muted ? t("editor.unmuteTrack") : t("editor.muteTrack") }}
+                </button>
+                <div class="flex items-center gap-1.5">
+                  <span>{{ t("editor.volume", { pct: Math.round(vt.volume * 100) }) }}</span>
+                  <input
+                    v-model.number="vt.volume"
+                    type="range"
+                    min="0"
+                    max="1.5"
+                    step="0.05"
+                    class="w-20 accent-sky-400"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Audio Tracks Inspector -->
+        <div v-if="audioTracks.length > 0" class="elevated-card p-2.5 space-y-2">
+          <div class="text-xs font-semibold text-emerald-400">
+            {{ t("editor.audioTracks", { n: audioTracks.length }) }}
+          </div>
+          <div class="space-y-1.5">
+            <div
+              v-for="(at, idx) in audioTracks"
+              :key="at.id"
+              class="p-2 rounded border text-[11px] space-y-1.5 cursor-pointer"
+              :class="
+                selectedAudioTrackId === at.id
+                  ? 'border-emerald-400/70 bg-emerald-500/10'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+              "
+              @click="
+                selectedAudioTrackId = at.id;
+                seekTo(at.startSec);
+              "
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-medium text-emerald-300 truncate">
+                  #{{ idx + 1 }} {{ at.title }}
+                </span>
+                <button
+                  type="button"
+                  class="text-[var(--danger)] hover:underline cursor-pointer shrink-0"
+                  @click.stop="removeAudioTrack(at.id)"
+                >
+                  {{ t("editor.remove") }}
+                </button>
+              </div>
+              <div class="grid grid-cols-3 gap-1">
+                <label class="space-y-0.5">
+                  <span class="text-[10px] text-[var(--text-muted)]">{{ t("editor.startSec") }}</span>
+                  <input
+                    v-model.number="at.startSec"
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    :max="durationSec"
+                    class="w-full h-6 px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono"
+                  />
+                </label>
+                <label class="space-y-0.5">
+                  <span class="text-[10px] text-[var(--text-muted)]">{{ t("editor.endSec") }}</span>
+                  <input
+                    v-model.number="at.endSec"
+                    type="number"
+                    step="0.1"
+                    :min="at.startSec"
+                    :max="durationSec"
+                    class="w-full h-6 px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono"
+                  />
+                </label>
+                <label class="space-y-0.5">
+                  <span class="text-[10px] text-[var(--text-muted)]">{{ t("editor.clipOffset") }}</span>
+                  <input
+                    v-model.number="at.trimInSec"
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    :max="at.sourceDurationSec"
+                    class="w-full h-6 px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono"
+                  />
+                </label>
+              </div>
+              <div class="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+                <button
+                  type="button"
+                  class="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] cursor-pointer"
+                  @click.stop="toggleMuteAudioTrack(at.id)"
+                >
+                  {{ at.muted ? t("editor.unmuteTrack") : t("editor.muteTrack") }}
+                </button>
+                <div class="flex items-center gap-1.5">
+                  <span>{{ t("editor.volume", { pct: Math.round(at.volume * 100) }) }}</span>
+                  <input
+                    v-model.number="at.volume"
+                    type="range"
+                    min="0"
+                    max="1.5"
+                    step="0.05"
+                    class="w-20 accent-emerald-400"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Inserted Image Overlays Inspector -->
         <div v-if="isVideo && overlays.length > 0" class="elevated-card p-2.5 space-y-2">
-          <div class="flex items-center justify-between text-xs font-semibold">
+          <div class="flex items-center justify-between text-xs font-semibold text-amber-400">
             <span>{{ t("editor.imageTrackList", { n: overlays.length }) }}</span>
           </div>
 

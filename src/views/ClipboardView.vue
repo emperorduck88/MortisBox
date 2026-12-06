@@ -101,6 +101,21 @@ async function handleToNote(item: ClipboardItem) {
   }
 }
 
+async function handlePinToScreen(item: ClipboardItem) {
+  try {
+    if (item.kind === "image" && item.fileRelPath) {
+      await api.openPinFromFile(item.fileRelPath);
+    } else if (item.contentText) {
+      await api.openPinFromText(item.contentText);
+    } else {
+      return;
+    }
+    toast.success(t("clipboard.pinnedToScreen"));
+  } catch (err) {
+    toast.error(t("main.pinFailed", { err: String(err) }));
+  }
+}
+
 async function handleClearAll() {
   try {
     await api.clearClipboardHistory();
@@ -270,6 +285,14 @@ async function togglePaused() {
               @click="handleCopy(item, true)"
             >
               {{ t("clipboard.plainText") }}
+            </AppButton>
+            <AppButton
+              size="xs"
+              variant="ghost"
+              :title="t('clipboard.pinToScreen')"
+              @click="handlePinToScreen(item)"
+            >
+              <AppIcon name="external-link" :size="14" />
             </AppButton>
             <AppButton
               size="xs"

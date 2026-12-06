@@ -475,14 +475,118 @@ pub async fn open_pin_from_file(
 }
 
 #[tauri::command]
+pub async fn open_pin_from_base64(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    png_base64: String,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<(), String> {
+    let png_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&png_base64)
+        .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+    let data_root = state.storage.read().data_root.clone();
+    let (rel, _) = crate::storage::allocate_timestamped_rel_path(&data_root, "temp", "pin", "png");
+    fs::write(data_root.join(&rel), &png_bytes).map_err(|e| e.to_string())?;
+    open_pin_window(&app, &rel, width, height, None, None)
+}
+
+#[tauri::command]
+pub async fn open_pin_from_text(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    text: String,
+) -> Result<(), String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(crate::state::tr("文本为空，无法贴图", "Cannot pin empty text").into());
+    }
+    let key = Uuid::new_v4().to_string();
+    state.pin_text_cache.lock().insert(key.clone(), text.clone());
+
+    let label = format!("pin-{}", &key[..8]);
+    let line_count = text.lines().count().clamp(1, 14) as f64;
+    let longest_line = text
+        .lines()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(20)
+        .clamp(16, 60) as f64;
+    let w = (longest_line * 9.0 + 48.0).clamp(240.0, 520.0);
+    let h = (line_count * 22.0 + 56.0).clamp(110.0, 420.0);
+
+    let url = format!("index.html?window=pin&textKey={key}");
+    let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
+        .title("MortisBox Pin")
+        .decorations(false)
+        .shadow(true)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .browser_accelerator_keys(false)
+        .zoom_hotkeys_enabled(false)
+        .devtools(false)
+        .resizable(true)
+        .min_inner_size(160.0, 80.0)
+        .inner_size(w, h)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_pin_text(state: tauri::State<'_, AppState>, text_key: String) -> Option<String> {
+    state.pin_text_cache.lock().get(&text_key).cloned()
+}
+
+#[tauri::command]
+pub fn copy_image_base64_to_clipboard(
+    state: tauri::State<'_, AppState>,
+    png_base64: String,
+) -> Result<(), String> {
+    let png_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&png_base64)
+        .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+    write_png_bytes_to_clipboard(&state, &png_bytes)
+}
+
+#[tauri::command]
+pub fn save_image_base64_to_path(png_base64: String, dest_path: String) -> Result<(), String> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(&png_base64)
+        .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+    let dst = std::path::PathBuf::from(&dest_path);
+    let ext = dst
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "png".into());
+    if ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "bmp" {
+        let img = image::load_from_memory(&raw).map_err(|e| e.to_string())?;
+        img.save(&dst).map_err(|e| e.to_string())?;
+    } else {
+        fs::write(&dst, &raw).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn close_pin_window(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     rel_path: String,
+    text_key: Option<String>,
 ) -> Result<(), String> {
     let _ = window.destroy();
     if rel_path.starts_with("temp/") {
         state.storage.read().delete_rel_file(&rel_path);
+    }
+    if let Some(key) = text_key {
+        if !key.is_empty() {
+            state.pin_text_cache.lock().remove(&key);
+        }
     }
     Ok(())
 }

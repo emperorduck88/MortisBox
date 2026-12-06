@@ -13,6 +13,7 @@ import type {
   NoteItem,
   OcrResult,
   PlatformPermissions,
+  ProbedMediaInfo,
   RecordingDraft,
   RecordingRegion,
   RecordingState,
@@ -231,8 +232,24 @@ export const api = {
       width: width ?? null,
       height: height ?? null,
     }),
-  closePinWindow: (relPath: string) =>
-    safeInvoke<void>("close_pin_window", { relPath }),
+  openPinFromBase64: (pngBase64: string, width?: number, height?: number) =>
+    safeInvoke<void>("open_pin_from_base64", {
+      pngBase64,
+      width: width ?? null,
+      height: height ?? null,
+    }),
+  openPinFromText: (text: string) =>
+    safeInvoke<void>("open_pin_from_text", { text }),
+  getPinText: (textKey: string) =>
+    safeInvoke<string | null>("get_pin_text", { textKey }),
+  copyImageBase64ToClipboard: (pngBase64: string) =>
+    safeInvoke<void>("copy_image_base64_to_clipboard", { pngBase64 }),
+  saveImageBase64ToPath: (pngBase64: string, destPath: string) =>
+    safeInvoke<void>("save_image_base64_to_path", { pngBase64, destPath }),
+  closePinWindow: (relPath: string, textKey?: string) =>
+    safeInvoke<void>("close_pin_window", { relPath, textKey: textKey ?? null }),
+  openNoteInMainWindow: (noteId: string) =>
+    safeInvoke<void>("open_note_in_main_window", { noteId }),
   closeCaptureSession: (sessionId: string) =>
     safeInvoke<void>("close_capture_session", { sessionId }),
   pickRecordingRegion: (displayId?: string) =>
@@ -258,6 +275,12 @@ export const api = {
     safeInvoke<RecordingDraft>("get_recording_draft", { sessionId }),
   openMediaEditor: (draft: RecordingDraft) =>
     safeInvoke<void>("open_media_editor", { draft }),
+  importLocalMediaForEditor: (sourcePath: string) =>
+    safeInvoke<RecordingDraft>("import_local_media_for_editor", { sourcePath }),
+  stageEditorTrackMedia: (sourcePath: string) =>
+    safeInvoke<ProbedMediaInfo>("stage_editor_track_media", { sourcePath }),
+  releaseExternalMediaTokens: (tokens: string[]) =>
+    safeInvoke<void>("release_external_media_tokens", { tokens }),
   stageOverlayImage: (sourcePath: string) =>
     safeInvoke<{ relPath: string; width: number; height: number }>(
       "stage_overlay_image",

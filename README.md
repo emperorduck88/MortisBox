@@ -27,7 +27,7 @@
 
 **MortisBox** is a **small-footprint, low-overhead, resource-efficient** local-first desktop utility hub built with **Tauri v2 (Rust)** and **Vue 3**, featuring **customizable global hotkeys** and a built-in **English / Chinese bilingual UI**.
 
-It brings everyday desktop tools into one native app: **screenshots, high-FPS screen recording, and audio capture**, with **lightweight editing and export for images, videos, and audio** (annotations, pinning, OCR, trimming, overlays, compression, and offline transcription) supporting **`PNG`**, **`MP4 / GIF`**, and **`M4A / MP3 / WAV`** output; alongside **clipboard history, rich-media notes, and scheduled reminders**. Built to run 100% locally with **no accounts, no cloud sync, and no telemetry**, keeping all files in a clean, transparent local folder structure.
+It brings everyday desktop tools into one native app: **screenshots, high-FPS screen recording, and audio capture**, with **lightweight editing and export for images and local audio/video** (annotations, pinning, OCR, multi-track trimming & overlays, audio/video detachment, compression, and offline transcription) supporting **`PNG`**, **`MP4 / GIF`**, and **`M4A / MP3 / WAV`** output; alongside **clipboard history, rich-media notes, scheduled reminders, and an offline QR code generator**. Built to run 100% locally with **no accounts, no cloud sync, and no telemetry**, keeping all files in a clean, transparent local folder structure.
 
 ## Screenshots
 
@@ -50,9 +50,9 @@ It brings everyday desktop tools into one native app: **screenshots, high-FPS sc
   - Freezes the screen at native resolution for region capture with lightweight annotations (rectangle, arrow, freehand pen, mosaic, text, eyedropper color picker).
   - Frameless always-on-top **Pin** windows with mouse-wheel zoom, `Alt` + wheel opacity adjustment, right-click menu, and `Esc` to close.
   - Zero-footprint system native offline OCR (**Windows WinRT OCR** / **macOS Apple Vision**).
-- **High-FPS Screen Recording + Post-Capture Trim & Image Overlays**
+- **High-FPS Screen Recording + Local Audio/Video Multi-Track Editing**
   - Fullscreen or custom region capture with dynamic FPS presets up to your monitor's refresh rate (e.g., 60 / 120 / 144 / 165 / 240 fps) and system audio + microphone capture.
-  - Writes the raw master to `temp/` first, then opens a preview editor with **timeline trimming**, **multiple timed & draggable image overlays**, **instant native save** (zero re-encoding when unmodified), or **downscaling (360p–4K / FPS / GIF)** with live output size estimation.
+  - Opens a preview editor after recording and also supports **importing local video/audio files (zero-copy streaming) for direct editing**: **timeline trimming**, **multiple video, audio, and timed image overlay tracks**, **right-click audio/video track detachment**, **instant native save**, or **downscaling (360p–4K / FPS / GIF)** with live output size estimation.
 - **Audio Recording & On-Demand Offline Speech-to-Text**
   - System audio and microphone recording with a live RMS level meter and pre-save timeline trimming.
   - Optional on-demand offline ASR powered by `sherpa-onnx` + `SenseVoice-Small (int8)` running as an isolated short-lived subprocess that exits immediately after transcription to free 100% RAM.
@@ -65,6 +65,8 @@ It brings everyday desktop tools into one native app: **screenshots, high-FPS sc
 - **Reminders**
   - One-off and recurring schedules (daily, weekdays, weekly, monthly, or custom interval).
   - Zero-footprint built-in synthesized ringtones (Web Audio API) plus custom local audio files, always-on-top alert cards, snooze options, and post-sleep catch-up.
+- **Offline QR Code Generator**
+  - Dedicated QR Code tab with real-time 100% offline preview for URLs or arbitrary text, customizable error correction, colors, and export size, plus one-click copy, save PNG, or pin to screen.
 - **External Mouse Scroll Reversal (macOS only)**
   - Reverses discrete physical mouse wheels via `CGEventTap` without affecting Trackpad natural scrolling, with optional horizontal wheel reversal.
 - **Portable Storage & Built-in Space Manager**
@@ -80,10 +82,10 @@ It brings everyday desktop tools into one native app: **screenshots, high-FPS sc
 | Screenshot / Pin / Annotations | Supported (GDI + DPI aware) | Supported (Swift bridge) |
 | System Native Offline OCR | Supported (`Windows.Media.Ocr`) | Supported (Apple Vision) |
 | Screen Recording | Supported (FFmpeg `ddagrab`/`gdigrab` + NVENC/QSV/AMF/x264 + WASAPI; **requires FFmpeg extension**) | Experimental (`ScreenCaptureKit` + `VideoToolbox`) |
-| Post-Capture Trim / Image Overlay / GIF | Supported (via FFmpeg extension) | Supported (via FFmpeg extension) |
+| Local Audio/Video Editing / Multi-Track / GIF | Supported (via FFmpeg extension) | Supported (via FFmpeg extension) |
 | Audio Recording (System + Mic) | Supported (WASAPI via `cpal`) | Experimental (`ScreenCaptureKit` + `AVAudioEngine`) |
 | Offline Speech-to-Text (ASR) | Supported (on-demand `sherpa-onnx` + SenseVoice) | Experimental (on-demand `sherpa-onnx` + SenseVoice) |
-| Clipboard / Notes / Reminders | Supported | Supported |
+| Clipboard / Notes / Reminders / QR Code | Supported | Supported |
 | External Mouse Scroll Reversal | Not applicable (hidden on Windows) | Supported (`CGEventTap`, requires Accessibility) |
 | Portable Mode | Auto-enabled in writable directories | Prompts for custom data directory inside `.app` |
 

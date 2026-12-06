@@ -25,6 +25,30 @@ const { t } = useI18n();
 const extensions = ref<ExtensionStatus[]>([]);
 const permissions = ref<PlatformPermissions | null>(null);
 const downloadingExt = ref<string | null>(null);
+const blacklistInput = ref("");
+
+async function addIgnoredApp() {
+  const name = blacklistInput.value.trim();
+  if (!name) return;
+  if (!Array.isArray(appStore.settings.clipboard.ignoredApps)) {
+    appStore.settings.clipboard.ignoredApps = [];
+  }
+  const exists = appStore.settings.clipboard.ignoredApps.some(
+    (x) => x.toLowerCase() === name.toLowerCase()
+  );
+  if (!exists) {
+    appStore.settings.clipboard.ignoredApps.push(name);
+    await commitSettings();
+  }
+  blacklistInput.value = "";
+}
+
+async function removeIgnoredApp(appName: string) {
+  appStore.settings.clipboard.ignoredApps = (
+    appStore.settings.clipboard.ignoredApps ?? []
+  ).filter((x) => x !== appName);
+  await commitSettings();
+}
 
 function extName(ext: ExtensionStatus): string {
   const key = `ext.${ext.id}.name` as MessageKey;
@@ -345,6 +369,50 @@ async function handleUninstallExtension(id: "ffmpeg" | "asr_sensevoice") {
           <span class="w-8 text-right font-mono text-[14px] font-semibold">
             {{ appStore.settings.clipboard.maxItems }}
           </span>
+        </div>
+      </div>
+
+      <!-- Ignored Apps Blacklist (default empty) -->
+      <div class="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.clipboardBlacklist") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.clipboardBlacklistDesc") }}
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <input
+            v-model="blacklistInput"
+            type="text"
+            :placeholder="t('settings.clipboardBlacklistPlaceholder')"
+            class="flex-1 h-8.5 px-3 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] outline-none focus:border-[var(--accent)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            @keydown.enter.prevent="addIgnoredApp"
+          />
+          <AppButton size="xs" variant="primary" @click="addIgnoredApp">
+            <AppIcon name="plus" :size="13" /> {{ t("settings.clipboardBlacklistAdd") }}
+          </AppButton>
+        </div>
+        <div
+          v-if="(appStore.settings.clipboard.ignoredApps ?? []).length > 0"
+          class="flex flex-wrap gap-1.5"
+        >
+          <span
+            v-for="appName in appStore.settings.clipboard.ignoredApps"
+            :key="appName"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+          >
+            {{ appName }}
+            <button
+              type="button"
+              class="text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer leading-none"
+              @click="removeIgnoredApp(appName)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+        <div v-else class="text-[12px] text-[var(--text-muted)]">
+          {{ t("settings.clipboardBlacklistEmpty") }}
         </div>
       </div>
 

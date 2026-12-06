@@ -29,6 +29,7 @@ export interface ClipboardSettings {
   maxItems: number; // 1..=50
   paused: boolean;
   maxImageMb: number;
+  ignoredApps: string[];
 }
 
 export interface RecorderSettings {
@@ -279,6 +280,49 @@ export interface VideoImageOverlay {
   opacity: number; // 0.1..=1.0
 }
 
+export interface VideoTrackClip {
+  id: string;
+  sourcePath: string;
+  title: string;
+  sourceDurationSec: number;
+  trimInSec: number;
+  startSec: number;
+  endSec: number;
+  xRatio: number;
+  yRatio: number;
+  wRatio: number;
+  hRatio: number;
+  opacity: number;
+  volume: number;
+  muted: boolean;
+  hasAudio: boolean;
+  audioDetached: boolean;
+}
+
+export interface AudioTrackClip {
+  id: string;
+  sourcePath: string;
+  title: string;
+  sourceDurationSec: number;
+  trimInSec: number;
+  startSec: number;
+  endSec: number;
+  volume: number;
+  muted: boolean;
+}
+
+export interface ProbedMediaInfo {
+  relPath: string;
+  title: string;
+  mode: "screen" | "audio";
+  byteSize: number;
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+}
+
 export interface ExportMediaRequest {
   sessionId: string;
   mode: "screen" | "audio";
@@ -291,6 +335,10 @@ export interface ExportMediaRequest {
   trimStartSec: number;
   trimEndSec: number;
   overlays: VideoImageOverlay[];
+  videoTracks?: VideoTrackClip[];
+  audioTracks?: AudioTrackClip[];
+  mainAudioMuted?: boolean;
+  mainAudioVolume?: number;
   title?: string;
   fastNativeSave: boolean;
 }

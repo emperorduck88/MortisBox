@@ -73,6 +73,18 @@ pub fn handle_clipboard_change(app: &AppHandle) {
 
     let source_app = platform::get_frontmost_app_name().unwrap_or_default();
 
+    // Respect user-configured ignored apps blacklist (case-insensitive substring match; empty by default)
+    if !source_app.is_empty() && !settings.clipboard.ignored_apps.is_empty() {
+        let source_lower = source_app.to_lowercase();
+        let is_ignored = settings.clipboard.ignored_apps.iter().any(|entry| {
+            let trimmed = entry.trim().to_lowercase();
+            !trimmed.is_empty() && source_lower.contains(&trimmed)
+        });
+        if is_ignored {
+            return;
+        }
+    }
+
     // Brief settle delay & retry: source apps on Windows may still hold OpenClipboard for ~20-80ms after WM_CLIPBOARDUPDATE
     std::thread::sleep(Duration::from_millis(40));
 

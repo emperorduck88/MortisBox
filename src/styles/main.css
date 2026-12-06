@@ -123,3 +123,106 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
   opacity: 1;
 }
+
+/* Direct WYSIWYG Note Editor */
+.note-wysiwyg {
+  outline: none;
+  word-break: break-word;
+  line-height: 1.72;
+}
+.note-wysiwyg:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.note-wysiwyg h1 {
+  font-size: 1.38em;
+  font-weight: 700;
+  margin: 0.45em 0 0.2em;
+}
+.note-wysiwyg h2 {
+  font-size: 1.2em;
+  font-weight: 700;
+  margin: 0.4em 0 0.15em;
+}
+.note-wysiwyg h3 {
+  font-size: 1.08em;
+  font-weight: 600;
+  margin: 0.35em 0 0.1em;
+}
+.note-wysiwyg ul {
+  list-style: disc;
+  padding-left: 1.35em;
+  margin: 0.25em 0;
+}
+.note-wysiwyg ol {
+  list-style: decimal;
+  padding-left: 1.35em;
+  margin: 0.25em 0;
+}
+.note-wysiwyg blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.75em;
+  margin: 0.35em 0;
+  color: var(--text-secondary);
+}
+.note-wysiwyg code {
+  background: var(--bg-elevated);
+  color: var(--accent);
+  padding: 0.1em 0.35em;
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+.note-wysiwyg a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Interactive Todo Row inside WYSIWYG Note Editor */
+.note-wysiwyg .mb-todo {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0;
+}
+.note-wysiwyg .mb-todo-box {
+  width: 16px;
+  height: 16px;
+  margin-top: 4px;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong);
+  background: transparent;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+  user-select: none;
+}
+.note-wysiwyg .mb-todo-box:hover {
+  border-color: var(--accent);
+}
+.note-wysiwyg .mb-todo[data-checked="1"] .mb-todo-box {
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+.note-wysiwyg .mb-todo[data-checked="1"] .mb-todo-box::after {
+  content: "";
+  width: 4px;
+  height: 8px;
+  border: solid #ffffff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  margin-top: -1.5px;
+}
+.note-wysiwyg .mb-todo-text {
+  flex: 1;
+  min-width: 0;
+}
+.note-wysiwyg .mb-todo[data-checked="1"] .mb-todo-text {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}

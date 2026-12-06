@@ -79,6 +79,23 @@ pub fn show_main_window_and_navigate(app: &AppHandle, tab: &str) {
     });
 }
 
+#[tauri::command]
+fn open_note_in_main_window(app: AppHandle, note_id: String) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        platform::focus_window(&win);
+        let _ = app.emit("open-note", note_id);
+        return Ok(());
+    }
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if build_main_window(&app_c).is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let _ = app_c.emit("open-note", note_id);
+        }
+    });
+    Ok(())
+}
+
 fn build_main_window(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         platform::focus_window(&win);
@@ -299,14 +316,27 @@ fn handle_mortismedia_request(
             .unwrap();
     }
 
-    let abs_path = match state.storage.read().resolve_media_path(&decoded) {
-        Ok(p) => p,
-        Err(_) => {
-            return Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .body(Vec::new())
-                .unwrap();
+    let abs_path = if let Some(ext_token) = decoded.strip_prefix("ext/") {
+        match state.external_media_map.lock().get(ext_token).cloned() {
+            Some(p) if p.is_file() => p,
+            _ => {
+                return Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .body(Vec::new())
+                    .unwrap();
+            }
+        }
+    } else {
+        match state.storage.read().resolve_media_path(&decoded) {
+            Ok(p) => p,
+            Err(_) => {
+                return Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .body(Vec::new())
+                    .unwrap();
+            }
         }
     };
 
@@ -897,10 +927,16 @@ pub fn run() {
             modules::capture::close_capture_session,
             modules::capture::save_screenshot_crop,
             modules::capture::open_pin_from_file,
+            modules::capture::open_pin_from_base64,
+            modules::capture::open_pin_from_text,
+            modules::capture::get_pin_text,
+            modules::capture::copy_image_base64_to_clipboard,
+            modules::capture::save_image_base64_to_path,
             modules::capture::close_pin_window,
             modules::capture::run_native_ocr_on_base64,
             modules::capture::run_native_ocr_on_file,
-            // Recording, Trim, Video Image Overlay & Export
+            open_note_in_main_window,
+            // Recording, Trim, Multi-track Video/Audio/Image Editor & Export
             modules::recorder::list_displays,
             modules::recorder::list_audio_devices,
             modules::recorder::open_recorder_bar,
@@ -912,6 +948,9 @@ pub fn run() {
             modules::recorder::cancel_recording,
             modules::recorder::get_recording_draft,
             modules::recorder::open_media_editor,
+            modules::recorder::import_local_media_for_editor,
+            modules::recorder::stage_editor_track_media,
+            modules::recorder::release_external_media_tokens,
             modules::recorder::stage_overlay_image,
             modules::recorder::export_recorded_media,
             modules::recorder::finish_recording_editor,

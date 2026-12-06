@@ -14,6 +14,7 @@ export type NavTab =
   | "notes"
   | "reminders"
   | "media"
+  | "qrcode"
   | "storage"
   | "settings";
 
@@ -48,6 +49,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     maxItems: 20,
     paused: false,
     maxImageMb: 20,
+    ignoredApps: [],
   },
   recorder: {
     defaultResolution: "native",
@@ -82,6 +84,7 @@ export const useAppStore = defineStore("app", () => {
   );
   const supportsScrollReverse = ref(isMacOS.value);
   const activeTab = ref<NavTab>("clipboard");
+  const pendingNoteId = ref<string | null>(null);
   const settings = ref<AppSettings>(cloneSettings(DEFAULT_SETTINGS));
   const storageInit = ref<StorageInitStatus | null>(null);
   const tempOrphans = ref<TempOrphanItem[]>([]);
@@ -141,6 +144,9 @@ export const useAppStore = defineStore("app", () => {
           api.listTempOrphans(),
         ]);
       storageInit.value = initStatus;
+      if (!Array.isArray(loadedSettings.clipboard.ignoredApps)) {
+        loadedSettings.clipboard.ignoredApps = [];
+      }
       settings.value = loadedSettings;
       recordingState.value = recState;
       tempOrphans.value = orphans;
@@ -153,6 +159,9 @@ export const useAppStore = defineStore("app", () => {
     }
 
     await safeListen<AppSettings>("settings-changed", (updated) => {
+      if (!Array.isArray(updated.clipboard.ignoredApps)) {
+        updated.clipboard.ignoredApps = [];
+      }
       settings.value = updated;
     });
     await safeListen<RecordingState>("recording-state", (state) => {
@@ -160,6 +169,10 @@ export const useAppStore = defineStore("app", () => {
     });
     await safeListen<NavTab>("navigate-tab", (tab) => {
       activeTab.value = tab;
+    });
+    await safeListen<string>("open-note", (noteId) => {
+      pendingNoteId.value = noteId;
+      activeTab.value = "notes";
     });
   }
 
@@ -194,10 +207,16 @@ export const useAppStore = defineStore("app", () => {
     }
   }
 
+  function openNoteById(noteId: string) {
+    pendingNoteId.value = noteId;
+    activeTab.value = "notes";
+  }
+
   return {
     isMacOS,
     supportsScrollReverse,
     activeTab,
+    pendingNoteId,
     settings,
     storageInit,
     tempOrphans,
@@ -206,5 +225,6 @@ export const useAppStore = defineStore("app", () => {
     updateSettings,
     toggleScrollReverse,
     toggleAlwaysOnTop,
+    openNoteById,
   };
 });

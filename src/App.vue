@@ -16,6 +16,7 @@ const params = new URLSearchParams(window.location.search);
 const windowType = computed(() => params.get("window") || "main");
 const sessionId = computed(() => params.get("sessionId") || "");
 const relPath = computed(() => params.get("relPath") || "");
+const textKey = computed(() => params.get("textKey") || "");
 const recMode = computed<"screen" | "audio">(() =>
   params.get("mode") === "audio" ? "audio" : "screen"
 );
@@ -48,6 +49,13 @@ function blockBrowserShortcuts(e: KeyboardEvent) {
   const key = e.key;
   const lower = key.toLowerCase();
   const isMod = e.ctrlKey || e.metaKey;
+  const target = e.target as HTMLElement | null;
+  const inEditable = Boolean(target?.isContentEditable);
+
+  // Allow Ctrl+U (underline) inside rich note editor
+  if (inEditable && isMod && !e.shiftKey && lower === "u") {
+    return;
+  }
 
   // Block browser-only shortcuts (Find bar, DevTools, Reload, Print, View Source, History nav)
   // Do NOT call stopPropagation so custom hotkey inputs can still capture F3 / F5 / F12 normally.
@@ -116,7 +124,7 @@ onBeforeUnmount(() => {
 
 <template>
   <CaptureOverlay v-if="windowType === 'capture'" :session-id="sessionId" />
-  <PinWindow v-else-if="windowType === 'pin'" :rel-path="relPath" />
+  <PinWindow v-else-if="windowType === 'pin'" :rel-path="relPath" :text-key="textKey" />
   <RecorderBar v-else-if="windowType === 'recorder-bar'" :initial-mode="recMode" />
   <RegionFrameWindow v-else-if="windowType === 'region-frame'" />
   <MediaEditorWindow v-else-if="windowType === 'editor'" :session-id="sessionId" />

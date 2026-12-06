@@ -9,15 +9,37 @@ import AppIcon from "@/components/ui/AppIcon.vue";
 const props = defineProps<{ sessionId: string }>();
 const { t } = useI18n();
 
-type ToolMode = "select" | "rect" | "arrow" | "pen" | "mosaic" | "text" | "eyedropper";
+type ToolMode =
+  | "select"
+  | "rect"
+  | "arrow"
+  | "pen"
+  | "mosaic"
+  | "blur"
+  | "step"
+  | "text"
+  | "eyedropper";
+
+type SelHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+type SelInteractKind = "new" | "move" | SelHandle;
 
 interface DrawOp {
   tool: Exclude<ToolMode, "select" | "eyedropper">;
   color: string;
   lineWidth: number;
   fontSize?: number;
+  stepNumber?: number;
   points: Array<{ x: number; y: number }>;
   text?: string;
+}
+
+interface PixelSample {
+  natX: number;
+  natY: number;
+  r: number;
+  g: number;
+  b: number;
+  hex: string;
 }
 
 const session = ref<CaptureSessionPayload | null>(null);
@@ -25,19 +47,33 @@ const activeSessionId = ref(props.sessionId);
 const bgImage = ref<HTMLImageElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const toolbarRef = ref<HTMLDivElement | null>(null);
-const toolbarWidth = ref(760);
+const toolbarWidth = ref(860);
 let unlistenStart: (() => void) | null = null;
 let unlistenReset: (() => void) | null = null;
 
 const sel = ref<{ x: number; y: number; w: number; h: number } | null>(null);
-const draggingSel = ref(false);
-const selAnchor = ref({ x: 0, y: 0 });
+const selInteract = ref<SelInteractKind | null>(null);
+const selOrigin = ref({
+  pointerX: 0,
+  pointerY: 0,
+  x: 0,
+  y: 0,
+  w: 0,
+  h: 0,
+});
+const hoverCursor = ref("crosshair");
+const pointerPos = ref<{ x: number; y: number; inside: boolean }>({
+  x: 0,
+  y: 0,
+  inside: false,
+});
 
 const tool = ref<ToolMode>("select");
 const strokeColor = ref("#ef4444");
 const brushSize = ref(3);
 const fontSize = ref(18);
 const ops = ref<DrawOp[]>([]);
+const redoOps = ref<DrawOp[]>([]);
 const activeOp = ref<DrawOp | null>(null);
 const pickedHex = ref("");
 const ocrText = ref("");
@@ -46,6 +82,23 @@ const ocrCopied = ref(false);
 const textDraft = ref<{ x: number; y: number; value: string } | null>(null);
 const textInputRef = ref<HTMLInputElement | null>(null);
 let textDraftOpenedAt = 0;
+
+// Performance caches: reused 1x1 probe, lazy mosaic/blur offscreen sources, rAF coalescing
+let probeCanvas: HTMLCanvasElement | null = null;
+let probeCtx: CanvasRenderingContext2D | null = null;
+let cachedCanvasCssW = 0;
+let cachedCanvasCssH = 0;
+let cachedCanvasDpr = 0;
+let rafId: number | null = null;
+
+interface MosaicCacheEntry {
+  blockSize: number;
+  cols: number;
+  rows: number;
+  data: Uint8ClampedArray;
+}
+const mosaicCache = new Map<number, MosaicCacheEntry>();
+let blurOffscreen: HTMLCanvasElement | null = null;
 
 const COLORS = ["#ef4444", "#f59e0b", "#22c55e", "#3b82f6", "#ffffff", "#111827"];
 const BRUSH_PRESETS = [2, 4, 8, 14];
@@ -56,7 +109,9 @@ const isRegionMode = computed(() => session.value?.mode === "region");
 const showSubBar = computed(
   () =>
     !isRegionMode.value &&
-    ["rect", "arrow", "pen", "mosaic", "text", "eyedropper"].includes(tool.value)
+    ["rect", "arrow", "pen", "mosaic", "blur", "step", "text", "eyedropper"].includes(
+      tool.value
+    )
 );
 
 const isCustomPickedColor = computed(
@@ -77,6 +132,26 @@ const nativeCropSize = computed(() => {
   }
   return { w: rawW, h: rawH };
 });
+
+function nextStepNumber(): number {
+  let maxNum = 0;
+  for (const op of ops.value) {
+    if (op.tool === "step" && op.stepNumber && op.stepNumber > maxNum) {
+      maxNum = op.stepNumber;
+    }
+  }
+  return maxNum + 1;
+}
+
+function selectTool(next: ToolMode) {
+  if (textDraft.value) {
+    commitTextAnnotation();
+  }
+  // Clicking an active annotation tool toggles back to selection move/resize mode
+  tool.value = tool.value === next && next !== "select" ? "select" : next;
+  measureToolbarWidth();
+  scheduleRender();
+}
 
 function measureToolbarWidth() {
   void nextTick(() => {
@@ -104,6 +179,257 @@ const toolbarPos = computed(() => {
   return { left: `${left}px`, top: `${top}px` };
 });
 
+function ensureProbeCtx(): CanvasRenderingContext2D | null {
+  if (!probeCanvas) {
+    probeCanvas = document.createElement("canvas");
+    probeCanvas.width = 1;
+    probeCanvas.height = 1;
+    probeCtx = probeCanvas.getContext("2d", { willReadFrequently: true });
+  }
+  return probeCtx;
+}
+
+function sampleNativePixel(cssX: number, cssY: number): PixelSample | null {
+  const img = bgImage.value;
+  if (!img || window.innerWidth <= 0 || window.innerHeight <= 0) return null;
+  const natX = Math.min(
+    img.naturalWidth - 1,
+    Math.max(0, Math.round((cssX * img.naturalWidth) / window.innerWidth))
+  );
+  const natY = Math.min(
+    img.naturalHeight - 1,
+    Math.max(0, Math.round((cssY * img.naturalHeight) / window.innerHeight))
+  );
+  const pctx = ensureProbeCtx();
+  if (!pctx) return null;
+  pctx.drawImage(img, natX, natY, 1, 1, 0, 0, 1, 1);
+  const px = pctx.getImageData(0, 0, 1, 1).data;
+  const hex =
+    "#" +
+    [px[0], px[1], px[2]]
+      .map((n) => n.toString(16).padStart(2, "0"))
+      .join("")
+      .toUpperCase();
+  return { natX, natY, r: px[0], g: px[1], b: px[2], hex };
+}
+
+function ensureMosaicSource(blockSize: number): MosaicCacheEntry | null {
+  const img = bgImage.value;
+  if (!img || window.innerWidth <= 0 || window.innerHeight <= 0) return null;
+  const key = Math.max(6, Math.round(blockSize));
+  const cached = mosaicCache.get(key);
+  if (cached) return cached;
+
+  const cols = Math.max(1, Math.ceil(window.innerWidth / key));
+  const rows = Math.max(1, Math.ceil(window.innerHeight / key));
+  const tiny = document.createElement("canvas");
+  tiny.width = cols;
+  tiny.height = rows;
+  const tctx = tiny.getContext("2d", { willReadFrequently: true });
+  if (!tctx) return null;
+  tctx.imageSmoothingEnabled = true;
+  tctx.drawImage(img, 0, 0, cols, rows);
+  const data = tctx.getImageData(0, 0, cols, rows).data;
+  const entry: MosaicCacheEntry = { blockSize: key, cols, rows, data };
+  mosaicCache.set(key, entry);
+  return entry;
+}
+
+function ensureBlurCanvas(): HTMLCanvasElement | null {
+  if (blurOffscreen) return blurOffscreen;
+  const img = bgImage.value;
+  if (!img) return null;
+  const bw = Math.max(32, Math.round(img.naturalWidth * 0.25));
+  const bh = Math.max(32, Math.round(img.naturalHeight * 0.25));
+  const c = document.createElement("canvas");
+  c.width = bw;
+  c.height = bh;
+  const bctx = c.getContext("2d");
+  if (!bctx) return null;
+  bctx.filter = "blur(4px)";
+  // Draw slightly overscaled to eliminate dark edge bleed from Gaussian blur
+  bctx.drawImage(img, -4, -4, bw + 8, bh + 8);
+  bctx.filter = "none";
+  blurOffscreen = c;
+  return c;
+}
+
+function getHandlePoints(box: { x: number; y: number; w: number; h: number }) {
+  const mx = box.x + box.w / 2;
+  const my = box.y + box.h / 2;
+  return [
+    { key: "nw" as SelHandle, x: box.x, y: box.y, cursor: "nwse-resize" },
+    { key: "n" as SelHandle, x: mx, y: box.y, cursor: "ns-resize" },
+    { key: "ne" as SelHandle, x: box.x + box.w, y: box.y, cursor: "nesw-resize" },
+    { key: "e" as SelHandle, x: box.x + box.w, y: my, cursor: "ew-resize" },
+    { key: "se" as SelHandle, x: box.x + box.w, y: box.y + box.h, cursor: "nwse-resize" },
+    { key: "s" as SelHandle, x: mx, y: box.y + box.h, cursor: "ns-resize" },
+    { key: "sw" as SelHandle, x: box.x, y: box.y + box.h, cursor: "nesw-resize" },
+    { key: "w" as SelHandle, x: box.x, y: my, cursor: "ew-resize" },
+  ];
+}
+
+function hitTestSelection(
+  x: number,
+  y: number
+): { kind: SelInteractKind; cursor: string } | null {
+  const box = sel.value;
+  if (!box || box.w < 6 || box.h < 6) return null;
+
+  const hitRadius = 9;
+  for (const h of getHandlePoints(box)) {
+    if (Math.abs(x - h.x) <= hitRadius && Math.abs(y - h.y) <= hitRadius) {
+      return { kind: h.key, cursor: h.cursor };
+    }
+  }
+
+  // Also allow dragging near border edges directly
+  const edgeBand = 5;
+  const inX = x >= box.x - edgeBand && x <= box.x + box.w + edgeBand;
+  const inY = y >= box.y - edgeBand && y <= box.y + box.h + edgeBand;
+  if (inX && Math.abs(y - box.y) <= edgeBand) return { kind: "n", cursor: "ns-resize" };
+  if (inX && Math.abs(y - (box.y + box.h)) <= edgeBand) return { kind: "s", cursor: "ns-resize" };
+  if (inY && Math.abs(x - box.x) <= edgeBand) return { kind: "w", cursor: "ew-resize" };
+  if (inY && Math.abs(x - (box.x + box.w)) <= edgeBand) return { kind: "e", cursor: "ew-resize" };
+
+  // Inside selection: move box when in select or region mode
+  if (
+    (tool.value === "select" || isRegionMode.value) &&
+    x >= box.x &&
+    x <= box.x + box.w &&
+    y >= box.y &&
+    y <= box.y + box.h
+  ) {
+    return { kind: "move", cursor: "move" };
+  }
+
+  return null;
+}
+
+function scheduleRender() {
+  if (rafId !== null) return;
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null;
+    renderCanvas();
+  });
+}
+
+function drawMagnifier(ctx: CanvasRenderingContext2D, cssW: number, cssH: number) {
+  const img = bgImage.value;
+  if (!img || !pointerPos.value.inside) return;
+  const shouldShow =
+    tool.value === "eyedropper" ||
+    !sel.value ||
+    sel.value.w <= 4 ||
+    selInteract.value !== null;
+  if (!shouldShow) return;
+
+  const { x, y } = pointerPos.value;
+  const sample = sampleNativePixel(x, y);
+  if (!sample) return;
+
+  const gridCells = 15; // odd so center pixel is exact
+  const half = Math.floor(gridCells / 2);
+  const zoom = 8;
+  const viewSize = gridCells * zoom; // 120px
+  const pad = 6;
+  const infoH = 44;
+  const cardW = viewSize + pad * 2;
+  const cardH = viewSize + pad * 2 + infoH;
+
+  let cardX = x + 18;
+  let cardY = y + 18;
+  if (cardX + cardW + 8 > cssW) cardX = x - cardW - 18;
+  if (cardY + cardH + 8 > cssH) cardY = y - cardH - 18;
+  cardX = Math.max(8, Math.min(cssW - cardW - 8, cardX));
+  cardY = Math.max(8, Math.min(cssH - cardH - 8, cardY));
+
+  ctx.save();
+  // Card backdrop
+  ctx.fillStyle = "rgba(16, 18, 24, 0.94)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.2)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(cardX, cardY, cardW, cardH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  const vx = cardX + pad;
+  const vy = cardY + pad;
+
+  // Pixelated zoomed view
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(vx, vy, viewSize, viewSize);
+  ctx.clip();
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(vx, vy, viewSize, viewSize);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(
+    img,
+    sample.natX - half,
+    sample.natY - half,
+    gridCells,
+    gridCells,
+    vx,
+    vy,
+    viewSize,
+    viewSize
+  );
+
+  // Subtle pixel grid
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+  ctx.lineWidth = 0.5;
+  ctx.beginPath();
+  for (let i = 1; i < gridCells; i++) {
+    ctx.moveTo(vx + i * zoom, vy);
+    ctx.lineTo(vx + i * zoom, vy + viewSize);
+    ctx.moveTo(vx, vy + i * zoom);
+    ctx.lineTo(vx + viewSize, vy + i * zoom);
+  }
+  ctx.stroke();
+
+  // Crosshair & center pixel highlight
+  const centerPxX = vx + half * zoom;
+  const centerPxY = vy + half * zoom;
+  ctx.strokeStyle = "rgba(94, 106, 210, 0.85)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(centerPxX + zoom / 2, vy);
+  ctx.lineTo(centerPxX + zoom / 2, centerPxY);
+  ctx.moveTo(centerPxX + zoom / 2, centerPxY + zoom);
+  ctx.lineTo(centerPxX + zoom / 2, vy + viewSize);
+  ctx.moveTo(vx, centerPxY + zoom / 2);
+  ctx.lineTo(centerPxX, centerPxY + zoom / 2);
+  ctx.moveTo(centerPxX + zoom, centerPxY + zoom / 2);
+  ctx.lineTo(vx + viewSize, centerPxY + zoom / 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(centerPxX + 0.5, centerPxY + 0.5, zoom - 1, zoom - 1);
+  ctx.restore();
+
+  // Info footer
+  const infoY = vy + viewSize + 6;
+  ctx.fillStyle = sample.hex;
+  ctx.fillRect(vx, infoY + 2, 12, 12);
+  ctx.strokeStyle = "rgba(255,255,255,0.45)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(vx, infoY + 2, 12, 12);
+
+  ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  ctx.fillStyle = "#f8fafc";
+  ctx.fillText(sample.hex, vx + 17, infoY + 12);
+
+  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  ctx.fillStyle = "rgba(226, 232, 240, 0.78)";
+  ctx.fillText(`(${sample.r},${sample.g},${sample.b})`, vx, infoY + 27);
+  ctx.fillStyle = "rgba(148, 163, 184, 0.85)";
+  ctx.fillText(`X:${sample.natX} Y:${sample.natY}`, vx, infoY + 39);
+  ctx.restore();
+}
+
 function renderCanvas() {
   const canvas = canvasRef.value;
   if (!canvas) return;
@@ -113,10 +439,19 @@ function renderCanvas() {
   const dpr = window.devicePixelRatio || 1;
   const cssW = window.innerWidth;
   const cssH = window.innerHeight;
-  canvas.width = Math.round(cssW * dpr);
-  canvas.height = Math.round(cssH * dpr);
+  // Only reallocate backing GPU texture when size/DPR changes
+  if (
+    cachedCanvasCssW !== cssW ||
+    cachedCanvasCssH !== cssH ||
+    cachedCanvasDpr !== dpr
+  ) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    cachedCanvasCssW = cssW;
+    cachedCanvasCssH = cssH;
+    cachedCanvasDpr = dpr;
+  }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
   ctx.clearRect(0, 0, cssW, cssH);
 
   const img = bgImage.value;
@@ -143,30 +478,60 @@ function renderCanvas() {
     // Draw annotations inside selection
     const allOps = activeOp.value ? [...ops.value, activeOp.value] : ops.value;
     for (const op of allOps) {
-      drawOperation(ctx, op);
+      drawOperation(ctx, op, cssW, cssH);
     }
     ctx.restore();
 
-    // Crisp selection border + 4 corner handles
+    // Crisp selection border + 8 resize handles (4 corners + 4 midpoints)
     ctx.strokeStyle = isRegionMode.value ? "#ef4444" : "#5e6ad2";
     ctx.lineWidth = isRegionMode.value ? 1.5 : 2;
     ctx.strokeRect(x, y, w, h);
 
     ctx.fillStyle = "#ffffff";
-    const corners = [
-      [x, y],
-      [x + w, y],
-      [x, y + h],
-      [x + w, y + h],
-    ];
-    for (const [cx, cy] of corners) {
-      ctx.fillRect(cx - 3, cy - 3, 6, 6);
-      ctx.strokeRect(cx - 3, cy - 3, 6, 6);
+    ctx.lineWidth = 1.5;
+    for (const handle of getHandlePoints(sel.value)) {
+      const hs = handle.key.length === 2 ? 7 : 6;
+      const half = hs / 2;
+      ctx.fillRect(handle.x - half, handle.y - half, hs, hs);
+      ctx.strokeRect(handle.x - half, handle.y - half, hs, hs);
     }
   }
+
+  drawMagnifier(ctx, cssW, cssH);
 }
 
-function drawOperation(ctx: CanvasRenderingContext2D, op: DrawOp) {
+function interpolatePoints(
+  points: Array<{ x: number; y: number }>,
+  stepDist: number
+): Array<{ x: number; y: number }> {
+  if (points.length <= 1) return points;
+  const out: Array<{ x: number; y: number }> = [points[0]];
+  const step = Math.max(2, stepDist);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= step) {
+      out.push(b);
+    } else {
+      const count = Math.ceil(dist / step);
+      for (let k = 1; k <= count; k++) {
+        const t = k / count;
+        out.push({ x: a.x + dx * t, y: a.y + dy * t });
+      }
+    }
+  }
+  return out;
+}
+
+function drawOperation(
+  ctx: CanvasRenderingContext2D,
+  op: DrawOp,
+  cssW: number,
+  cssH: number
+) {
   if (op.points.length === 0) return;
   const p0 = op.points[0];
   const pLast = op.points[op.points.length - 1];
@@ -208,17 +573,67 @@ function drawOperation(ctx: CanvasRenderingContext2D, op: DrawOp) {
     }
     ctx.stroke();
   } else if (op.tool === "mosaic") {
-    // Lightweight pixelation block stamp scaled by brush thickness
-    const size = Math.max(8, Math.round(op.lineWidth * 3));
-    ctx.fillStyle = "rgba(30, 30, 35, 0.85)";
-    for (const pt of op.points) {
-      const gx = Math.floor(pt.x / size) * size;
-      const gy = Math.floor(pt.y / size) * size;
-      ctx.fillRect(gx, gy, size, size);
-      ctx.fillStyle = "rgba(180, 185, 195, 0.55)";
-      ctx.fillRect(gx + 2, gy + 2, Math.max(2, size - 4), Math.max(2, size - 4));
-      ctx.fillStyle = "rgba(30, 30, 35, 0.85)";
+    // True pixel mosaic sampled from downscaled original screenshot
+    const blockSize = Math.max(8, Math.round(6 + op.lineWidth * 1.4));
+    const source = ensureMosaicSource(blockSize);
+    if (source) {
+      const brushRadiusCells = Math.max(0, Math.round(op.lineWidth / 6));
+      const pts = interpolatePoints(op.points, blockSize * 0.45);
+      const visited = new Set<number>();
+      for (const pt of pts) {
+        const cx = Math.floor(pt.x / source.blockSize);
+        const cy = Math.floor(pt.y / source.blockSize);
+        for (let dy = -brushRadiusCells; dy <= brushRadiusCells; dy++) {
+          for (let dx = -brushRadiusCells; dx <= brushRadiusCells; dx++) {
+            const gx = cx + dx;
+            const gy = cy + dy;
+            if (gx < 0 || gy < 0 || gx >= source.cols || gy >= source.rows) continue;
+            const cellIdx = gy * source.cols + gx;
+            if (visited.has(cellIdx)) continue;
+            visited.add(cellIdx);
+            const off = cellIdx * 4;
+            ctx.fillStyle = `rgb(${source.data[off]},${source.data[off + 1]},${source.data[off + 2]})`;
+            ctx.fillRect(
+              gx * source.blockSize,
+              gy * source.blockSize,
+              source.blockSize + 0.5,
+              source.blockSize + 0.5
+            );
+          }
+        }
+      }
     }
+  } else if (op.tool === "blur") {
+    // True Gaussian blur using lazily cached 1/4-res blurred offscreen canvas
+    const blurred = ensureBlurCanvas();
+    if (blurred) {
+      const radius = Math.max(10, op.lineWidth * 2.2);
+      const pts = interpolatePoints(op.points, radius * 0.4);
+      ctx.beginPath();
+      for (const pt of pts) {
+        ctx.moveTo(pt.x + radius, pt.y);
+        ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      }
+      ctx.clip();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(blurred, 0, 0, cssW, cssH);
+    }
+  } else if (op.tool === "step") {
+    const num = op.stepNumber ?? 1;
+    const radius = Math.max(12, Math.round(10 + op.lineWidth * 1.1));
+    ctx.beginPath();
+    ctx.arc(p0.x, p0.y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = op.color;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = op.color.toLowerCase() === "#ffffff" ? "#111827" : "#ffffff";
+    ctx.stroke();
+
+    ctx.fillStyle = op.color.toLowerCase() === "#ffffff" ? "#111827" : "#ffffff";
+    ctx.font = `700 ${Math.round(radius * 1.12)}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(num), p0.x, p0.y + 0.5);
   } else if (op.tool === "text" && op.text) {
     const fz = op.fontSize || 18;
     ctx.font = `600 ${fz}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
@@ -227,13 +642,54 @@ function drawOperation(ctx: CanvasRenderingContext2D, op: DrawOp) {
   ctx.restore();
 }
 
+function pushOp(op: DrawOp) {
+  ops.value.push(op);
+  redoOps.value = [];
+}
+
+function undoOp() {
+  if (ops.value.length === 0) return;
+  const popped = ops.value.pop();
+  if (popped) {
+    redoOps.value.push(popped);
+    scheduleRender();
+  }
+}
+
+function redoOp() {
+  if (redoOps.value.length === 0) return;
+  const restored = redoOps.value.pop();
+  if (restored) {
+    ops.value.push(restored);
+    scheduleRender();
+  }
+}
+
 function onPointerDown(e: PointerEvent) {
   if (e.button !== 0) return;
   const x = e.clientX;
   const y = e.clientY;
+  pointerPos.value = { x, y, inside: true };
 
   if (tool.value === "eyedropper") {
     pickColorAt(x, y);
+    return;
+  }
+
+  // Always allow grabbing selection resize handles (or moving selection in select/region mode)
+  const hit = hitTestSelection(x, y);
+  if (hit && sel.value) {
+    if (textDraft.value) commitTextAnnotation();
+    selInteract.value = hit.kind;
+    selOrigin.value = {
+      pointerX: x,
+      pointerY: y,
+      x: sel.value.x,
+      y: sel.value.y,
+      w: sel.value.w,
+      h: sel.value.h,
+    };
+    scheduleRender();
     return;
   }
 
@@ -252,12 +708,25 @@ function onPointerDown(e: PointerEvent) {
     return;
   }
 
+  if (tool.value === "step" && sel.value) {
+    pushOp({
+      tool: "step",
+      color: strokeColor.value,
+      lineWidth: brushSize.value,
+      stepNumber: nextStepNumber(),
+      points: [{ x, y }],
+    });
+    scheduleRender();
+    return;
+  }
+
   if (isRegionMode.value || tool.value === "select" || !sel.value) {
-    draggingSel.value = true;
-    selAnchor.value = { x, y };
+    selInteract.value = "new";
+    selOrigin.value = { pointerX: x, pointerY: y, x, y, w: 0, h: 0 };
     sel.value = { x, y, w: 0, h: 0 };
     ops.value = [];
-    renderCanvas();
+    redoOps.value = [];
+    scheduleRender();
     return;
   }
 
@@ -267,40 +736,91 @@ function onPointerDown(e: PointerEvent) {
     lineWidth: brushSize.value,
     points: [{ x, y }],
   };
+  scheduleRender();
 }
 
 function onPointerMove(e: PointerEvent) {
   const x = e.clientX;
   const y = e.clientY;
-  if (draggingSel.value) {
-    sel.value = {
-      x: Math.min(selAnchor.value.x, x),
-      y: Math.min(selAnchor.value.y, y),
-      w: Math.abs(x - selAnchor.value.x),
-      h: Math.abs(y - selAnchor.value.y),
-    };
-    renderCanvas();
-  } else if (activeOp.value) {
+  const cssW = window.innerWidth;
+  const cssH = window.innerHeight;
+  pointerPos.value = { x, y, inside: true };
+
+  if (selInteract.value) {
+    const o = selOrigin.value;
+    const dx = x - o.pointerX;
+    const dy = y - o.pointerY;
+
+    if (selInteract.value === "new") {
+      sel.value = {
+        x: Math.min(o.pointerX, x),
+        y: Math.min(o.pointerY, y),
+        w: Math.abs(x - o.pointerX),
+        h: Math.abs(y - o.pointerY),
+      };
+    } else if (selInteract.value === "move") {
+      const nx = Math.max(0, Math.min(cssW - o.w, o.x + dx));
+      const ny = Math.max(0, Math.min(cssH - o.h, o.y + dy));
+      sel.value = { x: nx, y: ny, w: o.w, h: o.h };
+    } else {
+      let x1 = o.x;
+      let y1 = o.y;
+      let x2 = o.x + o.w;
+      let y2 = o.y + o.h;
+      const k = selInteract.value;
+      if (k.includes("w")) x1 = Math.max(0, Math.min(cssW, o.x + dx));
+      if (k.includes("e")) x2 = Math.max(0, Math.min(cssW, o.x + o.w + dx));
+      if (k.includes("n")) y1 = Math.max(0, Math.min(cssH, o.y + dy));
+      if (k.includes("s")) y2 = Math.max(0, Math.min(cssH, o.y + o.h + dy));
+      sel.value = {
+        x: Math.min(x1, x2),
+        y: Math.min(y1, y2),
+        w: Math.max(4, Math.abs(x2 - x1)),
+        h: Math.max(4, Math.abs(y2 - y1)),
+      };
+    }
+    scheduleRender();
+    return;
+  }
+
+  if (activeOp.value) {
     activeOp.value.points.push({ x, y });
-    renderCanvas();
+    scheduleRender();
+    return;
+  }
+
+  // Update dynamic cursor & live magnifier
+  if (tool.value === "eyedropper") {
+    hoverCursor.value = "crosshair";
+  } else {
+    const hit = hitTestSelection(x, y);
+    hoverCursor.value = hit ? hit.cursor : "crosshair";
+  }
+  if (!sel.value || sel.value.w <= 4 || tool.value === "eyedropper") {
+    scheduleRender();
   }
 }
 
 function onPointerUp() {
-  if (draggingSel.value) {
-    draggingSel.value = false;
-    renderCanvas();
+  if (selInteract.value) {
+    selInteract.value = null;
+    scheduleRender();
     measureToolbarWidth();
   } else if (activeOp.value) {
-    ops.value.push(activeOp.value);
+    pushOp(activeOp.value);
     activeOp.value = null;
-    renderCanvas();
+    scheduleRender();
   }
+}
+
+function onPointerLeave() {
+  pointerPos.value.inside = false;
+  scheduleRender();
 }
 
 function commitTextAnnotation() {
   if (textDraft.value && textDraft.value.value.trim()) {
-    ops.value.push({
+    pushOp({
       tool: "text",
       color: strokeColor.value,
       lineWidth: 2,
@@ -310,49 +830,17 @@ function commitTextAnnotation() {
     });
   }
   textDraft.value = null;
-  renderCanvas();
+  scheduleRender();
 }
 
 function pickColorAt(x: number, y: number) {
-  let px: Uint8ClampedArray | null = null;
-  const img = bgImage.value;
-  if (img) {
-    // Sample directly from original un-dimmed frozen image for exact true color
-    const sx = Math.min(
-      img.naturalWidth - 1,
-      Math.max(0, Math.round((x * img.naturalWidth) / window.innerWidth))
-    );
-    const sy = Math.min(
-      img.naturalHeight - 1,
-      Math.max(0, Math.round((y * img.naturalHeight) / window.innerHeight))
-    );
-    const probe = document.createElement("canvas");
-    probe.width = 1;
-    probe.height = 1;
-    const pctx = probe.getContext("2d");
-    if (pctx) {
-      pctx.drawImage(img, sx, sy, 1, 1, 0, 0, 1, 1);
-      px = pctx.getImageData(0, 0, 1, 1).data;
-    }
-  }
-  if (!px) {
-    const canvas = canvasRef.value;
-    const ctx = canvas?.getContext("2d");
-    if (!ctx) return;
-    const dpr = window.devicePixelRatio || 1;
-    px = ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data;
-  }
-  const hex =
-    "#" +
-    [px[0], px[1], px[2]]
-      .map((n) => n.toString(16).padStart(2, "0"))
-      .join("")
-      .toUpperCase();
-  pickedHex.value = hex;
-  // Automatically apply picked color as the active color for pen/rect/arrow/text
-  strokeColor.value = hex;
+  const sample = sampleNativePixel(x, y);
+  if (!sample) return;
+  pickedHex.value = sample.hex;
+  // Automatically apply picked color as the active color for pen/rect/arrow/text/step
+  strokeColor.value = sample.hex;
   measureToolbarWidth();
-  void navigator.clipboard?.writeText(hex);
+  void navigator.clipboard?.writeText(sample.hex);
 }
 
 /**
@@ -361,8 +849,10 @@ function pickColorAt(x: number, y: number) {
 function exportSelectionNativePng(): { pngBase64: string; width: number; height: number } | null {
   const img = bgImage.value;
   if (!img || !sel.value || sel.value.w < 4 || sel.value.h < 4) return null;
-  const scaleX = img.naturalWidth / window.innerWidth;
-  const scaleY = img.naturalHeight / window.innerHeight;
+  const cssW = window.innerWidth;
+  const cssH = window.innerHeight;
+  const scaleX = img.naturalWidth / cssW;
+  const scaleY = img.naturalHeight / cssH;
   const sx = Math.round(sel.value.x * scaleX);
   const sy = Math.round(sel.value.y * scaleY);
   const sw = Math.max(1, Math.round(sel.value.w * scaleX));
@@ -379,7 +869,7 @@ function exportSelectionNativePng(): { pngBase64: string; width: number; height:
   ctx.scale(scaleX, scaleY);
   ctx.translate(-sel.value.x, -sel.value.y);
   for (const op of ops.value) {
-    drawOperation(ctx, op);
+    drawOperation(ctx, op, cssW, cssH);
   }
   ctx.restore();
 
@@ -420,11 +910,12 @@ async function confirmRegionSelection() {
 
 function resetRegionSelection() {
   sel.value = null;
-  draggingSel.value = false;
-  renderCanvas();
+  selInteract.value = null;
+  scheduleRender();
 }
 
 async function finishAction(action: "copy" | "save" | "pin" | "note") {
+  if (textDraft.value) commitTextAnnotation();
   const crop = exportSelectionNativePng();
   if (!crop || !sel.value) return;
   const sf = session.value?.scaleFactor || 1;
@@ -448,6 +939,7 @@ async function finishAction(action: "copy" | "save" | "pin" | "note") {
 }
 
 async function runOcr() {
+  if (textDraft.value) commitTextAnnotation();
   const crop = exportSelectionNativePng();
   if (!crop) return;
   ocrBusy.value = true;
@@ -494,7 +986,30 @@ function onTextInputEnter(e: KeyboardEvent) {
 
 function cancelTextDraft() {
   textDraft.value = null;
-  renderCanvas();
+  scheduleRender();
+}
+
+function nudgeSelection(dx: number, dy: number, resizeMode: boolean) {
+  if (!sel.value || sel.value.w < 4 || sel.value.h < 4) return;
+  const cssW = window.innerWidth;
+  const cssH = window.innerHeight;
+  const b = sel.value;
+  if (resizeMode) {
+    sel.value = {
+      x: b.x,
+      y: b.y,
+      w: Math.max(4, Math.min(cssW - b.x, b.w + dx)),
+      h: Math.max(4, Math.min(cssH - b.y, b.h + dy)),
+    };
+  } else {
+    sel.value = {
+      x: Math.max(0, Math.min(cssW - b.w, b.x + dx)),
+      y: Math.max(0, Math.min(cssH - b.h, b.y + dy)),
+      w: b.w,
+      h: b.h,
+    };
+  }
+  scheduleRender();
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -505,8 +1020,26 @@ function onKeyDown(e: KeyboardEvent) {
   const isMod = (e.ctrlKey || e.metaKey) && !e.altKey;
   const keyLower = e.key.toLowerCase();
 
+  // Undo / Redo
+  if (isMod && !e.shiftKey && keyLower === "z") {
+    e.preventDefault();
+    undoOp();
+    return;
+  }
+  if (isMod && (keyLower === "y" || (e.shiftKey && keyLower === "z"))) {
+    e.preventDefault();
+    redoOp();
+    return;
+  }
+
+  // Copy HEX under cursor with plain 'C' key (Snipaste-style)
+  if (!isMod && !e.altKey && !e.shiftKey && keyLower === "c" && pointerPos.value.inside) {
+    e.preventDefault();
+    pickColorAt(pointerPos.value.x, pointerPos.value.y);
+    return;
+  }
+
   if (isMod && !e.shiftKey && keyLower === "c") {
-    // Allow native copy when the user highlighted OCR result text
     const selectedText = window.getSelection?.()?.toString();
     if (selectedText && selectedText.length > 0) return;
     if (!isRegionMode.value && !textDraft.value && sel.value && sel.value.w > 4) {
@@ -521,6 +1054,20 @@ function onKeyDown(e: KeyboardEvent) {
       e.preventDefault();
       void finishAction("save");
     }
+    return;
+  }
+
+  // 1px (or 10px with Shift) selection nudge with arrow keys; Alt+Arrow resizes
+  if (
+    sel.value &&
+    sel.value.w > 4 &&
+    ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
+  ) {
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 1;
+    const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+    const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+    nudgeSelection(dx, dy, e.altKey);
     return;
   }
 
@@ -542,16 +1089,27 @@ function onKeyDown(e: KeyboardEvent) {
 }
 
 function resetOverlayState() {
+  if (rafId !== null) {
+    window.cancelAnimationFrame(rafId);
+    rafId = null;
+  }
   sel.value = null;
-  draggingSel.value = false;
+  selInteract.value = null;
+  hoverCursor.value = "crosshair";
   tool.value = "select";
   ops.value = [];
+  redoOps.value = [];
   activeOp.value = null;
   pickedHex.value = "";
   ocrText.value = "";
   ocrBusy.value = false;
   textDraft.value = null;
   bgImage.value = null;
+  mosaicCache.clear();
+  blurOffscreen = null;
+  cachedCanvasCssW = 0;
+  cachedCanvasCssH = 0;
+  cachedCanvasDpr = 0;
   const canvas = canvasRef.value;
   if (canvas) {
     // Shrink backing GPU texture to 1x1 when hidden to release memory
@@ -564,13 +1122,12 @@ function loadSessionPayload(payload: CaptureSessionPayload) {
   resetOverlayState();
   session.value = payload;
   activeSessionId.value = payload.sessionId;
-  toolbarWidth.value = payload.mode === "region" ? 280 : 760;
+  toolbarWidth.value = payload.mode === "region" ? 280 : 880;
   renderCanvas();
 
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.onload = () => {
-    // Ignore stale image load if session already changed
     if (activeSessionId.value !== payload.sessionId) return;
     bgImage.value = img;
     renderCanvas();
@@ -604,7 +1161,6 @@ onMounted(async () => {
       renderCanvas();
     }
   } else {
-    // Fallback pull in case `capture-session-start` fired before Vue finished mounting on cold start
     try {
       const active = await api.getActiveCaptureSession();
       if (active) {
@@ -617,6 +1173,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (rafId !== null) window.cancelAnimationFrame(rafId);
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("resize", renderCanvas);
   unlistenStart?.();
@@ -626,7 +1183,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    class="fixed inset-0 overflow-hidden cursor-crosshair select-none bg-black/35"
+    class="fixed inset-0 overflow-hidden select-none bg-black/35"
+    :style="{ cursor: hoverCursor }"
     @contextmenu.prevent="cancelCapture"
   >
     <canvas
@@ -635,6 +1193,7 @@ onBeforeUnmount(() => {
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
+      @pointerleave="onPointerLeave"
       @dblclick="isRegionMode && sel && sel.w > 16 ? confirmRegionSelection() : undefined"
     />
 
@@ -648,7 +1207,7 @@ onBeforeUnmount(() => {
         {{
           isRegionMode
             ? t("capture.guideRegion")
-            : t("capture.guideShot")
+            : `${t("capture.guideShot")} · ${t("capture.magnifierCopyHint")}`
         }}
       </span>
       <button
@@ -692,9 +1251,9 @@ onBeforeUnmount(() => {
       @blur="onTextInputBlur"
     />
 
-    <!-- Floating capture toolbar (compact confirm bar in region mode; full annotation bar in screenshot mode) -->
+    <!-- Floating capture toolbar -->
     <div
-      v-if="sel && !draggingSel && sel.w > 12 && sel.h > 12"
+      v-if="sel && !selInteract && sel.w > 12 && sel.h > 12"
       ref="toolbarRef"
       class="fixed z-30 flex flex-col items-start gap-1.5 text-white whitespace-nowrap"
       :style="toolbarPos"
@@ -720,28 +1279,37 @@ onBeforeUnmount(() => {
 
       <div
         v-else
-        class="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-[#14161b]/95 border border-white/15 shadow-2xl whitespace-nowrap"
+        class="flex items-center gap-0.5 px-2 py-1.5 rounded-xl bg-[#14161b]/95 border border-white/15 shadow-2xl whitespace-nowrap"
       >
-        <AppButton size="xs" variant="ghost" :active="tool === 'rect'" @click="tool = 'rect'">
+        <AppButton size="xs" variant="ghost" :active="tool === 'select'" @click="selectTool('select')">
+          {{ t("capture.toolSelect") }}
+        </AppButton>
+        <AppButton size="xs" variant="ghost" :active="tool === 'rect'" @click="selectTool('rect')">
           {{ t("capture.toolRect") }}
         </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'arrow'" @click="tool = 'arrow'">
+        <AppButton size="xs" variant="ghost" :active="tool === 'arrow'" @click="selectTool('arrow')">
           {{ t("capture.toolArrow") }}
         </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'pen'" @click="tool = 'pen'">
+        <AppButton size="xs" variant="ghost" :active="tool === 'pen'" @click="selectTool('pen')">
           {{ t("capture.toolPen") }}
         </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'mosaic'" @click="tool = 'mosaic'">
+        <AppButton size="xs" variant="ghost" :active="tool === 'mosaic'" @click="selectTool('mosaic')">
           {{ t("capture.toolMosaic") }}
         </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'text'" @click="tool = 'text'">
+        <AppButton size="xs" variant="ghost" :active="tool === 'blur'" @click="selectTool('blur')">
+          {{ t("capture.toolBlur") }}
+        </AppButton>
+        <AppButton size="xs" variant="ghost" :active="tool === 'step'" @click="selectTool('step')">
+          {{ t("capture.toolStep") }}
+        </AppButton>
+        <AppButton size="xs" variant="ghost" :active="tool === 'text'" @click="selectTool('text')">
           {{ t("capture.toolText") }}
         </AppButton>
         <AppButton
           size="xs"
           variant="ghost"
           :active="tool === 'eyedropper'"
-          @click="tool = 'eyedropper'"
+          @click="selectTool('eyedropper')"
         >
           {{ t("capture.toolEyedropper") }}
         </AppButton>
@@ -749,12 +1317,19 @@ onBeforeUnmount(() => {
           size="xs"
           variant="ghost"
           :disabled="ops.length === 0"
-          @click="
-            ops.pop();
-            renderCanvas();
-          "
+          :title="t('capture.undoTitle')"
+          @click="undoOp"
         >
           <AppIcon name="undo" :size="13" />
+        </AppButton>
+        <AppButton
+          size="xs"
+          variant="ghost"
+          :disabled="redoOps.length === 0"
+          :title="t('capture.redoTitle')"
+          @click="redoOp"
+        >
+          <AppIcon name="redo" :size="13" />
         </AppButton>
 
         <div class="w-px h-4 bg-white/15 mx-0.5" />
@@ -770,7 +1345,6 @@ onBeforeUnmount(() => {
             :title="c"
             @click="strokeColor = c"
           />
-          <!-- Dynamic swatch for custom color picked by eyedropper -->
           <button
             v-if="isCustomPickedColor"
             type="button"
@@ -808,7 +1382,7 @@ onBeforeUnmount(() => {
         </AppButton>
       </div>
 
-      <!-- Secondary compact property bar (brush thickness / font size / picked color) -->
+      <!-- Secondary compact property bar -->
       <div
         v-if="showSubBar"
         class="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#14161b]/92 border border-white/15 shadow-xl text-[11px]"
@@ -850,7 +1424,15 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <span class="text-white/65">
-            {{ tool === "mosaic" ? t("capture.mosaicStrength") : t("capture.strokeWidth") }}
+            {{
+              tool === "mosaic"
+                ? t("capture.mosaicStrength")
+                : tool === "blur"
+                ? t("capture.blurStrength")
+                : tool === "step"
+                ? t("capture.stepSize")
+                : t("capture.strokeWidth")
+            }}
           </span>
           <button
             v-for="bw in BRUSH_PRESETS"

@@ -18,6 +18,7 @@ import ClipboardView from "@/views/ClipboardView.vue";
 import NotesView from "@/views/NotesView.vue";
 import RemindersView from "@/views/RemindersView.vue";
 import MediaLibraryView from "@/views/MediaLibraryView.vue";
+import QrCodeView from "@/views/QrCodeView.vue";
 import StorageView from "@/views/StorageView.vue";
 import SettingsView from "@/views/SettingsView.vue";
 
@@ -47,6 +48,7 @@ const navItems = computed(() => {
   if (m.notes) list.push({ key: "notes", label: t("nav.notes"), icon: "note" });
   if (m.reminders) list.push({ key: "reminders", label: t("nav.reminders"), icon: "bell" });
   list.push({ key: "media", label: t("nav.media"), icon: "media" });
+  list.push({ key: "qrcode", label: t("nav.qrcode"), icon: "qrcode" });
   return list;
 });
 
@@ -484,6 +486,7 @@ async function copyOcrResult() {
           v-else-if="appStore.activeTab === 'media'"
           @preview="previewMedia = $event"
         />
+        <QrCodeView v-else-if="appStore.activeTab === 'qrcode'" />
         <StorageView v-else-if="appStore.activeTab === 'storage'" />
         <SettingsView v-else-if="appStore.activeTab === 'settings'" />
       </main>
