@@ -668,6 +668,7 @@ async function openReleasePage() {
               {{ t("settings.updateTitle") }}
             </h3>
             <span
+              v-if="appStore.updateStatus.currentVersion"
               class="px-2 py-0.5 rounded-md text-[11.5px] font-mono bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
             >
               {{ t("settings.currentVersion", { ver: appStore.updateStatus.currentVersion }) }}

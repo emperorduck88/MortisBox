@@ -103,7 +103,7 @@ export const useAppStore = defineStore("app", () => {
     fps: 0,
   });
   const updateStatus = ref<UpdateStatus>({
-    currentVersion: "0.5.0",
+    currentVersion: "",
     latestVersion: null,
     latestTag: null,
     hasUpdate: false,

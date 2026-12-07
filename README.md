@@ -45,19 +45,13 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 
 > **手动下载**：也可直接前往 [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) 获取安装包 —— **Windows 推荐使用绿色便携版**（`*-x64-portable.zip`，解压到任意可写目录直接运行 `MortisBox.exe`，亦提供 `setup.exe` 安装版）；**macOS** 下载对应芯片的 `.dmg` 拖入应用程序即可。
 
-## 界面预览
+## 视频演示
 
-<p align="center">
-  <img src="./docs/screenshots/main-workspace.jpg" alt="MortisBox 主工作空间 — 剪贴板历史与快捷采集" width="840" />
-  <br />
-  <em>主工作空间（暖米纸浅色主题）—— 快捷截图/录制侧栏与剪贴板历史管理</em>
-</p>
+https://github.com/user-attachments/assets/dc501fb3-a54b-4d12-8251-2efb44ad3ec9
 
-<p align="center">
-  <img src="./docs/screenshots/media-editor.jpg" alt="MortisBox 录后媒体编辑器 — 预览、时间轴裁剪与定时图片遮挡导出" width="840" />
-  <br />
-  <em>录后预览编辑器（英文界面）—— 时间轴裁剪、可拖拽限时图片遮挡轨道与导出体积实时预估</em>
-</p>
+> 1080p HD · 中文配音 · 中英双语字幕 —— 演示截图贴图 OCR、高刷录屏、多轨剪辑与右键零拷贝分离音视频、剪贴板链接轻弹窗、永久富媒体备忘录、日程提醒、离线二维码、透明便携存储及双主题双语切换。
+>
+> *demo 视频由 Gemini 4 Neon 生成*
 
 ## 核心特性
 
