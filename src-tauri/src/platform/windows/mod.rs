@@ -21,6 +21,7 @@ use windows::Win32::Devices::Display::{
     QDC_ONLY_ACTIVE_PATHS,
 };
 use windows::Win32::Foundation::{BOOL, CloseHandle, ERROR_SUCCESS, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, DEVMODEW, ENUM_CURRENT_SETTINGS,
     HDC, HMONITOR, MONITORINFOEXW,
@@ -29,12 +30,13 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetAncestor, GetClassNameW, GetForegroundWindow,
     GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowDisplayAffinity,
     SetWindowPos, ShowWindow, ASFW_ANY, GA_ROOT, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
+    SWP_NOSIZE, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
 };
 
 struct ActiveDisplayMeta {
@@ -310,11 +312,38 @@ pub fn exclude_window_from_capture(win: &WebviewWindow) {
     }
 }
 
+fn set_window_cloaked(hwnd: HWND, cloaked: bool) {
+    let val: BOOL = if cloaked { BOOL(1) } else { BOOL(0) };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&val as *const BOOL).cast(),
+            size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+/// Make a freshly created popup window "visible" to WebView2/Chromium so it paints its first GPU
+/// frame immediately, while DWM cloaking keeps both the window and its native shadow 100% invisible
+/// (and non-interactive) until `show_window_no_activate` reveals it.
+pub fn prepare_window_cloaked_for_paint(win: &WebviewWindow) {
+    if let Ok(hwnd_raw) = win.hwnd() {
+        unsafe {
+            let hwnd = HWND(hwnd_raw.0 as _);
+            set_window_cloaked(hwnd, true);
+            let _ = EnableWindow(hwnd, false);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
 /// Show an auxiliary floating popup window without stealing keyboard focus from the active app.
 pub fn show_window_no_activate(win: &WebviewWindow) {
     if let Ok(hwnd_raw) = win.hwnd() {
         unsafe {
             let hwnd = HWND(hwnd_raw.0 as _);
+            let _ = EnableWindow(hwnd, true);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 hwnd,
@@ -325,10 +354,24 @@ pub fn show_window_no_activate(win: &WebviewWindow) {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
+            set_window_cloaked(hwnd, false);
         }
     } else {
         let _ = win.show();
     }
+}
+
+/// Counterpart of `show_window_no_activate`: hide via raw Win32 so it mirrors how the window was shown
+/// (tao never learned the window became visible, so `win.hide()` alone may be a no-op).
+pub fn hide_window_native(win: &WebviewWindow) {
+    if let Ok(hwnd_raw) = win.hwnd() {
+        unsafe {
+            let hwnd = HWND(hwnd_raw.0 as _);
+            set_window_cloaked(hwnd, true);
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+    let _ = win.hide();
 }
 
 /// Reliably bring a window to the Windows foreground even when triggered from a background hotkey

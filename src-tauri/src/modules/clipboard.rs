@@ -10,14 +10,22 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 static LAST_IMAGE_HASH: AtomicU64 = AtomicU64::new(0);
+static LAST_TEXT_HASH: AtomicU64 = AtomicU64::new(0);
 static URL_POPUP_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Tracks whether the current popup WebView has finished rendering its first frame and been revealed.
+/// Prevents a duplicate clipboard event from prematurely showing an unrendered window.
+static URL_POPUP_READY: AtomicBool = AtomicBool::new(false);
+/// Serializes popup get-or-create. Tauri's duplicate-label check runs BEFORE the native window is
+/// created and registered, so two concurrent builds both pass it: the second registration overwrites
+/// the first and leaves an orphan popup that Tauri can no longer close or talk to.
+static URL_POPUP_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub const URL_POPUP_LABEL: &str = "clipboard-url-popup";
 const URL_POPUP_DURATION_MS: u64 = 3000;
@@ -293,13 +301,39 @@ pub fn open_url_in_default_browser(app: &AppHandle, url: &str) -> Result<(), Str
         .map_err(|e| e.to_string())
 }
 
+/// Close the URL popup. Always executed on the main (UI) thread no matter who calls it
+/// (hotkey worker, clipboard watcher, or IPC command), so every caller shares one code path.
 pub fn close_clipboard_url_popup(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         *state.url_popup_state.lock() = None;
     }
-    if let Some(win) = app.get_webview_window(URL_POPUP_LABEL) {
-        let _ = win.destroy();
-    }
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // A newer popup may have been requested between scheduling and running; keep it.
+        if let Some(state) = app_c.try_state::<AppState>() {
+            if state.url_popup_state.lock().is_some() {
+                return;
+            }
+        }
+        if let Some(win) = app_c.get_webview_window(URL_POPUP_LABEL) {
+            URL_POPUP_READY.store(false, Ordering::SeqCst);
+            // Hide first so the popup disappears instantly even if WebView teardown lags.
+            platform::hide_window_native(&win);
+            let _ = win.destroy();
+        }
+    });
+}
+
+/// Single shared flow for BOTH the popup "Open" button and the global hotkey:
+/// close the popup first, then launch the browser on the main (STA COM) thread.
+pub fn open_url_and_close_popup(app: &AppHandle, url: &str) -> Result<(), String> {
+    let normalized = validate_http_url(url)?;
+    close_clipboard_url_popup(app);
+    let app_c = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = app_c.opener().open_url(&normalized, None::<&str>);
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn active_url_hotkey_label(state: &AppState) -> String {
@@ -320,20 +354,41 @@ pub fn show_clipboard_url_popup(app: &AppHandle, url: String) {
         duration_ms: URL_POPUP_DURATION_MS,
         seq,
     };
-    *state.url_popup_state.lock() = Some(payload.clone());
+    *state.url_popup_state.lock() = Some(payload);
 
     let app_c = app.clone();
     tauri::async_runtime::spawn(async move {
+        let _guard = URL_POPUP_GUARD.lock().await;
+        // Re-read latest state in case the popup was already dismissed or superseded while waiting.
+        let Some(latest_payload) = app_c
+            .try_state::<AppState>()
+            .and_then(|st| st.url_popup_state.lock().clone())
+        else {
+            return;
+        };
         if let Some(win) = app_c.get_webview_window(URL_POPUP_LABEL) {
-            let _ = win.emit("clipboard-url-popup-update", &payload);
-            platform::show_window_no_activate(&win);
+            let _ = win.emit("clipboard-url-popup-update", &latest_payload);
+            // Only show immediately if the frontend already painted its first frame;
+            // otherwise let `present_clipboard_url_popup` reveal it once ready.
+            if URL_POPUP_READY.load(Ordering::SeqCst) {
+                let win_c = win.clone();
+                let _ = app_c.run_on_main_thread(move || {
+                    platform::show_window_no_activate(&win_c);
+                });
+            }
             return;
         }
 
-        let win_w = 348.0;
-        let win_h = 114.0;
-        let margin_right = 16.0;
-        let margin_bottom = 16.0;
+        URL_POPUP_READY.store(false, Ordering::SeqCst);
+
+        // Extra transparent padding around the 348×114 card lets the CSS rounded shadow breathe
+        // without needing native `.shadow(true)` (which draws a sharp/8px DWM border outside the
+        // card's 18px rounded corners on Windows 11).
+        let shadow_pad = 12.0;
+        let win_w = 348.0 + shadow_pad * 2.0;
+        let win_h = 114.0 + shadow_pad * 2.0;
+        let margin_right = 16.0 - shadow_pad;
+        let margin_bottom = 16.0 - shadow_pad;
 
         let (pos_x, pos_y) = if let Ok(Some(mon)) = app_c.primary_monitor() {
             let sf = mon.scale_factor().max(1.0);
@@ -349,6 +404,8 @@ pub fn show_clipboard_url_popup(app: &AppHandle, url: String) {
             (1000.0, 620.0)
         };
 
+        // Build hidden; `present_clipboard_url_popup` reveals it once the frontend has rendered its
+        // first frame so Windows never flashes an empty transparent bordered box while WebView loads.
         if let Ok(win) = WebviewWindowBuilder::new(
             &app_c,
             URL_POPUP_LABEL,
@@ -357,7 +414,7 @@ pub fn show_clipboard_url_popup(app: &AppHandle, url: String) {
         .title(crate::state::tr("MortisBox 快捷链接", "MortisBox Quick Link"))
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        .shadow(false)
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(false)
         .devtools(false)
@@ -370,7 +427,25 @@ pub fn show_clipboard_url_popup(app: &AppHandle, url: String) {
         .visible(false)
         .build()
         {
-            platform::show_window_no_activate(&win);
+            // If dismissed while the WebView was still initializing, clean it up immediately.
+            let still_wanted = app_c
+                .try_state::<AppState>()
+                .map(|st| st.url_popup_state.lock().is_some())
+                .unwrap_or(false);
+            if !still_wanted {
+                let win_c = win.clone();
+                let _ = app_c.run_on_main_thread(move || {
+                    platform::hide_window_native(&win_c);
+                    let _ = win_c.destroy();
+                });
+            } else {
+                // Cloak + mark visible so WebView2 composites its first GPU frame off-screen
+                // with zero visible transparent box or native shadow until frontend calls present.
+                let win_c = win.clone();
+                let _ = app_c.run_on_main_thread(move || {
+                    platform::prepare_window_cloaked_for_paint(&win_c);
+                });
+            }
         }
     });
 }
@@ -397,8 +472,7 @@ pub fn open_latest_clipboard_url(app: &AppHandle) {
     };
 
     if let Some(url) = target_url {
-        let _ = open_url_in_default_browser(app, &url);
-        close_clipboard_url_popup(app);
+        let _ = open_url_and_close_popup(app, &url);
     }
 }
 
@@ -412,6 +486,30 @@ pub fn get_clipboard_url_popup_state(
 #[tauri::command]
 pub fn open_url_in_browser(app: AppHandle, url: String) -> Result<(), String> {
     open_url_in_default_browser(&app, &url)
+}
+
+/// Popup "Open" button: exactly the same backend flow as the global hotkey.
+#[tauri::command]
+pub fn open_clipboard_popup_url(app: AppHandle, url: String) -> Result<(), String> {
+    open_url_and_close_popup(&app, &url)
+}
+
+#[tauri::command]
+pub fn present_clipboard_url_popup(app: AppHandle) {
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let should_show = app_c
+            .try_state::<AppState>()
+            .map(|st| st.url_popup_state.lock().is_some())
+            .unwrap_or(false);
+        if !should_show {
+            return;
+        }
+        if let Some(win) = app_c.get_webview_window(URL_POPUP_LABEL) {
+            URL_POPUP_READY.store(true, Ordering::SeqCst);
+            platform::show_window_no_activate(&win);
+        }
+    });
 }
 
 #[tauri::command]
@@ -446,6 +544,13 @@ fn is_spreadsheet_or_doc_app(app_name: &str) -> bool {
     ["excel", "winword", "powerpnt", "wps", "et", "wpp", "numbers", "pages"]
         .iter()
         .any(|k| lower.contains(k))
+}
+
+fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    // Reserve 0 as "unset" sentinel
+    hasher.finish().max(1)
 }
 
 fn hash_rgba_sample(width: usize, height: usize, bytes: &[u8]) -> u64 {
@@ -535,6 +640,7 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                     if LAST_IMAGE_HASH.swap(img_hash, Ordering::SeqCst) == img_hash {
                         return;
                     }
+                    LAST_TEXT_HASH.store(0, Ordering::SeqCst);
 
                     let id = Uuid::new_v4().to_string();
                     let data_root = state.storage.read().data_root.clone();
@@ -594,6 +700,7 @@ pub fn handle_clipboard_change(app: &AppHandle) {
         // 2. Save Copied Files (CF_HDROP / NSFilenamesPboardType)
         if let Some(paths) = files_opt {
             LAST_IMAGE_HASH.store(0, Ordering::SeqCst);
+            LAST_TEXT_HASH.store(0, Ordering::SeqCst);
             let joined = paths.join("\n");
             let total_bytes: u64 = paths
                 .iter()
@@ -619,6 +726,13 @@ pub fn handle_clipboard_change(app: &AppHandle) {
         // 3. Save Text
         if let Some(text) = text_opt {
             LAST_IMAGE_HASH.store(0, Ordering::SeqCst);
+            // Ignore duplicate text updates caused by Windows delayed-rendering clipboard flushes
+            // (e.g. closing Chrome/Edge triggers OleFlushClipboard -> WM_CLIPBOARDUPDATE with the
+            // exact same URL text) or multi-format copy bursts.
+            let text_hash = hash_text(&text);
+            if LAST_TEXT_HASH.swap(text_hash, Ordering::SeqCst) == text_hash {
+                return;
+            }
             let detected_url = extract_first_url(&text);
             let item = ClipboardItem {
                 id: Uuid::new_v4().to_string(),
@@ -705,10 +819,10 @@ pub fn copy_clipboard_item(
         .get_clipboard_item(&id)?
         .ok_or_else(|| crate::state::tr("剪贴板记录不存在", "Clipboard item not found").to_string())?;
 
-    let url_after_copy = if item.kind == "text" || item.kind == "rtf" {
-        extract_first_url(&item.content_text)
+    let (url_after_copy, text_hash_after_copy) = if item.kind == "text" || item.kind == "rtf" {
+        (extract_first_url(&item.content_text), hash_text(&item.content_text))
     } else {
-        None
+        (None, 0)
     };
 
     state.clipboard_self_write.store(true, Ordering::SeqCst);
@@ -747,6 +861,8 @@ pub fn copy_clipboard_item(
     if write_res.is_err() {
         state.clipboard_self_write.store(false, Ordering::SeqCst);
     } else {
+        LAST_IMAGE_HASH.store(0, Ordering::SeqCst);
+        LAST_TEXT_HASH.store(text_hash_after_copy, Ordering::SeqCst);
         *state.latest_clipboard_url.lock() = Some(url_after_copy);
     }
     write_res

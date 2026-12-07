@@ -151,6 +151,10 @@ export const api = {
     safeInvoke<ClipboardUrlPopupState | null>("get_clipboard_url_popup_state"),
   openUrlInBrowser: (url: string) =>
     safeInvoke<void>("open_url_in_browser", { url }),
+  openClipboardPopupUrl: (url: string) =>
+    safeInvoke<void>("open_clipboard_popup_url", { url }),
+  presentClipboardUrlPopup: () =>
+    safeInvoke<void>("present_clipboard_url_popup"),
   dismissClipboardUrlPopup: () =>
     safeInvoke<void>("dismiss_clipboard_url_popup"),
 

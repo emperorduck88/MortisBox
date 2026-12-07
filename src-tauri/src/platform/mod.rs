@@ -225,6 +225,17 @@ pub fn exclude_window_from_capture(win: &WebviewWindow) {
     }
 }
 
+pub fn prepare_window_cloaked_for_paint(win: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        windows::prepare_window_cloaked_for_paint(win);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win;
+    }
+}
+
 pub fn show_window_no_activate(win: &WebviewWindow) {
     #[cfg(windows)]
     {
@@ -233,6 +244,17 @@ pub fn show_window_no_activate(win: &WebviewWindow) {
     #[cfg(not(windows))]
     {
         let _ = win.show();
+    }
+}
+
+pub fn hide_window_native(win: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        windows::hide_window_native(win);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win.hide();
     }
 }
 

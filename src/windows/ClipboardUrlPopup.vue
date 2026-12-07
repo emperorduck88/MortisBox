@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, safeListen } from "@/api/tauri";
 import { useI18n } from "@/i18n";
@@ -14,6 +14,7 @@ const durationMs = ref(3000);
 const remainingMs = ref(3000);
 const hovering = ref(false);
 const opening = ref(false);
+const presented = ref(false);
 
 let rafId: number | null = null;
 let lastTick = 0;
@@ -73,10 +74,53 @@ function startCountdown(ms: number) {
   rafId = requestAnimationFrame(tick);
 }
 
-function applyPayload(payload: ClipboardUrlPopupState) {
+function waitForPaintedFrames(count: number, maxWaitMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, maxWaitMs);
+    const step = (remaining: number) => {
+      if (settled) return;
+      if (remaining <= 0) {
+        finish();
+        return;
+      }
+      requestAnimationFrame(() => step(remaining - 1));
+    };
+    step(count);
+  });
+}
+
+async function applyPayload(payload: ClipboardUrlPopupState) {
+  // The window may be reused for a new URL: reset interactive state.
+  closed = false;
+  opening.value = false;
   url.value = payload.url;
   hotkey.value = payload.hotkey;
-  startCountdown(payload.durationMs || 3000);
+  durationMs.value = Math.max(500, payload.durationMs || 3000);
+  remainingMs.value = durationMs.value;
+  if (!presented.value) {
+    presented.value = true;
+    await nextTick();
+    // Let WebView2 rasterize & commit the painted card before uncloaking the native window.
+    await waitForPaintedFrames(2, 120);
+    if (closed) return;
+    try {
+      await api.presentClipboardUrlPopup();
+    } catch {
+      // ignore
+    }
+  } else {
+    await nextTick();
+  }
+  if (!closed) {
+    startCountdown(payload.durationMs || 3000);
+  }
 }
 
 async function dismiss() {
@@ -89,20 +133,23 @@ async function dismiss() {
     try {
       await getCurrentWindow().destroy();
     } catch {
-      await getCurrentWindow().close();
+      closed = false;
+      opening.value = false;
     }
   }
 }
 
+// Same backend flow as the global hotkey: close popup, then open the browser.
 async function openUrl() {
   if (!url.value || opening.value) return;
   opening.value = true;
+  closed = true;
   stopTimer();
   try {
-    await api.openUrlInBrowser(url.value);
+    await api.openClipboardPopupUrl(url.value);
   } catch {
-    // ignore
-  } finally {
+    closed = false;
+    opening.value = false;
     await dismiss();
   }
 }
@@ -121,14 +168,14 @@ onMounted(async () => {
     "clipboard-url-popup-update",
     (payload) => {
       if (payload?.url) {
-        applyPayload(payload);
+        void applyPayload(payload);
       }
     }
   );
   try {
     const state = await api.getClipboardUrlPopupState();
     if (state?.url) {
-      applyPayload(state);
+      await applyPayload(state);
     } else {
       await dismiss();
     }
@@ -145,12 +192,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div
-    class="url-popup-enter relative w-full h-full rounded-[18px] bg-[var(--bg-surface)] border border-[var(--border-strong)] hover:border-[var(--accent)]/60 flex flex-col overflow-hidden cursor-pointer select-none transition-colors duration-150"
-    @click="openUrl"
-    @mouseenter="hovering = true"
-    @mouseleave="hovering = false"
-  >
+  <div class="w-full h-full p-[12px] pointer-events-none">
+    <div
+      v-if="url"
+      :class="[
+        presented ? 'url-popup-enter' : 'opacity-0',
+        'pointer-events-auto relative w-full h-full rounded-[18px] bg-[var(--bg-surface)] border border-[var(--border-strong)] hover:border-[var(--accent)]/60 shadow-[0_6px_18px_rgba(0,0,0,0.16)] flex flex-col overflow-hidden cursor-pointer select-none transition-colors duration-150',
+      ]"
+      @click="openUrl"
+      @mouseenter="hovering = true"
+      @mouseleave="hovering = false"
+    >
     <!-- Header row -->
     <div class="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-0.5 shrink-0">
       <div class="flex items-center gap-2 min-w-0">
@@ -213,18 +265,19 @@ onBeforeUnmount(() => {
         :style="{ width: `${progressPercent}%` }"
       />
     </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .url-popup-enter {
-  animation: urlPopupIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: urlPopupIn 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes urlPopupIn {
   from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
+    opacity: 0.96;
+    transform: translateY(4px) scale(0.99);
   }
   to {
     opacity: 1;
