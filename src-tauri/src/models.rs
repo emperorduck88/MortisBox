@@ -38,6 +38,10 @@ fn default_open_clipboard_url_hotkey() -> String {
     "Ctrl+O".to_string()
 }
 
+fn default_open_qrcode_hotkey() -> String {
+    "Ctrl+Q".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -58,6 +62,8 @@ pub struct HotkeySettings {
     pub open_clipboard: String,
     #[serde(default = "default_open_clipboard_url_hotkey")]
     pub open_clipboard_url: String,
+    #[serde(default = "default_open_qrcode_hotkey")]
+    pub open_qrcode: String,
     pub paused: bool,
 }
 
@@ -73,6 +79,7 @@ impl Default for HotkeySettings {
             quick_note: String::new(),
             open_clipboard: String::new(),
             open_clipboard_url: default_open_clipboard_url_hotkey(),
+            open_qrcode: default_open_qrcode_hotkey(),
             paused: false,
         }
     }
@@ -88,6 +95,8 @@ pub struct ClipboardSettings {
     pub ignored_apps: Vec<String>,
     #[serde(default = "default_true")]
     pub url_popup_enabled: bool,
+    #[serde(default = "default_true")]
+    pub url_hotkey_enabled: bool,
 }
 
 impl Default for ClipboardSettings {
@@ -98,6 +107,7 @@ impl Default for ClipboardSettings {
             max_image_mb: 20,
             ignored_apps: Vec::new(),
             url_popup_enabled: true,
+            url_hotkey_enabled: true,
         }
     }
 }

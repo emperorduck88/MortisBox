@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "@/api/tauri";
 import { useI18n } from "@/i18n";
+import { useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { encodeQrCode, qrMatrixToSvgPath, type QrEccLevel } from "@/utils/qrcode";
+import { safeDecodeUrlForDisplay, safeEncodeUrlFromDisplay } from "@/utils/urlCodec";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import QrUrlEditor from "@/components/QrUrlEditor.vue";
 
 const { t } = useI18n();
+const appStore = useAppStore();
 const toast = useToastStore();
 
 const inputText = ref("");
@@ -16,8 +20,40 @@ const ecc = ref<QrEccLevel>("M");
 const exportSize = ref(512);
 const fgColor = ref("#111827");
 const bgColor = ref("#ffffff");
+const advancedMode = ref(false);
+
+const activeQrHotkey = computed(() => {
+  if (appStore.settings.hotkeys.paused) return "";
+  return (appStore.settings.hotkeys.openQrcode || "").trim();
+});
+
+const subtitleText = computed(() =>
+  activeQrHotkey.value
+    ? t("qr.subtitleWithHotkey", { hotkey: activeQrHotkey.value })
+    : t("qr.subtitleNoHotkey")
+);
+
+watch(
+  () => appStore.pendingQrSeq,
+  () => {
+    if (appStore.pendingQrUrl) {
+      inputText.value = appStore.pendingQrUrl;
+      appStore.pendingQrUrl = null;
+    }
+  },
+  { immediate: true }
+);
 
 const trimmed = computed(() => inputText.value.trim());
+
+const textareaDisplayValue = computed(() =>
+  advancedMode.value ? safeDecodeUrlForDisplay(inputText.value) : inputText.value
+);
+
+function onTextareaInput(e: Event) {
+  const val = (e.target as HTMLTextAreaElement).value;
+  inputText.value = advancedMode.value ? safeEncodeUrlFromDisplay(val) : val;
+}
 
 const qrMatrix = computed(() => {
   if (!trimmed.value) return null;
@@ -26,15 +62,19 @@ const qrMatrix = computed(() => {
 
 const svgData = computed(() => {
   if (!qrMatrix.value) return null;
-  return qrMatrixToSvgPath(qrMatrix.value, 4);
+  return qrMatrixToSvgPath(qrMatrix.value, 2);
 });
 
 const isTooLong = computed(() => Boolean(trimmed.value) && !qrMatrix.value);
 
+function clearInput() {
+  inputText.value = "";
+}
+
 function renderQrToPngBase64(): string | null {
   const mat = qrMatrix.value;
   if (!mat) return null;
-  const quiet = 4;
+  const quiet = 3;
   const totalMods = mat.size + quiet * 2;
   const pxSize = Math.max(128, Math.min(2048, exportSize.value));
   const canvas = document.createElement("canvas");
@@ -61,15 +101,6 @@ function renderQrToPngBase64(): string | null {
     }
   }
   return canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
-}
-
-async function pasteFromClipboard() {
-  try {
-    const text = await navigator.clipboard?.readText();
-    if (text) inputText.value = text;
-  } catch {
-    // ignore permission failure in browser preview
-  }
 }
 
 async function copyPng() {
@@ -121,44 +152,15 @@ async function pinQr() {
           {{ t("qr.title") }}
         </h1>
         <p class="text-[12.5px] text-[var(--text-muted)] mt-0.5">
-          {{ t("qr.subtitle") }}
+          {{ subtitleText }}
         </p>
       </div>
     </div>
 
     <!-- Input Card -->
     <div class="panel-card p-4 space-y-3">
-      <div class="flex items-center justify-between">
-        <span class="text-[13px] font-medium text-[var(--text-secondary)]">
-          {{ t("qr.inputLabel") }}
-        </span>
-        <div class="flex items-center gap-1.5">
-          <span v-if="inputText.length > 0" class="text-[11.5px] font-mono text-[var(--text-muted)] mr-1">
-            {{ t("qr.charCount", { n: inputText.length }) }}
-          </span>
-          <AppButton size="xs" variant="ghost" @click="pasteFromClipboard">
-            {{ t("qr.paste") }}
-          </AppButton>
-          <AppButton
-            v-if="inputText.length > 0"
-            size="xs"
-            variant="ghost"
-            @click="inputText = ''"
-          >
-            {{ t("qr.clear") }}
-          </AppButton>
-        </div>
-      </div>
-
-      <textarea
-        v-model="inputText"
-        rows="3"
-        :placeholder="t('qr.inputPlaceholder')"
-        class="w-full p-3 rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] outline-none focus:border-[var(--accent)] text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none selectable"
-      />
-
-      <!-- Compact options row -->
-      <div class="flex flex-wrap items-center gap-4 text-[12.5px] text-[var(--text-secondary)]">
+      <!-- Top options & actions row -->
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px] text-[var(--text-secondary)]">
         <label class="inline-flex items-center gap-1.5">
           <span>{{ t("qr.eccLabel") }}</span>
           <select
@@ -201,52 +203,116 @@ async function pinQr() {
             class="w-6 h-6 rounded border border-[var(--border-subtle)] bg-transparent cursor-pointer"
           />
         </label>
+
+        <div class="ml-auto flex items-center gap-2">
+          <span
+            v-if="inputText.length > 0"
+            class="text-[11.5px] font-mono text-[var(--text-muted)]"
+          >
+            {{ t("qr.charCount", { n: inputText.length }) }}
+          </span>
+          <AppButton
+            v-if="inputText.length > 0"
+            size="xs"
+            variant="ghost"
+            @click="clearInput"
+          >
+            {{ t("qr.clear") }}
+          </AppButton>
+          <AppButton
+            size="xs"
+            variant="secondary"
+            :active="advancedMode"
+            @click="advancedMode = !advancedMode"
+          >
+            <AppIcon name="link" :size="13" /> {{ t("qr.advancedMode") }}
+          </AppButton>
+        </div>
       </div>
+
+      <textarea
+        :value="textareaDisplayValue"
+        rows="3"
+        :placeholder="t('qr.inputPlaceholder')"
+        class="w-full p-3 rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] outline-none focus:border-[var(--accent)] text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none selectable"
+        @input="onTextareaInput"
+      />
     </div>
 
-    <!-- Live QR Preview Area -->
-    <div class="flex-1 panel-card p-6 flex flex-col items-center justify-center gap-5 min-h-0 overflow-y-auto">
-      <template v-if="svgData">
-        <div
-          class="p-3 rounded-2xl border border-[var(--border-subtle)] shadow-lg"
-          :style="{ backgroundColor: bgColor }"
-        >
-          <svg
-            :viewBox="svgData.viewBox"
-            class="w-56 h-56 block"
-            shape-rendering="crispEdges"
-          >
-            <rect width="100%" height="100%" :fill="bgColor" />
-            <path :d="svgData.path" :fill="fgColor" />
-          </svg>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-center gap-2">
-          <AppButton size="sm" variant="primary" @click="copyPng">
-            <AppIcon name="copy" :size="14" /> {{ t("qr.copyPng") }}
-          </AppButton>
-          <AppButton size="sm" @click="savePng">
-            <AppIcon name="download" :size="14" /> {{ t("qr.savePng") }}
-          </AppButton>
-          <AppButton size="sm" variant="ghost" @click="pinQr">
-            <AppIcon name="pin" :size="14" /> {{ t("qr.pinQr") }}
-          </AppButton>
-        </div>
-      </template>
-
+    <!-- Live QR Preview & Advanced URL Editor -->
+    <div
+      class="flex-1 panel-card min-h-0 overflow-hidden flex"
+      :class="advancedMode ? 'flex-row items-stretch' : 'flex-col items-center justify-center p-4'"
+    >
+      <!-- Left: URL Parameters Editor (Advanced Mode) -->
       <div
-        v-else-if="isTooLong"
-        class="text-center text-[13.5px] text-[var(--danger)] max-w-md"
+        v-if="advancedMode"
+        class="flex-1 min-w-0 flex flex-col p-3.5 overflow-y-auto gap-3"
       >
-        {{ t("qr.tooLong") }}
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[12.5px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+            <AppIcon name="globe" :size="14" class="text-[var(--accent)]" />
+            {{ t("qr.urlStructure") }}
+          </span>
+        </div>
+
+        <QrUrlEditor v-model="inputText" />
       </div>
 
+      <!-- Right (or Full-width in Normal Mode): QR Preview Area -->
       <div
-        v-else
-        class="flex flex-col items-center justify-center text-[var(--text-muted)] gap-2.5"
+        class="flex flex-col items-center justify-center gap-3.5 min-h-0 overflow-hidden"
+        :class="
+          advancedMode
+            ? 'w-[46%] min-w-[350px] max-w-[480px] shrink-0 border-l border-[var(--border-subtle)] p-4'
+            : 'w-full h-full'
+        "
       >
-        <AppIcon name="qrcode" :size="38" class="opacity-40" />
-        <p class="text-[13.5px]">{{ t("qr.emptyHint") }}</p>
+        <template v-if="svgData">
+          <div class="flex-1 min-h-0 w-full flex items-center justify-center">
+            <div
+              class="h-full max-w-full aspect-square p-2 rounded-2xl border border-[var(--border-subtle)] shadow-lg flex items-center justify-center"
+              :class="advancedMode ? 'max-h-[300px]' : 'max-h-[340px]'"
+              :style="{ backgroundColor: bgColor }"
+            >
+              <svg
+                :viewBox="svgData.viewBox"
+                class="w-full h-full block"
+                shape-rendering="crispEdges"
+              >
+                <rect width="100%" height="100%" :fill="bgColor" />
+                <path :d="svgData.path" :fill="fgColor" />
+              </svg>
+            </div>
+          </div>
+
+          <div class="shrink-0 flex flex-wrap items-center justify-center gap-2">
+            <AppButton size="sm" variant="primary" @click="copyPng">
+              <AppIcon name="copy" :size="14" /> {{ t("qr.copyPng") }}
+            </AppButton>
+            <AppButton size="sm" @click="savePng">
+              <AppIcon name="download" :size="14" /> {{ t("qr.savePng") }}
+            </AppButton>
+            <AppButton size="sm" variant="ghost" @click="pinQr">
+              <AppIcon name="pin" :size="14" /> {{ t("qr.pinQr") }}
+            </AppButton>
+          </div>
+        </template>
+
+        <div
+          v-else-if="isTooLong"
+          class="text-center text-[13.5px] text-[var(--danger)] max-w-md px-4"
+        >
+          {{ t("qr.tooLong") }}
+        </div>
+
+        <div
+          v-else
+          class="flex flex-col items-center justify-center text-[var(--text-muted)] gap-2.5 text-center px-4"
+        >
+          <AppIcon name="qrcode" :size="38" class="opacity-40" />
+          <p class="text-[13.5px]">{{ t("qr.emptyHint") }}</p>
+        </div>
       </div>
     </div>
   </div>

@@ -192,12 +192,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="w-full h-full p-[12px] pointer-events-none">
+  <div class="w-full h-full pointer-events-none">
     <div
       v-if="url"
       :class="[
         presented ? 'url-popup-enter' : 'opacity-0',
-        'pointer-events-auto relative w-full h-full rounded-[18px] bg-[var(--bg-surface)] border border-[var(--border-strong)] hover:border-[var(--accent)]/60 shadow-[0_6px_18px_rgba(0,0,0,0.16)] flex flex-col overflow-hidden cursor-pointer select-none transition-colors duration-150',
+        'pointer-events-auto relative w-full h-full rounded-[18px] bg-[var(--bg-surface)] border border-[var(--border-strong)] hover:border-[var(--accent)]/60 flex flex-col overflow-hidden cursor-pointer select-none transition-colors duration-150',
       ]"
       @click="openUrl"
       @mouseenter="hovering = true"

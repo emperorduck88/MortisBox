@@ -54,7 +54,12 @@ pub fn apply_runtime_settings(app: &AppHandle, settings: &AppSettings) -> Result
     }
 
     // 4. Re-register global hotkeys (non-fatal for other settings if a custom hotkey conflicts)
-    let hotkey_res = crate::modules::hotkeys::sync_hotkeys(app, &settings.hotkeys, &settings.modules);
+    let hotkey_res = crate::modules::hotkeys::sync_hotkeys(
+        app,
+        &settings.hotkeys,
+        &settings.modules,
+        &settings.clipboard,
+    );
 
     // 5. Refresh system tray labels & checkmarks (syncs language, screenshot hotkey, and toggles)
     crate::refresh_system_tray(app, settings);

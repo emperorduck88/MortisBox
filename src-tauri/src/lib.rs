@@ -79,6 +79,21 @@ pub fn show_main_window_and_navigate(app: &AppHandle, tab: &str) {
     });
 }
 
+pub fn open_qrcode_in_main_window(app: &AppHandle, url: Option<String>) {
+    if let Some(win) = app.get_webview_window("main") {
+        platform::focus_window(&win);
+        let _ = app.emit("open-qrcode", url);
+        return;
+    }
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if build_main_window(&app_c).is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let _ = app_c.emit("open-qrcode", url);
+        }
+    });
+}
+
 #[tauri::command]
 fn open_note_in_main_window(app: AppHandle, note_id: String) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
@@ -825,6 +840,7 @@ pub fn run() {
                                 window.app_handle(),
                                 &s.hotkeys,
                                 &s.modules,
+                                &s.clipboard,
                             );
                         }
                         let close_to_tray = st.settings.read().close_to_tray;
@@ -844,6 +860,7 @@ pub fn run() {
                                 window.app_handle(),
                                 &s.hotkeys,
                                 &s.modules,
+                                &s.clipboard,
                             );
                         }
                     }

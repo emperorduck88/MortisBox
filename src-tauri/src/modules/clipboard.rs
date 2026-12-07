@@ -338,7 +338,7 @@ pub fn open_url_and_close_popup(app: &AppHandle, url: &str) -> Result<(), String
 
 fn active_url_hotkey_label(state: &AppState) -> String {
     let settings = state.settings.read();
-    if settings.hotkeys.paused {
+    if settings.hotkeys.paused || !settings.clipboard.url_hotkey_enabled {
         String::new()
     } else {
         settings.hotkeys.open_clipboard_url.trim().to_string()
@@ -381,14 +381,10 @@ pub fn show_clipboard_url_popup(app: &AppHandle, url: String) {
 
         URL_POPUP_READY.store(false, Ordering::SeqCst);
 
-        // Extra transparent padding around the 348×114 card lets the CSS rounded shadow breathe
-        // without needing native `.shadow(true)` (which draws a sharp/8px DWM border outside the
-        // card's 18px rounded corners on Windows 11).
-        let shadow_pad = 12.0;
-        let win_w = 348.0 + shadow_pad * 2.0;
-        let win_h = 114.0 + shadow_pad * 2.0;
-        let margin_right = 16.0 - shadow_pad;
-        let margin_bottom = 16.0 - shadow_pad;
+        let win_w = 348.0;
+        let win_h = 114.0;
+        let margin_right = 16.0;
+        let margin_bottom = 16.0;
 
         let (pos_x, pos_y) = if let Ok(Some(mon)) = app_c.primary_monitor() {
             let sf = mon.scale_factor().max(1.0);
@@ -450,12 +446,13 @@ pub fn show_clipboard_url_popup(app: &AppHandle, url: String) {
     });
 }
 
-/// Triggered by the global hotkey (default Ctrl+O): opens the latest clipboard URL in the default browser.
-pub fn open_latest_clipboard_url(app: &AppHandle) {
+/// Returns the latest clipboard URL recorded by the clipboard listener
+/// (falling back to inspecting the current clipboard once if unobserved since startup).
+pub fn get_latest_clipboard_url(app: &AppHandle) -> Option<String> {
     let state = app.state::<AppState>();
     let cached = state.latest_clipboard_url.lock().clone();
 
-    let target_url = match cached {
+    match cached {
         Some(url_opt) => url_opt,
         None => {
             // Unobserved since startup: inspect current system clipboard text once
@@ -469,9 +466,12 @@ pub fn open_latest_clipboard_url(app: &AppHandle) {
                     extract_first_url(&text)
                 })
         }
-    };
+    }
+}
 
-    if let Some(url) = target_url {
+/// Triggered by the global hotkey (default Ctrl+O): opens the latest clipboard URL in the default browser.
+pub fn open_latest_clipboard_url(app: &AppHandle) {
+    if let Some(url) = get_latest_clipboard_url(app) {
         let _ = open_url_and_close_popup(app, &url);
     }
 }

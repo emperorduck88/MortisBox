@@ -145,6 +145,7 @@ async function resetHotkeys() {
       quickNote: "",
       openClipboard: "",
       openClipboardUrl: "Ctrl+O",
+      openQrcode: "Ctrl+Q",
       paused: false,
     };
   }
@@ -358,6 +359,14 @@ async function openReleasePage() {
             @update:model-value="commitSettings"
           />
         </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkOpenQrcode") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.openQrcode"
+            placeholder="Ctrl+Q"
+            @update:model-value="commitSettings"
+          />
+        </div>
         <div
           v-if="appStore.supportsScrollReverse"
           class="flex items-center justify-between gap-2 text-[13.5px]"
@@ -429,6 +438,19 @@ async function openReleasePage() {
         </div>
         <AppSwitch
           v-model="appStore.settings.clipboard.urlPopupEnabled"
+          @update:model-value="commitSettings"
+        />
+      </div>
+
+      <div class="flex items-center justify-between gap-4 pt-3 border-t border-[var(--border-subtle)]">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.clipboardUrlHotkey") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.clipboardUrlHotkeyDesc") }}
+          </div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.clipboard.urlHotkeyEnabled"
           @update:model-value="commitSettings"
         />
       </div>

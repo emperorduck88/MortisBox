@@ -45,6 +45,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     quickNote: "",
     openClipboard: "",
     openClipboardUrl: "Ctrl+O",
+    openQrcode: "Ctrl+Q",
     paused: false,
   },
   clipboard: {
@@ -53,6 +54,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     maxImageMb: 20,
     ignoredApps: [],
     urlPopupEnabled: true,
+    urlHotkeyEnabled: true,
   },
   recorder: {
     defaultResolution: "native",
@@ -88,6 +90,8 @@ export const useAppStore = defineStore("app", () => {
   const supportsScrollReverse = ref(isMacOS.value);
   const activeTab = ref<NavTab>("clipboard");
   const pendingNoteId = ref<string | null>(null);
+  const pendingQrUrl = ref<string | null>(null);
+  const pendingQrSeq = ref(0);
   const settings = ref<AppSettings>(cloneSettings(DEFAULT_SETTINGS));
   const storageInit = ref<StorageInitStatus | null>(null);
   const tempOrphans = ref<TempOrphanItem[]>([]);
@@ -179,8 +183,14 @@ export const useAppStore = defineStore("app", () => {
       if (typeof loadedSettings.clipboard.urlPopupEnabled !== "boolean") {
         loadedSettings.clipboard.urlPopupEnabled = true;
       }
+      if (typeof loadedSettings.clipboard.urlHotkeyEnabled !== "boolean") {
+        loadedSettings.clipboard.urlHotkeyEnabled = true;
+      }
       if (typeof loadedSettings.hotkeys.openClipboardUrl !== "string") {
         loadedSettings.hotkeys.openClipboardUrl = "Ctrl+O";
+      }
+      if (typeof loadedSettings.hotkeys.openQrcode !== "string") {
+        loadedSettings.hotkeys.openQrcode = "Ctrl+Q";
       }
       settings.value = loadedSettings;
       recordingState.value = recState;
@@ -201,8 +211,14 @@ export const useAppStore = defineStore("app", () => {
       if (typeof updated.clipboard.urlPopupEnabled !== "boolean") {
         updated.clipboard.urlPopupEnabled = true;
       }
+      if (typeof updated.clipboard.urlHotkeyEnabled !== "boolean") {
+        updated.clipboard.urlHotkeyEnabled = true;
+      }
       if (typeof updated.hotkeys.openClipboardUrl !== "string") {
         updated.hotkeys.openClipboardUrl = "Ctrl+O";
+      }
+      if (typeof updated.hotkeys.openQrcode !== "string") {
+        updated.hotkeys.openQrcode = "Ctrl+Q";
       }
       settings.value = updated;
     });
@@ -215,6 +231,13 @@ export const useAppStore = defineStore("app", () => {
     await safeListen<string>("open-note", (noteId) => {
       pendingNoteId.value = noteId;
       activeTab.value = "notes";
+    });
+    await safeListen<string | null>("open-qrcode", (url) => {
+      if (url) {
+        pendingQrUrl.value = url;
+        pendingQrSeq.value += 1;
+      }
+      activeTab.value = "qrcode";
     });
     await safeListen<UpdateStatus>("update-status-changed", (status) => {
       updateStatus.value = status;
@@ -289,6 +312,8 @@ export const useAppStore = defineStore("app", () => {
     supportsScrollReverse,
     activeTab,
     pendingNoteId,
+    pendingQrUrl,
+    pendingQrSeq,
     settings,
     storageInit,
     tempOrphans,

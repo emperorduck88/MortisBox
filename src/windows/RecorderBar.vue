@@ -246,7 +246,7 @@ async function handleCancel() {
 </script>
 
 <template>
-  <div class="w-full h-full app-surface border border-[var(--border-strong)] rounded-2xl overflow-hidden flex flex-col shadow-2xl">
+  <div class="w-full h-full app-surface border border-[var(--border-strong)] rounded-2xl overflow-hidden flex flex-col">
     <!-- Draggable title bar -->
     <div
       class="h-10 px-3.5 bg-[var(--bg-sidebar)] border-b border-[var(--border-subtle)] flex items-center justify-between cursor-move shrink-0"

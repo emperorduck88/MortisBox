@@ -1,4 +1,4 @@
-use crate::models::{HotkeySettings, ModuleSwitches};
+use crate::models::{ClipboardSettings, HotkeySettings, ModuleSwitches};
 use crate::state::{is_english, tr, AppState};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -6,12 +6,13 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 /// Sync global shortcuts with settings.
-/// Defaults: screenshot "F1", recording "F2", main window "F3", open first clipboard URL "Ctrl+O"; empty hotkeys are skipped.
+/// Defaults: screenshot "F1", recording "F2", main window "F3", open first clipboard URL "Ctrl+O", quick QR code "Ctrl+Q"; empty hotkeys are skipped.
 /// Registers every valid shortcut independently so one conflict never blocks other hotkeys.
 pub fn sync_hotkeys(
     app: &AppHandle,
     hotkeys: &HotkeySettings,
     modules: &ModuleSwitches,
+    clipboard: &ClipboardSettings,
 ) -> Result<(), String> {
     if let Some(state) = app.try_state::<AppState>() {
         state
@@ -51,7 +52,13 @@ pub fn sync_hotkeys(
             "openClipboardUrl",
             tr("打开剪贴板首个网址", "Open First Clipboard URL"),
             hotkeys.open_clipboard_url.as_str(),
-            modules.clipboard,
+            modules.clipboard && clipboard.url_hotkey_enabled,
+        ),
+        (
+            "openQrcode",
+            tr("快捷生成二维码", "Quick QR Code"),
+            hotkeys.open_qrcode.as_str(),
+            true,
         ),
         (
             "toggleAudioRecord",
@@ -154,7 +161,7 @@ pub fn set_hotkeys_suspended(
         Ok(())
     } else {
         let settings = state.settings.read().clone();
-        sync_hotkeys(&app, &settings.hotkeys, &settings.modules)
+        sync_hotkeys(&app, &settings.hotkeys, &settings.modules, &settings.clipboard)
     }
 }
 
@@ -235,6 +242,13 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
             let app_clone = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 crate::modules::clipboard::open_latest_clipboard_url(&app_clone);
+            });
+        }
+        "openQrcode" => {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let url = crate::modules::clipboard::get_latest_clipboard_url(&app_clone);
+                crate::open_qrcode_in_main_window(&app_clone, url);
             });
         }
         _ => {

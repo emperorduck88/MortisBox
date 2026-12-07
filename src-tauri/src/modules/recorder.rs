@@ -151,6 +151,7 @@ pub fn open_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), Strin
         .title("MortisBox Recorder")
         .decorations(false)
         .transparent(true)
+        .shadow(false)
         .always_on_top(true)
         .resizable(false)
         .browser_accelerator_keys(false)

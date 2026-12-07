@@ -13,7 +13,7 @@ export interface ModuleSwitches {
 }
 
 export interface HotkeySettings {
-  /** Default: "F1" for screenshot, "F2" for recording, "F3" for main window, "Ctrl+O" for opening first clipboard URL */
+  /** Default: "F1" for screenshot, "F2" for recording, "F3" for main window, "Ctrl+O" for opening first clipboard URL, "Ctrl+Q" for quick QR code */
   screenshot: string;
   toggleMainWindow: string;
   toggleScreenRecord: string;
@@ -23,6 +23,7 @@ export interface HotkeySettings {
   quickNote: string;
   openClipboard: string;
   openClipboardUrl: string;
+  openQrcode: string;
   paused: boolean;
 }
 
@@ -32,6 +33,7 @@ export interface ClipboardSettings {
   maxImageMb: number;
   ignoredApps: string[];
   urlPopupEnabled: boolean;
+  urlHotkeyEnabled: boolean;
 }
 
 export interface ClipboardUrlPopupState {
