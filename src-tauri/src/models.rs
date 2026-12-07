@@ -26,6 +26,14 @@ impl Default for ModuleSwitches {
     }
 }
 
+fn default_toggle_main_window_hotkey() -> String {
+    "F3".to_string()
+}
+
+fn default_toggle_screen_record_hotkey() -> String {
+    "F2".to_string()
+}
+
 fn default_open_clipboard_url_hotkey() -> String {
     "Ctrl+O".to_string()
 }
@@ -37,9 +45,11 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeySettings {
-    /// Screenshot defaults to "F1", quick open clipboard URL defaults to "Ctrl+O"; all others default to ""
+    /// Defaults: screenshot "F1", toggle_screen_record "F2", toggle_main_window "F3", open_clipboard_url "Ctrl+O"; all others ""
     pub screenshot: String,
+    #[serde(default = "default_toggle_main_window_hotkey")]
     pub toggle_main_window: String,
+    #[serde(default = "default_toggle_screen_record_hotkey")]
     pub toggle_screen_record: String,
     pub toggle_audio_record: String,
     pub toggle_scroll_reverse: String,
@@ -55,8 +65,8 @@ impl Default for HotkeySettings {
     fn default() -> Self {
         Self {
             screenshot: "F1".to_string(),
-            toggle_main_window: String::new(),
-            toggle_screen_record: String::new(),
+            toggle_main_window: default_toggle_main_window_hotkey(),
+            toggle_screen_record: default_toggle_screen_record_hotkey(),
             toggle_audio_record: String::new(),
             toggle_scroll_reverse: String::new(),
             toggle_pins_visibility: String::new(),

@@ -113,7 +113,7 @@ pub async fn reset_default_hotkeys(
     state: tauri::State<'_, AppState>,
 ) -> Result<AppSettings, String> {
     let mut next = state.settings.read().clone();
-    next.hotkeys = HotkeySettings::default(); // screenshot = "F1", all others ""
+    next.hotkeys = HotkeySettings::default(); // screenshot = "F1", toggle_screen_record = "F2", toggle_main_window = "F3", open_clipboard_url = "Ctrl+O"
     save_settings(app, state, next).await
 }
 

@@ -56,7 +56,7 @@ https://github.com/user-attachments/assets/dc501fb3-a54b-4d12-8251-2efb44ad3ec9
 ## Core Features
 
 - **Screenshot, Pin & Native Offline OCR**
-  - Global hotkey defaults to `F1` (all other hotkeys default to empty to avoid conflicts).
+  - Default hotkeys: `F1` screenshot, `F2` start/stop recording, `F3` show/hide main window, and `Ctrl+O` open first clipboard URL (all other hotkeys default to empty to avoid conflicts).
   - Freezes the screen at native resolution for region capture with lightweight annotations (rectangle, arrow, freehand pen, mosaic, text, eyedropper color picker).
   - Frameless always-on-top **Pin** windows with mouse-wheel zoom, `Alt` + wheel opacity adjustment, right-click menu, and `Esc` to close.
   - Zero-footprint system native offline OCR (**Windows WinRT OCR** / **macOS Apple Vision**).

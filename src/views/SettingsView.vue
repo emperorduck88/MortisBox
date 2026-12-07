@@ -137,8 +137,8 @@ async function resetHotkeys() {
   } catch {
     appStore.settings.hotkeys = {
       screenshot: "F1",
-      toggleMainWindow: "",
-      toggleScreenRecord: "",
+      toggleMainWindow: "F3",
+      toggleScreenRecord: "F2",
       toggleAudioRecord: "",
       toggleScrollReverse: "",
       togglePinsVisibility: "",
@@ -338,6 +338,7 @@ async function openReleasePage() {
           <span>{{ t("settings.hkToggleMain") }}</span>
           <HotkeyInput
             v-model="appStore.settings.hotkeys.toggleMainWindow"
+            placeholder="F3"
             @update:model-value="commitSettings"
           />
         </div>
@@ -345,6 +346,15 @@ async function openReleasePage() {
           <span>{{ t("settings.hkToggleRecord") }}</span>
           <HotkeyInput
             v-model="appStore.settings.hotkeys.toggleScreenRecord"
+            placeholder="F2"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkOpenClipboardUrl") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.openClipboardUrl"
+            placeholder="Ctrl+O"
             @update:model-value="commitSettings"
           />
         </div>
@@ -376,14 +386,6 @@ async function openReleasePage() {
           <span>{{ t("settings.hkOpenClipboard") }}</span>
           <HotkeyInput
             v-model="appStore.settings.hotkeys.openClipboard"
-            @update:model-value="commitSettings"
-          />
-        </div>
-        <div class="flex items-center justify-between gap-2 text-[13.5px]">
-          <span>{{ t("settings.hkOpenClipboardUrl") }}</span>
-          <HotkeyInput
-            v-model="appStore.settings.hotkeys.openClipboardUrl"
-            placeholder="Ctrl+O"
             @update:model-value="commitSettings"
           />
         </div>

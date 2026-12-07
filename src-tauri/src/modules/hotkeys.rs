@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 /// Sync global shortcuts with settings.
-/// By design, only screenshot defaults to "F1"; all empty hotkeys are skipped.
+/// Defaults: screenshot "F1", recording "F2", main window "F3", open first clipboard URL "Ctrl+O"; empty hotkeys are skipped.
 /// Registers every valid shortcut independently so one conflict never blocks other hotkeys.
 pub fn sync_hotkeys(
     app: &AppHandle,
@@ -48,6 +48,12 @@ pub fn sync_hotkeys(
             recorder_enabled,
         ),
         (
+            "openClipboardUrl",
+            tr("打开剪贴板首个网址", "Open First Clipboard URL"),
+            hotkeys.open_clipboard_url.as_str(),
+            modules.clipboard,
+        ),
+        (
             "toggleAudioRecord",
             tr("开始/停止录音", "Start/Stop Audio Recording"),
             hotkeys.toggle_audio_record.as_str(),
@@ -69,12 +75,6 @@ pub fn sync_hotkeys(
             "openClipboard",
             tr("快速打开剪贴板", "Quick Open Clipboard"),
             hotkeys.open_clipboard.as_str(),
-            modules.clipboard,
-        ),
-        (
-            "openClipboardUrl",
-            tr("快捷打开剪贴板网址", "Quick Open Clipboard URL"),
-            hotkeys.open_clipboard_url.as_str(),
             modules.clipboard,
         ),
     ];
@@ -251,6 +251,8 @@ mod tests {
     fn parses_macos_and_cross_platform_hotkeys() {
         let cases = [
             "F1",
+            "F2",
+            "F3",
             "Ctrl+O",
             "Cmd+Shift+A",
             "Cmd+1",

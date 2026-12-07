@@ -37,8 +37,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   hotkeys: {
     screenshot: "F1",
-    toggleMainWindow: "",
-    toggleScreenRecord: "",
+    toggleMainWindow: "F3",
+    toggleScreenRecord: "F2",
     toggleAudioRecord: "",
     toggleScrollReverse: "",
     togglePinsVisibility: "",

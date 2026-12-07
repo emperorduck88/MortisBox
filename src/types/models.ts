@@ -13,7 +13,7 @@ export interface ModuleSwitches {
 }
 
 export interface HotkeySettings {
-  /** Default: "F1" for screenshot, "Ctrl+O" for quick open clipboard URL */
+  /** Default: "F1" for screenshot, "F2" for recording, "F3" for main window, "Ctrl+O" for opening first clipboard URL */
   screenshot: string;
   toggleMainWindow: string;
   toggleScreenRecord: string;
