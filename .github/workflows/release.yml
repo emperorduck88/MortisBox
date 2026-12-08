@@ -183,9 +183,9 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '12.3'
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
-          releaseDraft: ${{ github.event_name == 'push' }}
+          releaseDraft: ${{ needs.create-release.outputs.release_id != '' }}
           uploadUpdaterJson: false
-          uploadWorkflowArtifacts: ${{ github.event_name == 'workflow_dispatch' }}
+          uploadWorkflowArtifacts: ${{ needs.create-release.outputs.release_id == '' }}
           retryAttempts: 2
           args: ${{ matrix.tauri_args }}
 
@@ -219,7 +219,7 @@ jobs:
           "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Upload Windows portable zip to draft release
-        if: matrix.is_windows && github.event_name == 'push'
+        if: matrix.is_windows && needs.create-release.outputs.release_id != ''
         uses: actions/github-script@v8
         env:
           RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
@@ -262,7 +262,7 @@ jobs:
             core.info(`Uploaded ${name} to release #${release_id}`);
 
       - name: Upload Windows portable workflow artifact
-        if: matrix.is_windows && github.event_name == 'workflow_dispatch'
+        if: matrix.is_windows && needs.create-release.outputs.release_id == ''
         uses: actions/upload-artifact@v6
         with:
           name: windows-x64-portable
