@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     clipboard: true,
     notes: true,
     reminders: true,
+    qrcode: true,
     scrollReverse: true,
   },
   hotkeys: {
@@ -192,6 +193,9 @@ export const useAppStore = defineStore("app", () => {
       if (typeof loadedSettings.hotkeys.openQrcode !== "string") {
         loadedSettings.hotkeys.openQrcode = "Ctrl+Q";
       }
+      if (typeof loadedSettings.modules.qrcode !== "boolean") {
+        loadedSettings.modules.qrcode = true;
+      }
       settings.value = loadedSettings;
       recordingState.value = recState;
       tempOrphans.value = orphans;
@@ -220,6 +224,9 @@ export const useAppStore = defineStore("app", () => {
       if (typeof updated.hotkeys.openQrcode !== "string") {
         updated.hotkeys.openQrcode = "Ctrl+Q";
       }
+      if (typeof updated.modules.qrcode !== "boolean") {
+        updated.modules.qrcode = true;
+      }
       settings.value = updated;
     });
     await safeListen<RecordingState>("recording-state", (state) => {
@@ -233,6 +240,7 @@ export const useAppStore = defineStore("app", () => {
       activeTab.value = "notes";
     });
     await safeListen<string | null>("open-qrcode", (url) => {
+      if (!settings.value.modules.qrcode) return;
       if (url) {
         pendingQrUrl.value = url;
         pendingQrSeq.value += 1;

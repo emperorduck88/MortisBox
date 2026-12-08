@@ -9,6 +9,8 @@ pub struct ModuleSwitches {
     pub clipboard: bool,
     pub notes: bool,
     pub reminders: bool,
+    #[serde(default = "default_true")]
+    pub qrcode: bool,
     pub scroll_reverse: bool,
 }
 
@@ -21,6 +23,7 @@ impl Default for ModuleSwitches {
             clipboard: true,
             notes: true,
             reminders: true,
+            qrcode: true,
             scroll_reverse: true,
         }
     }

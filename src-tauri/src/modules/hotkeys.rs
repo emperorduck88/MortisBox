@@ -58,7 +58,7 @@ pub fn sync_hotkeys(
             "openQrcode",
             tr("快捷生成二维码", "Quick QR Code"),
             hotkeys.open_qrcode.as_str(),
-            true,
+            modules.qrcode,
         ),
         (
             "toggleAudioRecord",

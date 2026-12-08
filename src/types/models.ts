@@ -9,6 +9,7 @@ export interface ModuleSwitches {
   clipboard: boolean;
   notes: boolean;
   reminders: boolean;
+  qrcode: boolean;
   scrollReverse: boolean;
 }
 

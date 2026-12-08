@@ -48,7 +48,7 @@ const navItems = computed(() => {
   if (m.notes) list.push({ key: "notes", label: t("nav.notes"), icon: "note" });
   if (m.reminders) list.push({ key: "reminders", label: t("nav.reminders"), icon: "bell" });
   list.push({ key: "media", label: t("nav.media"), icon: "media" });
-  list.push({ key: "qrcode", label: t("nav.qrcode"), icon: "qrcode" });
+  if (m.qrcode) list.push({ key: "qrcode", label: t("nav.qrcode"), icon: "qrcode" });
   return list;
 });
 

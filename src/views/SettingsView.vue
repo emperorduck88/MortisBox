@@ -588,6 +588,10 @@ async function openReleasePage() {
           <span>{{ t("settings.modReminders") }}</span>
           <AppSwitch v-model="appStore.settings.modules.reminders" @update:model-value="commitSettings" />
         </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modQrcode") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.qrcode" @update:model-value="commitSettings" />
+        </label>
       </div>
     </section>
 
