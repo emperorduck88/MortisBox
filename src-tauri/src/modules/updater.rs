@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 const REPO_SLUG: &str = "emperorduck88/MortisBox";
 const LATEST_RELEASE_PAGE: &str = "https://github.com/emperorduck88/MortisBox/releases/latest";
+const RELEASES_ATOM_FEED: &str = "https://github.com/emperorduck88/MortisBox/releases.atom";
 
 pub fn current_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -129,9 +130,11 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
-fn build_download_url(tag: &str, install_kind: &str) -> Option<String> {
-    let tag_ver = tag.trim_start_matches(['v', 'V']);
-    let asset_ver = tag_ver.split('-').next().unwrap_or(tag_ver);
+fn build_download_url_for_version(
+    tag: &str,
+    asset_ver: &str,
+    install_kind: &str,
+) -> Option<String> {
     if asset_ver.is_empty() {
         return None;
     }
@@ -151,6 +154,47 @@ fn build_download_url(tag: &str, install_kind: &str) -> Option<String> {
     Some(format!(
         "https://github.com/{REPO_SLUG}/releases/download/{tag}/{asset_name}"
     ))
+}
+
+fn build_download_url(tag: &str, install_kind: &str) -> Option<String> {
+    let tag_ver = tag.trim_start_matches(['v', 'V']);
+    build_download_url_for_version(tag, tag_ver, install_kind)
+}
+
+fn build_fallback_download_url(tag: &str, install_kind: &str) -> Option<String> {
+    let tag_ver = tag.trim_start_matches(['v', 'V']);
+    let (base_ver, _) = tag_ver.split_once('-')?;
+    build_download_url_for_version(tag, base_ver, install_kind)
+}
+
+/// Extract all `/releases/tag/<tag>` links from GitHub's public `releases.atom` feed
+/// (includes both stable releases and pre-releases; excludes drafts) and return the
+/// highest semantic version tag.
+fn parse_highest_tag_from_atom(xml: &str) -> Option<String> {
+    const MARKER: &str = "/releases/tag/";
+    let mut best: Option<String> = None;
+    let mut rest = xml;
+
+    while let Some(idx) = rest.find(MARKER) {
+        let after = &rest[idx + MARKER.len()..];
+        let end = after
+            .find(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '?' | '#' | ' ' | '\t' | '\r' | '\n'))
+            .unwrap_or(after.len());
+        let candidate = after[..end].trim().trim_end_matches('/');
+        if !candidate.is_empty() && parse_semver(candidate).is_some() {
+            match &best {
+                None => best = Some(candidate.to_string()),
+                Some(cur_best) => {
+                    if is_newer_version(cur_best, candidate) {
+                        best = Some(candidate.to_string());
+                    }
+                }
+            }
+        }
+        rest = &after[end..];
+    }
+
+    best
 }
 
 /// Resolve the latest release tag via GitHub's web 302 redirect (zero API calls, no 60/hr rate limit).
@@ -190,6 +234,34 @@ async fn fetch_latest_release_tag() -> Result<String, String> {
     .to_string())
 }
 
+/// Resolve the highest published release tag including pre-releases/betas via GitHub's public Atom feed
+/// (zero REST API calls, no 60/hr anonymous rate limit).
+async fn fetch_latest_prerelease_tag() -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(12))
+        .user_agent(format!("MortisBox/{}", current_app_version()))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let resp = client
+        .get(RELEASES_ATOM_FEED)
+        .send()
+        .await
+        .map_err(|e| format!("{}: {e}", tr("无法连接 GitHub 检查更新", "Failed to reach GitHub")))?;
+
+    if resp.status().is_success() {
+        if let Ok(body) = resp.text().await {
+            if let Some(tag) = parse_highest_tag_from_atom(&body) {
+                return Ok(tag);
+            }
+        }
+    }
+
+    // Fallback to stable latest redirect if Atom feed is unavailable
+    fetch_latest_release_tag().await
+}
+
 fn emit_update_status(app: &AppHandle, status: &UpdateStatus) {
     let _ = app.emit("update-status-changed", status);
 }
@@ -217,7 +289,12 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
         emit_update_status(app, &snapshot);
     }
 
-    let result = fetch_latest_release_tag().await;
+    let include_prerelease = state.settings.read().include_prerelease;
+    let result = if include_prerelease {
+        fetch_latest_prerelease_tag().await
+    } else {
+        fetch_latest_release_tag().await
+    };
     let now = Utc::now().timestamp_millis();
 
     let mut st = state.update_status.lock();
@@ -669,6 +746,10 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
         .to_string()
     })?;
     let install_kind = current_st.install_kind.clone();
+    let fallback_download_url = current_st
+        .latest_tag
+        .as_deref()
+        .and_then(|tag| build_fallback_download_url(tag, &install_kind));
 
     {
         let mut st = state.update_status.lock();
@@ -691,7 +772,19 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
             .unwrap_or("MortisBox-update.bin");
         let downloaded_path = temp_dir.join(file_name);
 
-        download_to_file_with_progress(&app, &download_url, &downloaded_path).await?;
+        if let Err(primary_err) =
+            download_to_file_with_progress(&app, &download_url, &downloaded_path).await
+        {
+            if primary_err.contains("HTTP 404") {
+                if let Some(fb_url) = fallback_download_url.as_deref() {
+                    download_to_file_with_progress(&app, fb_url, &downloaded_path).await?;
+                } else {
+                    return Err(primary_err);
+                }
+            } else {
+                return Err(primary_err);
+            }
+        }
 
         {
             let mut st = state.update_status.lock();
@@ -776,7 +869,10 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_download_url, is_newer_version, parse_tag_from_location};
+    use super::{
+        build_download_url, build_fallback_download_url, is_newer_version,
+        parse_highest_tag_from_atom, parse_tag_from_location,
+    };
 
     #[test]
     fn parses_release_tag_from_github_redirect_location() {
@@ -814,6 +910,29 @@ mod tests {
         assert_eq!(
             build_download_url("v0.5.0", "windows_installer"),
             Some("https://github.com/emperorduck88/MortisBox/releases/download/v0.5.0/MortisBox_0.5.0_x64-setup.exe".into())
+        );
+        assert_eq!(
+            build_download_url("v0.5.7-beta.1", "windows_portable"),
+            Some("https://github.com/emperorduck88/MortisBox/releases/download/v0.5.7-beta.1/MortisBox_0.5.7-beta.1_x64-portable.zip".into())
+        );
+        assert_eq!(
+            build_fallback_download_url("v0.5.7-beta.1", "windows_portable"),
+            Some("https://github.com/emperorduck88/MortisBox/releases/download/v0.5.7-beta.1/MortisBox_0.5.7_x64-portable.zip".into())
+        );
+    }
+
+    #[test]
+    fn parses_highest_release_tag_including_betas_from_atom_feed() {
+        let sample = r#"
+          <feed>
+            <entry><link rel="alternate" href="https://github.com/emperorduck88/MortisBox/releases/tag/v0.5.6"/></entry>
+            <entry><link rel="alternate" href="https://github.com/emperorduck88/MortisBox/releases/tag/v0.5.7-beta.2"/></entry>
+            <entry><link rel="alternate" href="https://github.com/emperorduck88/MortisBox/releases/tag/v0.5.7-beta.1"/></entry>
+          </feed>
+        "#;
+        assert_eq!(
+            parse_highest_tag_from_atom(sample),
+            Some("v0.5.7-beta.2".into())
         );
     }
 }

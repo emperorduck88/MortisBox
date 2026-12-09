@@ -209,6 +209,8 @@ pub struct AppSettings {
     pub silent_startup: bool,
     pub close_to_tray: bool,
     pub always_on_top: bool,
+    #[serde(default)]
+    pub include_prerelease: bool,
     pub modules: ModuleSwitches,
     pub hotkeys: HotkeySettings,
     pub clipboard: ClipboardSettings,
@@ -226,6 +228,7 @@ impl Default for AppSettings {
             silent_startup: true,
             close_to_tray: true,
             always_on_top: false,
+            include_prerelease: false,
             modules: ModuleSwitches::default(),
             hotkeys: HotkeySettings::default(),
             clipboard: ClipboardSettings::default(),

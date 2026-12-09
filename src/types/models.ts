@@ -75,6 +75,7 @@ export interface AppSettings {
   silentStartup: boolean;
   closeToTray: boolean;
   alwaysOnTop: boolean;
+  includePrerelease: boolean;
   modules: ModuleSwitches;
   hotkeys: HotkeySettings;
   clipboard: ClipboardSettings;

@@ -1,6 +1,6 @@
 [package]
 name = "mortisbox"
-version = "0.5.6"
+version = "0.5.7-beta.1"
 description = "Lightweight local-first cross-platform desktop utility hub"
 authors = ["emperorduck"]
 edition = "2021"
