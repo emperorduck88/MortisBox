@@ -97,7 +97,7 @@ jobs:
               '',
               '### 手动下载 / Manual Downloads',
               '- **Windows 绿色便携版 / Portable（推荐）**：`*-x64-portable.zip`（解压即用 / Unzip & run）',
-              '- **Windows 安装包 / Installer**：`*-setup.exe` / `*.msi`',
+              '- **Windows 安装包 / Installer**：`*-setup.exe`',
               '- **macOS (Apple Silicon)**：`*_aarch64.dmg`',
               '- **macOS (Intel)**：`*_x64.dmg`',
               '',
@@ -131,7 +131,7 @@ jobs:
           - name: Windows x64
             platform: windows-latest
             rust_target: ''
-            tauri_args: ''
+            tauri_args: --bundles nsis
             is_windows: true
             is_macos: false
           - name: macOS Apple Silicon (arm64)
