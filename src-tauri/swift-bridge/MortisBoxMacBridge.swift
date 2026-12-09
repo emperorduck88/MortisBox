@@ -1088,3 +1088,37 @@ public func mb_open_permission_pane(_ keyC: UnsafePointer<CChar>?) -> Bool {
     guard let url = URL(string: urlStr) else { return false }
     return NSWorkspace.shared.open(url)
 }
+
+// MARK: - System Wake & Clock Change Observer
+
+private final class SystemWakeObserver {
+    static let shared = SystemWakeObserver()
+    private var started = false
+    private var tokens: [NSObjectProtocol] = []
+
+    func start(_ callback: @escaping @convention(c) () -> Void) {
+        if started { return }
+        started = true
+        let wakeToken = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            callback()
+        }
+        let clockToken = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name.NSSystemClockDidChange,
+            object: nil,
+            queue: nil
+        ) { _ in
+            callback()
+        }
+        tokens = [wakeToken, clockToken]
+    }
+}
+
+@_cdecl("mb_start_system_wake_observer")
+public func mb_start_system_wake_observer(_ cb: (@convention(c) () -> Void)?) {
+    guard let cb = cb else { return }
+    SystemWakeObserver.shared.start(cb)
+}

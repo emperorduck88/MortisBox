@@ -139,6 +139,7 @@ async function resetHotkeys() {
       screenshot: "F1",
       toggleMainWindow: "F3",
       toggleScreenRecord: "F2",
+      deskpin: "F4",
       toggleAudioRecord: "",
       toggleScrollReverse: "",
       togglePinsVisibility: "",
@@ -348,6 +349,17 @@ async function openReleasePage() {
           <HotkeyInput
             v-model="appStore.settings.hotkeys.toggleScreenRecord"
             placeholder="F2"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div
+          v-if="appStore.supportsDeskpin"
+          class="flex items-center justify-between gap-2 text-[13.5px]"
+        >
+          <span>{{ t("settings.hkDeskpin") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.deskpin"
+            placeholder="F4"
             @update:model-value="commitSettings"
           />
         </div>

@@ -14,10 +14,11 @@ export interface ModuleSwitches {
 }
 
 export interface HotkeySettings {
-  /** Default: "F1" for screenshot, "F2" for recording, "F3" for main window, "Ctrl+O" for opening first clipboard URL, "Ctrl+Q" for quick QR code */
+  /** Default: "F1" for screenshot, "F2" for recording, "F3" for main window, "F4" for DeskPin (Windows), "Ctrl+O" for opening first clipboard URL, "Ctrl+Q" for quick QR code */
   screenshot: string;
   toggleMainWindow: string;
   toggleScreenRecord: string;
+  deskpin: string;
   toggleAudioRecord: string;
   toggleScrollReverse: string;
   togglePinsVisibility: string;

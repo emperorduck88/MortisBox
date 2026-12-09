@@ -1,5 +1,6 @@
 pub mod capture;
 pub mod clipboard;
+pub mod deskpin;
 pub mod ocr;
 pub mod recorder;
 pub mod scroll;
@@ -496,4 +497,121 @@ pub fn open_permission_settings(key: &str) -> Result<(), String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+// ==================== System Wake & Clock Change Listener ====================
+
+static WAKE_CALLBACK: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+static WAKE_LISTENER_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Listens for `WM_POWERBROADCAST` (sleep/hibernate resume) and `WM_TIMECHANGE` (manual/NTP clock jumps)
+/// using a hidden top-level window (required because `HWND_MESSAGE` does not receive system broadcasts).
+/// Zero polling, 0% idle CPU.
+pub fn start_system_wake_listener<F>(on_wake: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    use std::sync::atomic::Ordering;
+    use windows::core::w;
+    use windows::Win32::Foundation::{HINSTANCE, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        RegisterClassW, TranslateMessage, MSG, WM_POWERBROADCAST, WM_TIMECHANGE, WNDCLASSW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+    const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+
+    if WAKE_CALLBACK.set(Box::new(on_wake)).is_err() {
+        return;
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("mortisbox-win-wake".into())
+        .spawn(|| unsafe {
+            WAKE_LISTENER_TID.store(GetCurrentThreadId(), Ordering::SeqCst);
+
+            let Ok(hmod) = GetModuleHandleW(None) else {
+                WAKE_LISTENER_TID.store(0, Ordering::SeqCst);
+                return;
+            };
+            let hinst = HINSTANCE(hmod.0);
+            let class_name = w!("MortisBoxWakeSink");
+
+            unsafe extern "system" fn wnd_proc(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+            ) -> LRESULT {
+                match msg {
+                    WM_POWERBROADCAST => {
+                        let ev = wparam.0 as u32;
+                        if ev == PBT_APMRESUMEAUTOMATIC || ev == PBT_APMRESUMESUSPEND {
+                            if let Some(cb) = WAKE_CALLBACK.get() {
+                                cb();
+                            }
+                        }
+                        LRESULT(1)
+                    }
+                    WM_TIMECHANGE => {
+                        if let Some(cb) = WAKE_CALLBACK.get() {
+                            cb();
+                        }
+                        LRESULT(0)
+                    }
+                    _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+            }
+
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinst,
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+
+            let Ok(hwnd) = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class_name,
+                w!("MortisBoxWakeSink"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                hinst,
+                None,
+            ) else {
+                WAKE_LISTENER_TID.store(0, Ordering::SeqCst);
+                return;
+            };
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            let _ = DestroyWindow(hwnd);
+            WAKE_LISTENER_TID.store(0, Ordering::SeqCst);
+        });
+}
+
+pub fn stop_system_wake_listener() {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+    let tid = WAKE_LISTENER_TID.swap(0, Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
 }

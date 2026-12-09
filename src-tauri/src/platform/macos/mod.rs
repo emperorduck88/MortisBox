@@ -42,6 +42,27 @@ extern "C" {
     fn mb_exclude_nswindow(ns_window: *mut c_void);
     fn mb_check_permissions_json() -> *mut c_char;
     fn mb_open_permission_pane(key: *const c_char) -> bool;
+    fn mb_start_system_wake_observer(cb: extern "C" fn());
+}
+
+static MAC_WAKE_CALLBACK: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+extern "C" fn mac_wake_trampoline() {
+    if let Some(cb) = MAC_WAKE_CALLBACK.get() {
+        cb();
+    }
+}
+
+pub fn start_system_wake_listener<F>(on_wake: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    if MAC_WAKE_CALLBACK.set(Box::new(on_wake)).is_ok() {
+        unsafe {
+            mb_start_system_wake_observer(mac_wake_trampoline);
+        }
+    }
 }
 
 unsafe fn take_swift_string(ptr: *mut c_char) -> Option<String> {
@@ -257,7 +278,7 @@ where
         .spawn(move || {
             let mut last = unsafe { mb_pasteboard_change_count() };
             loop {
-                thread::sleep(Duration::from_millis(450));
+                thread::sleep(Duration::from_millis(750));
                 let cur = unsafe { mb_pasteboard_change_count() };
                 if cur != last {
                     last = cur;

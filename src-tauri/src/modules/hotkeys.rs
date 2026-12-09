@@ -86,6 +86,14 @@ pub fn sync_hotkeys(
         ),
     ];
 
+    #[cfg(windows)]
+    bindings.push((
+        "deskpin",
+        tr("置顶窗口（图钉）", "Pin Window (DeskPin)"),
+        hotkeys.deskpin.as_str(),
+        true,
+    ));
+
     #[cfg(target_os = "macos")]
     bindings.push((
         "toggleScrollReverse",
@@ -175,6 +183,12 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
         }
         "toggleMainWindow" => {
             crate::toggle_or_rebuild_main_window(app);
+        }
+        "deskpin" => {
+            #[cfg(windows)]
+            {
+                let _ = crate::platform::toggle_deskpin_picker();
+            }
         }
         "toggleScreenRecord" => {
             let app_clone = app.clone();

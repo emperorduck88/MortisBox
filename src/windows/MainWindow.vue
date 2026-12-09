@@ -165,6 +165,14 @@ async function handleLightboxPin(relPath: string) {
   }
 }
 
+async function triggerDeskpin() {
+  try {
+    await api.toggleDeskpinPicker(true);
+  } catch (err) {
+    toast.error(t("main.deskpinFailed", { err: String(err) }));
+  }
+}
+
 async function handleLightboxReveal(relPath: string) {
   try {
     await api.openFolderInExplorer(relPath);
@@ -217,14 +225,13 @@ async function copyOcrResult() {
 <template>
   <div class="w-full h-full app-surface flex overflow-hidden border border-[var(--border-subtle)]">
     <!-- Wide labeled Apple / Bear style sidebar -->
-    <aside class="w-[208px] shrink-0 app-sidebar flex flex-col justify-between p-3.5 select-none">
-      <div class="space-y-5">
-        <!-- Brand & quick window toggles (draggable header area) -->
-        <div
-          data-tauri-drag-region
-          class="flex items-center justify-between px-1.5 pt-0.5"
-          @dblclick.self="toggleMaximizeWindow"
-        >
+    <aside class="w-[208px] shrink-0 app-sidebar flex flex-col min-h-0 overflow-hidden px-3.5 py-3 select-none">
+      <!-- Brand & quick window toggles (draggable header area) -->
+      <div
+        data-tauri-drag-region
+        class="shrink-0 flex items-center justify-between px-1.5 pb-3"
+        @dblclick.self="toggleMaximizeWindow"
+      >
           <div data-tauri-drag-region class="flex items-center gap-1.5">
             <img
               src="/logo.png"
@@ -262,17 +269,18 @@ async function copyOcrResult() {
               <AppIcon name="pin" :size="15" />
             </button>
           </div>
-        </div>
+      </div>
 
-        <!-- Quick Capture Actions -->
-        <div
-          v-if="
-            appStore.settings.modules.screenshot ||
-            appStore.settings.modules.screenRecorder ||
-            appStore.settings.modules.audioRecorder
-          "
-          class="space-y-2"
-        >
+      <!-- Quick Capture Actions (fixed, non-scrolling) -->
+      <div
+        v-if="
+          appStore.settings.modules.screenshot ||
+          appStore.settings.modules.screenRecorder ||
+          appStore.settings.modules.audioRecorder ||
+          appStore.supportsDeskpin
+        "
+        class="shrink-0 space-y-2 pb-3.5"
+      >
           <div class="px-2 text-[11.5px] font-semibold tracking-wide text-[var(--text-muted)]">
             {{ t("nav.quickCapture") }}
           </div>
@@ -280,7 +288,7 @@ async function copyOcrResult() {
             <button
               v-if="appStore.settings.modules.screenshot"
               type="button"
-              class="min-h-[76px] flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)] text-[var(--text-primary)] transition-all cursor-pointer"
+              class="min-h-[68px] flex flex-col items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)] text-[var(--text-primary)] transition-all cursor-pointer"
               style="box-shadow: var(--shadow-card)"
               :title="t('nav.regionScreenshotTitle', { hk: appStore.settings.hotkeys.screenshot || t('nav.noHotkey') })"
               @click="triggerScreenshot"
@@ -295,7 +303,7 @@ async function copyOcrResult() {
             <button
               v-if="appStore.settings.modules.screenRecorder || appStore.settings.modules.audioRecorder"
               type="button"
-              class="min-h-[76px] flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-xl border transition-all cursor-pointer"
+              class="min-h-[68px] flex flex-col items-center justify-center gap-1 py-2 px-2 rounded-xl border transition-all cursor-pointer"
               :class="
                 appStore.recordingState.active
                   ? 'bg-[var(--danger)]/15 border-[var(--danger)]/50 text-[var(--danger)]'
@@ -330,6 +338,23 @@ async function copyOcrResult() {
           </div>
 
           <button
+            v-if="appStore.supportsDeskpin"
+            type="button"
+            class="w-full flex items-center justify-between px-3 py-2 rounded-xl border bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-[13px] transition-all cursor-pointer"
+            style="box-shadow: var(--shadow-card)"
+            :title="t('nav.deskpinTitle', { hk: appStore.settings.hotkeys.deskpin || t('nav.noHotkey') })"
+            @click="triggerDeskpin"
+          >
+            <span class="inline-flex items-center gap-2 font-medium">
+              <AppIcon name="pin" :size="15" class="text-[var(--accent)]" />
+              <span>{{ t("nav.deskpin") }}</span>
+            </span>
+            <span class="text-[11px] font-mono text-[var(--text-muted)]">
+              {{ appStore.settings.hotkeys.deskpin || "" }}
+            </span>
+          </button>
+
+          <button
             v-if="appStore.supportsScrollReverse && appStore.settings.modules.scrollReverse"
             type="button"
             class="w-full flex items-center justify-between px-3 py-2 rounded-xl border text-[13px] transition-colors cursor-pointer"
@@ -348,18 +373,19 @@ async function copyOcrResult() {
               {{ appStore.settings.scrollReverse.enabled ? t("nav.on") : t("nav.off") }}
             </span>
           </button>
-        </div>
+      </div>
 
-        <!-- Workspace Navigation -->
-        <div class="space-y-1">
-          <div class="px-2 pb-1 text-[11.5px] font-semibold tracking-wide text-[var(--text-muted)]">
-            {{ t("nav.workspace") }}
-          </div>
+      <!-- Workspace Navigation (scrollable middle section) -->
+      <div class="flex-1 min-h-0 flex flex-col">
+        <div class="shrink-0 px-2 pb-1.5 text-[11.5px] font-semibold tracking-wide text-[var(--text-muted)]">
+          {{ t("nav.workspace") }}
+        </div>
+        <div class="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5 -mr-0.5">
           <button
             v-for="item in navItems"
             :key="item.key"
             type="button"
-            class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[10px] text-[14px] transition-colors cursor-pointer"
+            class="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[14px] transition-colors cursor-pointer"
             :class="
               appStore.activeTab === item.key
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
@@ -374,7 +400,7 @@ async function copyOcrResult() {
       </div>
 
       <!-- Bottom System Navigation -->
-      <div class="space-y-1 pt-3 border-t border-[var(--border-subtle)]">
+      <div class="shrink-0 space-y-1 pt-2.5 mt-2 border-t border-[var(--border-subtle)]">
         <button
           type="button"
           class="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] transition-colors cursor-pointer"

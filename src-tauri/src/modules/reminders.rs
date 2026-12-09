@@ -5,28 +5,41 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub fn start_reminder_scheduler(app: AppHandle) {
+    let notify = app.state::<AppState>().reminder_notify.clone();
+    let wake_notify = notify.clone();
+    crate::platform::start_system_wake_listener(move || {
+        wake_notify.notify_one();
+    });
+
     tauri::async_runtime::spawn(async move {
-        let notify = app.state::<AppState>().reminder_notify.clone();
         loop {
             // 1. Fire any currently due or missed (post-sleep) reminders immediately
             check_due_reminders(&app).await;
 
-            // 2. Sleep precisely until the next scheduled reminder (capped at 30s to catch system sleep wakeups)
-            let wait_dur = {
+            // 2. Sleep precisely until the next scheduled reminder (zero periodic polling;
+            //    system sleep/wake and clock-change events wake us immediately via `notify`).
+            let next_wait: Option<Duration> = {
                 let state = app.state::<AppState>();
                 let now = Utc::now().timestamp_millis();
                 match state.db().next_pending_reminder_time() {
                     Ok(Some(next_ts)) => {
-                        let diff_ms = (next_ts - now).max(50);
-                        Duration::from_millis((diff_ms as u64).min(30_000))
+                        let diff_ms = (next_ts - now).max(50) as u64;
+                        Some(Duration::from_millis(diff_ms))
                     }
-                    _ => Duration::from_secs(30),
+                    _ => None,
                 }
             };
 
-            tokio::select! {
-                _ = tokio::time::sleep(wait_dur) => {}
-                _ = notify.notified() => {}
+            match next_wait {
+                Some(wait_dur) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait_dur) => {}
+                        _ = notify.notified() => {}
+                    }
+                }
+                None => {
+                    notify.notified().await;
+                }
             }
         }
     });

@@ -131,6 +131,8 @@ export const api = {
     safeInvoke<void>("open_permission_settings", { permissionKey }),
   setWindowAlwaysOnTop: (alwaysOnTop: boolean) =>
     safeInvoke<void>("set_window_always_on_top", { alwaysOnTop }),
+  toggleDeskpinPicker: (hideMain = false) =>
+    safeInvoke<boolean>("toggle_deskpin_picker", { hideMain }),
 
   // Clipboard
   listClipboardItems: (query?: string, kind?: string) =>

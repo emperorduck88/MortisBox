@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     screenshot: "F1",
     toggleMainWindow: "F3",
     toggleScreenRecord: "F2",
+    deskpin: "F4",
     toggleAudioRecord: "",
     toggleScrollReverse: "",
     togglePinsVisibility: "",
@@ -88,7 +89,12 @@ export const useAppStore = defineStore("app", () => {
     typeof navigator !== "undefined" &&
       /mac/i.test(navigator.platform || navigator.userAgent)
   );
+  const isWindows = ref(
+    typeof navigator !== "undefined" &&
+      /win/i.test(navigator.platform || navigator.userAgent)
+  );
   const supportsScrollReverse = ref(isMacOS.value);
+  const supportsDeskpin = ref(isWindows.value);
   const activeTab = ref<NavTab>("clipboard");
   const pendingNoteId = ref<string | null>(null);
   const pendingQrUrl = ref<string | null>(null);
@@ -317,7 +323,9 @@ export const useAppStore = defineStore("app", () => {
 
   return {
     isMacOS,
+    isWindows,
     supportsScrollReverse,
+    supportsDeskpin,
     activeTab,
     pendingNoteId,
     pendingQrUrl,

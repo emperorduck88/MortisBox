@@ -315,3 +315,57 @@ pub fn open_permission_settings(key: &str) -> Result<(), String> {
         Ok(())
     }
 }
+
+pub fn toggle_deskpin_picker() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        windows::deskpin::toggle_picker()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(crate::state::tr(
+            "窗口置顶（图钉）功能仅支持 Windows",
+            "Window DeskPin is only supported on Windows",
+        )
+        .into())
+    }
+}
+
+pub fn unpin_all_deskpin_windows() {
+    #[cfg(windows)]
+    {
+        windows::deskpin::unpin_all();
+    }
+}
+
+pub fn shutdown_deskpin() {
+    #[cfg(windows)]
+    {
+        windows::deskpin::shutdown_deskpin();
+    }
+}
+
+pub fn start_system_wake_listener<F>(on_wake: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    #[cfg(windows)]
+    {
+        windows::start_system_wake_listener(on_wake);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::start_system_wake_listener(on_wake);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = on_wake;
+    }
+}
+
+pub fn stop_system_wake_listener() {
+    #[cfg(windows)]
+    {
+        windows::stop_system_wake_listener();
+    }
+}

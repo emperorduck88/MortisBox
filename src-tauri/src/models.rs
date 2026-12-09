@@ -37,6 +37,10 @@ fn default_toggle_screen_record_hotkey() -> String {
     "F2".to_string()
 }
 
+fn default_deskpin_hotkey() -> String {
+    "F4".to_string()
+}
+
 fn default_open_clipboard_url_hotkey() -> String {
     "Ctrl+O".to_string()
 }
@@ -58,6 +62,8 @@ pub struct HotkeySettings {
     pub toggle_main_window: String,
     #[serde(default = "default_toggle_screen_record_hotkey")]
     pub toggle_screen_record: String,
+    #[serde(default = "default_deskpin_hotkey")]
+    pub deskpin: String,
     pub toggle_audio_record: String,
     pub toggle_scroll_reverse: String,
     pub toggle_pins_visibility: String,
@@ -76,6 +82,7 @@ impl Default for HotkeySettings {
             screenshot: "F1".to_string(),
             toggle_main_window: default_toggle_main_window_hotkey(),
             toggle_screen_record: default_toggle_screen_record_hotkey(),
+            deskpin: default_deskpin_hotkey(),
             toggle_audio_record: String::new(),
             toggle_scroll_reverse: String::new(),
             toggle_pins_visibility: String::new(),

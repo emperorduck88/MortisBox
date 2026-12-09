@@ -527,6 +527,20 @@ fn guess_mime(path: &std::path::Path) -> &'static str {
     }
 }
 
+#[tauri::command]
+async fn toggle_deskpin_picker(
+    app: AppHandle,
+    hide_main: Option<bool>,
+) -> Result<bool, String> {
+    if hide_main.unwrap_or(false) {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.hide();
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+    }
+    platform::toggle_deskpin_picker()
+}
+
 // ==================== System Tray Setup ====================
 
 fn build_tray_menu(
@@ -550,6 +564,12 @@ fn build_tray_menu(
         "Recorder (Screen / Audio)"
     } else {
         "录制面板（录屏 / 录音）"
+    };
+    #[cfg(windows)]
+    let deskpin_prefix = if is_en {
+        "Pin Window"
+    } else {
+        "置顶窗口"
     };
     #[cfg(target_os = "macos")]
     let scroll_label = if is_en {
@@ -586,6 +606,21 @@ fn build_tray_menu(
         None::<&str>,
     )?;
     let rec_item = MenuItem::with_id(app, "tray_record", rec_label, true, None::<&str>)?;
+    #[cfg(windows)]
+    let deskpin_item = MenuItem::with_id(
+        app,
+        "tray_deskpin",
+        format!(
+            "{deskpin_prefix}{}",
+            if settings.hotkeys.deskpin.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", settings.hotkeys.deskpin)
+            }
+        ),
+        true,
+        None::<&str>,
+    )?;
     #[cfg(target_os = "macos")]
     let scroll_item = CheckMenuItem::with_id(
         app,
@@ -632,7 +667,25 @@ fn build_tray_menu(
         ],
     )?;
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &PredefinedMenuItem::separator(app)?,
+            &shot_item,
+            &rec_item,
+            &deskpin_item,
+            &PredefinedMenuItem::separator(app)?,
+            &pause_hk_item,
+            &PredefinedMenuItem::separator(app)?,
+            &open_dir_item,
+            &settings_item,
+            &quit_item,
+        ],
+    )?;
+
+    #[cfg(not(any(target_os = "macos", windows)))]
     let menu = Menu::with_items(
         app,
         &[
@@ -688,6 +741,9 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
             "tray_record" => {
                 modules::hotkeys::dispatch_hotkey_action(app, "toggleScreenRecord");
             }
+            "tray_deskpin" => {
+                modules::hotkeys::dispatch_hotkey_action(app, "deskpin");
+            }
             "tray_scroll_reverse" => {
                 modules::hotkeys::dispatch_hotkey_action(app, "toggleScrollReverse");
             }
@@ -739,6 +795,8 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
 
 fn cleanup_on_exit(app: &AppHandle) {
     modules::recorder::close_region_frame_window(app);
+    platform::shutdown_deskpin();
+    platform::stop_system_wake_listener();
     platform::stop_clipboard_listener();
     let (scroll_handle, active_rec) = {
         let st = app.state::<AppState>();
@@ -913,6 +971,7 @@ pub fn run() {
             modules::settings::toggle_scroll_reverse,
             modules::hotkeys::set_hotkeys_suspended,
             modules::settings::set_window_always_on_top,
+            toggle_deskpin_picker,
             // Clipboard
             modules::clipboard::list_clipboard_items,
             modules::clipboard::copy_clipboard_item,
