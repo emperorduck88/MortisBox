@@ -5,34 +5,36 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, OnceLock};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    BOOL, COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
-    InvalidateRect, MonitorFromWindow, HBRUSH, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, CreateBitmap, CreateDIBSection, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HBRUSH, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
-    TrackPopupMenuEx, TranslateMessage, EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyCursor, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows, GetAncestor,
+    GetClassNameW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenuEx,
+    TranslateMessage, EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
-    EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, HMENU, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDC_CROSS, LWA_ALPHA, LWA_COLORKEY, MF_GRAYED, MF_STRING, MSG, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, HCURSOR, HMENU, HWND_NOTOPMOST,
+    HWND_TOPMOST, ICONINFO, IDC_CROSS, LWA_ALPHA, LWA_COLORKEY, MF_GRAYED, MF_STRING, MSG,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_APP_TOGGLE_PICKER: u32 = WM_APP + 101;
@@ -75,6 +77,7 @@ struct ThreadState {
     hinstance: HINSTANCE,
     control_hwnd: HWND,
     picker_hwnd: Option<HWND>,
+    picker_cursor: Option<HCURSOR>,
     preview_hwnd: Option<HWND>,
     preview_target: Option<HWND>,
     preview_is_pinned: bool,
@@ -205,11 +208,13 @@ fn run_deskpin_thread(tx: mpsc::Sender<Result<isize, String>>) {
         };
         let _ = RegisterClassW(&wc_border);
 
+        let custom_cursor = create_pin_cursor();
         let wc_picker = WNDCLASSW {
             lpfnWndProc: Some(picker_wnd_proc),
             hInstance: hinstance,
             lpszClassName: picker_class,
-            hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
+            hCursor: custom_cursor
+                .unwrap_or_else(|| LoadCursorW(None, IDC_CROSS).unwrap_or_default()),
             ..Default::default()
         };
         let _ = RegisterClassW(&wc_picker);
@@ -240,6 +245,7 @@ fn run_deskpin_thread(tx: mpsc::Sender<Result<isize, String>>) {
                 hinstance,
                 control_hwnd,
                 picker_hwnd: None,
+                picker_cursor: custom_cursor,
                 preview_hwnd: None,
                 preview_target: None,
                 preview_is_pinned: false,
@@ -265,6 +271,9 @@ fn run_deskpin_thread(tx: mpsc::Sender<Result<isize, String>>) {
                 unpin_all_internal(&mut st);
                 disarm_verify_timer(&mut st);
                 uninstall_event_hooks(&mut st);
+                if let Some(cursor) = st.picker_cursor.take() {
+                    let _ = DestroyCursor(cursor);
+                }
             }
         });
     }
@@ -1089,8 +1098,19 @@ unsafe extern "system" fn picker_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_SETCURSOR => {
-            if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
-                SetCursor(cursor);
+            let mut applied = false;
+            THREAD_STATE.with(|slot| {
+                if let Some(st) = slot.borrow().as_ref() {
+                    if let Some(cursor) = st.picker_cursor {
+                        SetCursor(cursor);
+                        applied = true;
+                    }
+                }
+            });
+            if !applied {
+                if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
+                    SetCursor(cursor);
+                }
             }
             LRESULT(1)
         }
@@ -1151,4 +1171,143 @@ unsafe extern "system" fn picker_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+fn sd_rounded_box(p: (f32, f32), center: (f32, f32), half: (f32, f32), radius: f32) -> f32 {
+    let qx = (p.0 - center.0).abs() - (half.0 - radius);
+    let qy = (p.1 - center.1).abs() - (half.1 - radius);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+/// Build an anti-aliased 32x32 angled red pushpin HCURSOR with hotspot at the needle tip (3, 28).
+unsafe fn create_pin_cursor() -> Option<HCURSOR> {
+    const SIZE: i32 = 32;
+    const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+    let mut bmi = BITMAPINFO::default();
+    bmi.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: SIZE,
+        biHeight: -SIZE, // top-down DIB
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    };
+
+    let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+    let hbm_color = CreateDIBSection(
+        HDC::default(),
+        &bmi,
+        DIB_RGB_COLORS,
+        &mut bits_ptr,
+        HANDLE::default(),
+        0,
+    )
+    .ok()?;
+    if bits_ptr.is_null() {
+        let _ = DeleteObject(hbm_color);
+        return None;
+    }
+
+    let pixels = std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (SIZE * SIZE) as usize);
+    let tip_x = 3.5_f32;
+    let tip_y = 28.5_f32;
+
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let mut r_acc = 0.0_f32;
+            let mut g_acc = 0.0_f32;
+            let mut b_acc = 0.0_f32;
+            let mut a_acc = 0.0_f32;
+
+            // 4x4 supersampling for crisp anti-aliased edges
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let x = px as f32 + (sx as f32 + 0.5) * 0.25;
+                    let y = py as f32 + (sy as f32 + 0.5) * 0.25;
+
+                    let dx = x - tip_x;
+                    let dy = tip_y - y;
+                    let u = (dx + dy) * INV_SQRT2;
+                    let v = (dx - dy) * INV_SQRT2;
+
+                    // Slightly tapered metallic needle (u in [0.0, 12.2])
+                    let t = (u / 12.2_f32).clamp(0.0, 1.0);
+                    let cu = t * 12.2_f32;
+                    let needle_r = 0.65_f32 + t * 0.50_f32;
+                    let d_needle = (u - cu).hypot(v) - needle_r;
+
+                    // Classic DeskPin red head: collar + waist + top cap
+                    let d_collar = sd_rounded_box((u, v), (13.2, 0.0), (1.7, 6.2), 1.1);
+                    let d_waist = sd_rounded_box((u, v), (18.4, 0.0), (4.0, 3.1), 0.8);
+                    let d_cap = sd_rounded_box((u, v), (24.0, 0.0), (2.1, 5.5), 1.2);
+                    let d_head = d_collar.min(d_waist).min(d_cap);
+
+                    let d_all = d_head.min(d_needle);
+
+                    let (r, g, b, a) = if d_head <= 0.0 {
+                        if v < -0.6 {
+                            (248.0, 113.0, 113.0, 1.0) // top highlight #F87171
+                        } else if v > 1.6 {
+                            (220.0, 38.0, 38.0, 1.0) // bottom shade #DC2626
+                        } else {
+                            (239.0, 68.0, 68.0, 1.0) // base red #EF4444
+                        }
+                    } else if d_needle <= 0.0 {
+                        if v < 0.0 {
+                            (51.0, 65.0, 85.0, 1.0) // #334155
+                        } else {
+                            (30.0, 41.0, 59.0, 1.0) // #1E293B
+                        }
+                    } else if d_all <= 1.25 {
+                        (255.0, 255.0, 255.0, 1.0) // crisp white halo
+                    } else if d_all <= 1.85 {
+                        (15.0, 23.0, 42.0, 0.45) // subtle dark outer edge
+                    } else {
+                        (0.0, 0.0, 0.0, 0.0)
+                    };
+
+                    // Premultiply alpha for DWM 32-bit cursor compositing
+                    r_acc += r * a;
+                    g_acc += g * a;
+                    b_acc += b * a;
+                    a_acc += a;
+                }
+            }
+
+            let inv = 1.0 / 16.0;
+            let a = (a_acc * inv * 255.0).round().clamp(0.0, 255.0) as u32;
+            let r = (r_acc * inv).round().clamp(0.0, 255.0) as u32;
+            let g = (g_acc * inv).round().clamp(0.0, 255.0) as u32;
+            let b = (b_acc * inv).round().clamp(0.0, 255.0) as u32;
+            pixels[(py * SIZE + px) as usize] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+
+    let mask_bits = [0u8; (SIZE * SIZE / 8) as usize];
+    let hbm_mask = CreateBitmap(
+        SIZE,
+        SIZE,
+        1,
+        1,
+        Some(mask_bits.as_ptr() as *const core::ffi::c_void),
+    );
+    if hbm_mask.is_invalid() {
+        let _ = DeleteObject(hbm_color);
+        return None;
+    }
+
+    let info = ICONINFO {
+        fIcon: BOOL(0),
+        xHotspot: 3,
+        yHotspot: 28,
+        hbmMask: hbm_mask,
+        hbmColor: hbm_color,
+    };
+    let cursor = CreateIconIndirect(&info).ok().map(|hicon| HCURSOR(hicon.0));
+
+    let _ = DeleteObject(hbm_color);
+    let _ = DeleteObject(hbm_mask);
+    cursor
 }

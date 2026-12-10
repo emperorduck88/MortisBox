@@ -560,10 +560,10 @@ fn build_tray_menu(
     } else {
         "区域截图"
     };
-    let rec_label = if is_en {
-        "Recorder (Screen / Audio)"
+    let rec_prefix = if is_en {
+        "Recorder"
     } else {
-        "录制面板（录屏 / 录音）"
+        "录制面板"
     };
     #[cfg(windows)]
     let deskpin_prefix = if is_en {
@@ -578,9 +578,9 @@ fn build_tray_menu(
         "开启鼠标滚轮反转"
     };
     let pause_hk_label = if is_en {
-        "Pause All Global Hotkeys"
+        "Pause All Hotkeys"
     } else {
-        "暂停全部全局快捷键"
+        "暂停全部快捷键"
     };
     let open_dir_label = if is_en {
         "Open Data Folder"
@@ -605,7 +605,25 @@ fn build_tray_menu(
         true,
         None::<&str>,
     )?;
-    let rec_item = MenuItem::with_id(app, "tray_record", rec_label, true, None::<&str>)?;
+    let rec_hotkey = if !settings.hotkeys.toggle_screen_record.is_empty() {
+        &settings.hotkeys.toggle_screen_record
+    } else {
+        &settings.hotkeys.toggle_audio_record
+    };
+    let rec_item = MenuItem::with_id(
+        app,
+        "tray_record",
+        format!(
+            "{rec_prefix}{}",
+            if rec_hotkey.is_empty() {
+                String::new()
+            } else {
+                format!(" ({rec_hotkey})")
+            }
+        ),
+        true,
+        None::<&str>,
+    )?;
     #[cfg(windows)]
     let deskpin_item = MenuItem::with_id(
         app,

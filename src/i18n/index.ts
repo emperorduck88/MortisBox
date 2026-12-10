@@ -55,7 +55,7 @@ const zh = {
   "nav.media": "媒体库",
   "nav.qrcode": "二维码",
   "nav.storage": "存储空间",
-  "nav.settings": "偏好设置",
+  "nav.settings": "应用设置",
   "nav.toggleDark": "切换深色主题",
   "nav.toggleLight": "切换暖色浅色主题",
   "nav.alwaysOnTop": "主窗口置顶",
@@ -88,7 +88,7 @@ const zh = {
   "main.noteReminderFallback": "备忘录提醒",
 
   // Settings
-  "settings.title": "偏好设置",
+  "settings.title": "应用设置",
   "settings.saved": "设置已保存",
   "settings.saveFailed": "保存失败: {err}",
   "settings.general": "常规与启动",

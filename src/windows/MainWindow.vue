@@ -346,7 +346,7 @@ async function copyOcrResult() {
             @click="triggerDeskpin"
           >
             <span class="inline-flex items-center gap-2 font-medium">
-              <AppIcon name="pin" :size="15" class="text-[var(--accent)]" />
+              <AppIcon name="window-pin" :size="15" class="text-[var(--accent)]" />
               <span>{{ t("nav.deskpin") }}</span>
             </span>
             <span class="text-[11px] font-mono text-[var(--text-muted)]">
