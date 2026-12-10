@@ -202,7 +202,11 @@ async function handleCheckUpdates() {
   try {
     const res = await appStore.checkForUpdates();
     if (res.hasUpdate && res.latestVersion) {
-      toast.info(t("settings.updateFoundToast", { ver: res.latestVersion }));
+      if (res.stage === "building") {
+        toast.info(t("settings.updateBuildingToast", { ver: res.latestVersion }));
+      } else {
+        toast.info(t("settings.updateFoundToast", { ver: res.latestVersion }));
+      }
     } else {
       toast.success(t("settings.updateLatestToast"));
     }
@@ -297,6 +301,15 @@ async function openReleasePage() {
               {{
                 t("settings.updateError", {
                   err: appStore.updateStatus.errorMessage || "",
+                })
+              }}
+            </template>
+            <template
+              v-else-if="appStore.updateStatus.stage === 'building' && appStore.updateStatus.latestVersion"
+            >
+              {{
+                t("settings.updateBuilding", {
+                  ver: appStore.updateStatus.latestVersion,
                 })
               }}
             </template>

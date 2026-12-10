@@ -405,6 +405,7 @@ export type UpdateStage =
   | "downloading"
   | "extracting"
   | "installing"
+  | "building"
   | "error";
 
 export interface UpdateStatus {

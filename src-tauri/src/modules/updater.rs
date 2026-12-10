@@ -262,6 +262,58 @@ async fn fetch_latest_prerelease_tag() -> Result<String, String> {
     fetch_latest_release_tag().await
 }
 
+enum AssetAvailability {
+    Ready(String),
+    Building,
+    Unsupported,
+}
+
+async fn probe_asset_url(client: &reqwest::Client, url: &str) -> Option<bool> {
+    let resp = client.head(url).send().await.ok()?;
+    let status = resp.status();
+    if status.is_success() || status.is_redirection() {
+        return Some(true);
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Some(false);
+    }
+    // Some proxies reject HEAD (e.g. 405/501); treat as unknown so normal download still works
+    None
+}
+
+async fn resolve_available_download_url(tag: &str, install_kind: &str) -> AssetAvailability {
+    let Some(primary) = build_download_url(tag, install_kind) else {
+        return AssetAvailability::Unsupported;
+    };
+    let fallback = build_fallback_download_url(tag, install_kind);
+
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(8))
+        .user_agent(format!("MortisBox/{}", current_app_version()))
+        .build()
+    else {
+        return AssetAvailability::Ready(primary);
+    };
+
+    match probe_asset_url(&client, &primary).await {
+        Some(true) => AssetAvailability::Ready(primary),
+        Some(false) => {
+            if let Some(fb) = fallback {
+                match probe_asset_url(&client, &fb).await {
+                    Some(true) => AssetAvailability::Ready(fb),
+                    Some(false) => AssetAvailability::Building,
+                    None => AssetAvailability::Ready(primary),
+                }
+            } else {
+                AssetAvailability::Building
+            }
+        }
+        None => AssetAvailability::Ready(primary),
+    }
+}
+
 fn emit_update_status(app: &AppHandle, status: &UpdateStatus) {
     let _ = app.emit("update-status-changed", status);
 }
@@ -295,6 +347,20 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
     } else {
         fetch_latest_release_tag().await
     };
+
+    let install_kind = detect_install_kind().to_string();
+    let current_ver = current_app_version().to_string();
+    let asset_check = match &result {
+        Ok(tag) => {
+            let latest_ver = tag.trim_start_matches(['v', 'V']);
+            if is_newer_version(&current_ver, latest_ver) {
+                Some(resolve_available_download_url(tag, &install_kind).await)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
     let now = Utc::now().timestamp_millis();
 
     let mut st = state.update_status.lock();
@@ -305,34 +371,47 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
         Ok(tag) => {
             let latest_ver = tag.trim_start_matches(['v', 'V']).to_string();
             let has_update = is_newer_version(&st.current_version, &latest_ver);
-            let install_kind = detect_install_kind().to_string();
             st.latest_tag = Some(tag.clone());
             st.latest_version = Some(latest_ver);
             st.has_update = has_update;
-            st.install_kind = install_kind.clone();
+            st.install_kind = install_kind;
             st.release_url = format!("https://github.com/{REPO_SLUG}/releases/tag/{tag}");
-            st.download_url = if has_update {
-                build_download_url(&tag, &install_kind)
-            } else {
-                None
-            };
             st.error_message = None;
-            st.stage = if has_update {
-                "available".to_string()
-            } else {
-                "up_to_date".to_string()
-            };
 
             if has_update {
-                let dismissed = state.update_badge_dismissed_tag.lock().clone();
-                if silent {
-                    st.badge_visible = dismissed.as_deref() != Some(tag.as_str());
-                } else {
-                    // User manually triggered check inside Settings; badge stays hidden
-                    *state.update_badge_dismissed_tag.lock() = Some(tag);
-                    st.badge_visible = false;
+                match asset_check {
+                    Some(AssetAvailability::Ready(url)) => {
+                        st.download_url = Some(url);
+                        st.stage = "available".to_string();
+                        if silent {
+                            let dismissed = state.update_badge_dismissed_tag.lock().clone();
+                            st.badge_visible = dismissed.as_deref() != Some(tag.as_str());
+                        } else {
+                            // User manually triggered check inside Settings; badge stays hidden
+                            *state.update_badge_dismissed_tag.lock() = Some(tag);
+                            st.badge_visible = false;
+                        }
+                    }
+                    Some(AssetAvailability::Building) => {
+                        st.download_url = None;
+                        st.stage = "building".to_string();
+                        st.badge_visible = false;
+                    }
+                    _ => {
+                        st.download_url = None;
+                        st.stage = "available".to_string();
+                        if silent {
+                            let dismissed = state.update_badge_dismissed_tag.lock().clone();
+                            st.badge_visible = dismissed.as_deref() != Some(tag.as_str());
+                        } else {
+                            *state.update_badge_dismissed_tag.lock() = Some(tag);
+                            st.badge_visible = false;
+                        }
+                    }
                 }
             } else {
+                st.download_url = None;
+                st.stage = "up_to_date".to_string();
                 st.badge_visible = false;
             }
 
@@ -773,10 +852,24 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
             download_to_file_with_progress(&app, &download_url, &downloaded_path).await
         {
             if primary_err.contains("HTTP 404") {
-                if let Some(fb_url) = fallback_download_url.as_deref() {
-                    download_to_file_with_progress(&app, fb_url, &downloaded_path).await?;
+                let fallback_res = if let Some(fb_url) = fallback_download_url.as_deref() {
+                    if fb_url != download_url {
+                        download_to_file_with_progress(&app, fb_url, &downloaded_path).await
+                    } else {
+                        Err(primary_err)
+                    }
                 } else {
-                    return Err(primary_err);
+                    Err(primary_err)
+                };
+                if let Err(err) = fallback_res {
+                    if err.contains("HTTP 404") {
+                        return Err(tr(
+                            "该版本安装包可能仍在构建中，请稍后重试或前往发布页查看 (HTTP 404)",
+                            "Update package may still be building; please try again shortly or open the release page (HTTP 404)",
+                        )
+                        .to_string());
+                    }
+                    return Err(err);
                 }
             } else {
                 return Err(primary_err);
