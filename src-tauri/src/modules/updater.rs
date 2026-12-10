@@ -483,9 +483,6 @@ fn extract_portable_exe_from_zip(zip_path: &Path, out_exe: &Path) -> Result<(), 
 
 #[cfg(windows)]
 fn spawn_windows_hidden_powershell(script_path: &Path, extra_args: &[String]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     let mut cmd = std::process::Command::new("powershell.exe");
     cmd.args([
         "-NoProfile",
@@ -500,7 +497,7 @@ fn spawn_windows_hidden_powershell(script_path: &Path, extra_args: &[String]) ->
     for a in extra_args {
         cmd.arg(a);
     }
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::platform::configure_background_command(&mut cmd);
     cmd.spawn()
         .map_err(|e| format!("{}: {e}", tr("启动更新替换进程失败", "Failed to spawn updater helper")))?;
     Ok(())

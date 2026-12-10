@@ -14,19 +14,6 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn hide_console(cmd: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
-
 const REGION_FRAME_LABEL: &str = "region-frame";
 
 pub fn open_region_frame_window(
@@ -564,7 +551,7 @@ fn probe_media_meta(data_root: &Path, abs_path: &Path) -> ProbedMeta {
     };
 
     let mut cmd = Command::new(ffmpeg);
-    hide_console(&mut cmd);
+    platform::configure_background_command(&mut cmd);
     let Ok(output) = cmd
         .args(["-hide_banner", "-i"])
         .arg(abs_path)
@@ -871,7 +858,7 @@ pub async fn export_recorded_media(
             );
             let t_abs = data_root.join(&t_rel);
             let mut th_cmd = Command::new(ffmpeg);
-            hide_console(&mut th_cmd);
+            platform::configure_background_command(&mut th_cmd);
             let _ = th_cmd
                 .args(["-y", "-i"])
                 .arg(&abs_out)
@@ -939,7 +926,7 @@ fn run_ffmpeg_export(
     let effective_dur_sec = (req.trim_end_sec - req.trim_start_sec).max(0.1);
 
     let mut cmd = Command::new(&ffmpeg);
-    hide_console(&mut cmd);
+    platform::configure_background_command(&mut cmd);
     cmd.arg("-y");
 
     // Input 0: source master trimmed to [trim_start_sec, trim_end_sec]

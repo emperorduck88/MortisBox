@@ -4,10 +4,8 @@ use crate::models::{
 };
 use crate::platform;
 use crate::state::AppState;
-use arboard::{Clipboard, ImageData};
 use base64::Engine;
 use chrono::{Local, Utc};
-use std::borrow::Cow;
 use std::fs;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
@@ -64,6 +62,13 @@ fn open_capture_overlay_flow(
     let temp_dir = state.storage.read().dir("temp");
     let (captured, img_bytes, ext, mime) =
         platform::capture_display_screen_memory(display_id, &temp_dir)?;
+    let (windows, cursor_pos) = platform::list_capture_windows(
+        captured.display_x,
+        captured.display_y,
+        captured.width,
+        captured.height,
+        captured.scale_factor,
+    );
 
     let session_id = Uuid::new_v4().to_string();
     let mem_key = format!("capture_{session_id}.{ext}");
@@ -83,6 +88,9 @@ fn open_capture_overlay_flow(
         display_x: captured.display_x,
         display_y: captured.display_y,
         mode: mode.to_string(),
+        windows,
+        cursor_x: cursor_pos.map(|(x, _)| x),
+        cursor_y: cursor_pos.map(|(_, y)| y),
     };
 
     state
@@ -288,19 +296,14 @@ pub async fn save_screenshot_crop(
                 "image",
                 "png",
             );
-            let (thumb_rel, _) = crate::storage::allocate_timestamped_rel_path(
-                &data_root,
-                "thumbs",
-                "image",
-                "png",
-            );
             let abs = data_root.join(&rel);
             fs::write(&abs, &png_bytes).map_err(|e| e.to_string())?;
-            if let Ok(img) = image::load_from_memory(&png_bytes) {
-                let _ = img
-                    .thumbnail(400, 260)
-                    .save(data_root.join(&thumb_rel));
-            }
+            let thumb_rel = image::load_from_memory(&png_bytes)
+                .ok()
+                .and_then(|img| {
+                    crate::storage::save_image_thumbnail(&data_root, &img, "image", 400, 260)
+                })
+                .unwrap_or_default();
 
             // Also place onto clipboard for convenience
             let _ = write_png_bytes_to_clipboard(&state, &png_bytes);
@@ -347,16 +350,8 @@ fn write_png_bytes_to_clipboard(_state: &AppState, png_bytes: &[u8]) -> Result<(
     let img = image::load_from_memory(png_bytes)
         .map_err(|e| e.to_string())?
         .to_rgba8();
-    let (w, h) = img.dimensions();
     // Do NOT suppress clipboard watcher here: newly copied screenshots should enter Clipboard History!
-    let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
-    cb.set_image(ImageData {
-        width: w as usize,
-        height: h as usize,
-        bytes: Cow::Owned(img.into_raw()),
-    })
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    crate::modules::clipboard::write_rgba_to_clipboard(img)
 }
 
 fn resolve_pin_pixel_dimensions(

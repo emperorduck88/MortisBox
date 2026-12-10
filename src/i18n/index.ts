@@ -480,8 +480,8 @@ const zh = {
   "pin.ocrFailed": "OCR 失败: {err}",
 
   // CaptureOverlay
-  "capture.guideRegion": "拖动鼠标框选录制区域 · 回车或双击确认 · 右键或 Esc 取消",
-  "capture.guideShot": "拖动鼠标框选截图区域 · 右键或 Esc 退出",
+  "capture.guideRegion": "点击窗口或拖动框选录制区域 · 回车或双击确认 · 右键或 Esc 取消",
+  "capture.guideShot": "悬停点击选中窗口，或拖动框选区域 · 右键或 Esc 退出",
   "capture.exit": "退出",
   "capture.colorCopied": "已复制",
   "capture.textPlaceholder": "输入标注，回车确认",
@@ -1146,8 +1146,8 @@ const en: Record<MessageKey, string> = {
   "pin.ocrFailed": "OCR failed: {err}",
 
   // CaptureOverlay
-  "capture.guideRegion": "Drag to select recording region · Enter or Double-click to confirm · Right-click or Esc to cancel",
-  "capture.guideShot": "Drag to select capture area · Right-click or Esc to exit",
+  "capture.guideRegion": "Click a window or drag to select region · Enter or Double-click to confirm · Right-click or Esc to cancel",
+  "capture.guideShot": "Click a window or drag to select area · Right-click or Esc to exit",
   "capture.exit": "Exit",
   "capture.colorCopied": "Copied",
   "capture.textPlaceholder": "Type text, Enter to confirm",

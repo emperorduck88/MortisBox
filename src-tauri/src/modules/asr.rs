@@ -1,4 +1,5 @@
 use crate::models::{ExtensionStatus, MediaRecord, NoteItem, UpsertNotePayload};
+use crate::platform::configure_background_command;
 use crate::state::{tr, AppState};
 use crate::storage::measure_dir;
 use std::fs;
@@ -7,19 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use uuid::Uuid;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn hide_console(cmd: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
 
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
@@ -62,7 +50,7 @@ pub fn find_ffmpeg_binary(data_root: &Path) -> Option<PathBuf> {
     }
     // Fallback to system PATH (always hide console window on Windows)
     let mut probe = Command::new(bin_name);
-    hide_console(&mut probe);
+    configure_background_command(&mut probe);
     if let Ok(output) = probe
         .arg("-version")
         .stdout(Stdio::null())
@@ -469,7 +457,7 @@ pub async fn transcribe_media_record(
         let input_for_asr = if src_ext == "wav" {
             if let Some(ffmpeg) = find_ffmpeg_binary(&root) {
                 let mut ff = Command::new(ffmpeg);
-                hide_console(&mut ff);
+                configure_background_command(&mut ff);
                 let status = ff
                     .args(["-y", "-i"])
                     .arg(&src_abs)
@@ -495,7 +483,7 @@ pub async fn transcribe_media_record(
                 .to_string()
             })?;
             let mut ff = Command::new(ffmpeg);
-            hide_console(&mut ff);
+            configure_background_command(&mut ff);
             let status = ff
                 .args(["-y", "-i"])
                 .arg(&src_abs)
@@ -517,7 +505,7 @@ pub async fn transcribe_media_record(
 
         let cli_dir = cli.parent().unwrap_or(Path::new(".")).to_path_buf();
         let mut asr_cmd = Command::new(&cli);
-        hide_console(&mut asr_cmd);
+        configure_background_command(&mut asr_cmd);
         asr_cmd.current_dir(&cli_dir);
         #[cfg(target_os = "macos")]
         {

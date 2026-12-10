@@ -517,6 +517,7 @@ async function copyOcrResult() {
         <MediaLibraryView
           v-else-if="appStore.activeTab === 'media'"
           @preview="previewMedia = $event"
+          @ocr="handleLightboxOcr"
         />
         <QrCodeView v-else-if="appStore.activeTab === 'qrcode'" />
         <StorageView v-else-if="appStore.activeTab === 'storage'" />

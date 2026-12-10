@@ -615,3 +615,120 @@ pub fn stop_system_wake_listener() {
         }
     }
 }
+
+/// Shared Win32 window frame & visibility helpers reused by DeskPin picker and Screenshot window detection.
+pub(crate) unsafe fn get_window_frame_rect(hwnd: HWND) -> Option<RECT> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    let clamp_to_monitor = |mut rect: RECT| -> RECT {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !mon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let work = mi.rcMonitor;
+                if rect.left < work.left && (work.left - rect.left) <= 16 {
+                    rect.left = work.left;
+                }
+                if rect.top < work.top && (work.top - rect.top) <= 16 {
+                    rect.top = work.top;
+                }
+                if rect.right > work.right && (rect.right - work.right) <= 16 {
+                    rect.right = work.right;
+                }
+                if rect.bottom > work.bottom && (rect.bottom - work.bottom) <= 16 {
+                    rect.bottom = work.bottom;
+                }
+            }
+        }
+        rect
+    };
+
+    let mut rect = RECT::default();
+    let res = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        &mut rect as *mut RECT as *mut _,
+        size_of::<RECT>() as u32,
+    );
+    if res.is_ok() && rect.right > rect.left && rect.bottom > rect.top {
+        return Some(clamp_to_monitor(rect));
+    }
+    if GetWindowRect(hwnd, &mut rect).is_ok() && rect.right > rect.left && rect.bottom > rect.top {
+        return Some(clamp_to_monitor(rect));
+    }
+    None
+}
+
+pub(crate) unsafe fn is_window_cloaked(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let mut cloaked: u32 = 0;
+    let res = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut _,
+        size_of::<u32>() as u32,
+    );
+    res.is_ok() && cloaked != 0
+}
+
+pub(crate) unsafe fn get_window_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = GetClassNameW(hwnd, &mut buf) as usize;
+    if len == 0 {
+        return String::new();
+    }
+    wide_slice_to_string(&buf[..len])
+}
+
+pub(crate) fn is_ignored_system_class_name(class_name: &str, allow_taskbar: bool) -> bool {
+    if !allow_taskbar && matches!(class_name, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        return true;
+    }
+    matches!(
+        class_name,
+        "Progman"
+            | "WorkerW"
+            | "NotifyIconOverflowWindow"
+            | "Windows.UI.Core.CoreWindow"
+            | "ForegroundStaging"
+            | "ApplicationManager_DesktopShellWindow"
+            | "ApplicationManager_ImmersiveShellWindow"
+            | "MultitaskingViewFrame"
+            | "TaskListThumbnailWnd"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "EdgeUiInputTopWndClass"
+            | "DummyDWMListenerWindow"
+            | "Shell_InputSwitchTopLevelWindow"
+            | "tooltips_class32"
+            | "ToolTip"
+            | "MortisBoxDeskPinBorder"
+            | "MortisBoxDeskPinPicker"
+            | "MortisBoxDeskPinControl"
+    )
+}
+
+pub(crate) unsafe fn is_transparent_clickthrough_layered(hwnd: HWND, ex_style: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetLayeredWindowAttributes, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
+    };
+
+    if (ex_style & WS_EX_LAYERED.0) == 0 {
+        return false;
+    }
+    if (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+        return true;
+    }
+    let mut alpha: u8 = 255;
+    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+    GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+        && (flags & LWA_ALPHA) != LAYERED_WINDOW_ATTRIBUTES_FLAGS(0)
+        && alpha == 0
+}

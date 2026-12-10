@@ -1,5 +1,5 @@
 use crate::models::{
-    DisplayInfo, OcrResult, PlatformPermissions, StartRecordingRequest,
+    CaptureWindowRect, DisplayInfo, OcrResult, PlatformPermissions, StartRecordingRequest,
 };
 use crate::platform::{
     ActiveRecorderHandle, CapturedScreen, ScrollReverserHandle, StoppedRecording,
@@ -18,6 +18,13 @@ extern "C" {
     fn mb_ocr_png_bytes(data: *const u8, len: usize) -> *mut c_char;
     fn mb_list_displays_json() -> *mut c_char;
     fn mb_capture_screen_png(display_id: *const c_char, out_path: *const c_char) -> *mut c_char;
+    fn mb_list_capture_windows_json(
+        display_x: i32,
+        display_y: i32,
+        display_w: u32,
+        display_h: u32,
+        scale_factor: f64,
+    ) -> *mut c_char;
     fn mb_recorder_start(
         mode: *const c_char,
         display_id: *const c_char,
@@ -153,6 +160,43 @@ pub fn capture_display_screen(
         display_x: meta.display_x,
         display_y: meta.display_y,
     })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MacCaptureWindowsPayload {
+    #[serde(default)]
+    windows: Vec<CaptureWindowRect>,
+    cursor_x: Option<i32>,
+    cursor_y: Option<i32>,
+}
+
+pub fn list_capture_windows(
+    display_x: i32,
+    display_y: i32,
+    display_w: u32,
+    display_h: u32,
+    scale_factor: f64,
+) -> (Vec<CaptureWindowRect>, Option<(i32, i32)>) {
+    let json = unsafe {
+        take_swift_string(mb_list_capture_windows_json(
+            display_x,
+            display_y,
+            display_w,
+            display_h,
+            scale_factor,
+        ))
+    };
+    if let Some(raw) = json {
+        if let Ok(parsed) = serde_json::from_str::<MacCaptureWindowsPayload>(&raw) {
+            let cursor = match (parsed.cursor_x, parsed.cursor_y) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            return (parsed.windows, cursor);
+        }
+    }
+    (Vec::new(), None)
 }
 
 pub struct MacMediaRecorder {

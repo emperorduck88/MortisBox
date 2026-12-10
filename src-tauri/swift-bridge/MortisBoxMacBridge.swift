@@ -397,6 +397,92 @@ public func mb_capture_screen_png(
     return makeCString(str)
 }
 
+@_cdecl("mb_list_capture_windows_json")
+public func mb_list_capture_windows_json(
+    _ displayX: Int32,
+    _ displayY: Int32,
+    _ displayW: UInt32,
+    _ displayH: UInt32,
+    _ scaleFactor: Double
+) -> UnsafeMutablePointer<CChar>? {
+    let scale = max(1.0, scaleFactor)
+    let dispLeft = Int(displayX)
+    let dispTop = Int(displayY)
+    let dispRight = dispLeft + Int(displayW)
+    let dispBottom = dispTop + Int(displayH)
+
+    var items: [[String: Any]] = []
+    if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        for info in list {
+            let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
+            if alpha <= 0.01 { continue }
+
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            // Include normal app windows (0) and dock/menu overlays up to 25, skip screen saver / cursor / high overlays
+            if layer < 0 || layer > 25 { continue }
+
+            let name = (info[kCGWindowName as String] as? String) ?? ""
+            let owner = (info[kCGWindowOwnerName as String] as? String) ?? ""
+            if name == "MortisBox Capture" || name == "MortisBox Region Frame" { continue }
+            if owner == "Window Server" { continue }
+
+            guard let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let bx = boundsDict["X"] as? Double,
+                  let by = boundsDict["Y"] as? Double,
+                  let bw = boundsDict["Width"] as? Double,
+                  let bh = boundsDict["Height"] as? Double
+            else { continue }
+
+            let pxLeft = max(dispLeft, Int(round(bx * scale)))
+            let pxTop = max(dispTop, Int(round(by * scale)))
+            let pxRight = min(dispRight, Int(round((bx + bw) * scale)))
+            let pxBottom = min(dispBottom, Int(round((by + bh) * scale)))
+            let w = pxRight - pxLeft
+            let h = pxBottom - pxTop
+            if w < 24 || h < 24 { continue }
+
+            let relX = pxLeft - dispLeft
+            let relY = pxTop - dispTop
+            let title = name.isEmpty ? owner : name
+
+            items.append([
+                "x": relX,
+                "y": relY,
+                "width": w,
+                "height": h,
+                "title": title,
+            ])
+        }
+    }
+
+    // Full-display fallback at lowest Z-order
+    items.append([
+        "x": 0,
+        "y": 0,
+        "width": Int(displayW),
+        "height": Int(displayH),
+        "title": "",
+    ])
+
+    var payload: [String: Any] = ["windows": items]
+    if let ev = CGEvent(source: nil) {
+        let loc = ev.location
+        let cx = Int(round(loc.x * scale))
+        let cy = Int(round(loc.y * scale))
+        if cx >= dispLeft && cx < dispRight && cy >= dispTop && cy < dispBottom {
+            payload["cursorX"] = cx - dispLeft
+            payload["cursorY"] = cy - dispTop
+        }
+    }
+
+    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+          let str = String(data: data, encoding: .utf8)
+    else {
+        return nil
+    }
+    return makeCString(str)
+}
+
 // MARK: - 4. High-FPS Screen & System/Mic Audio Recorder (ScreenCaptureKit + VideoToolbox + AVAudioEngine)
 
 @available(macOS 12.3, *)

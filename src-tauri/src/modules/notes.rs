@@ -15,6 +15,50 @@ fn detect_attachment_kind(ext: &str) -> &'static str {
     }
 }
 
+fn persist_note_attachment(
+    data_root: &Path,
+    db: &crate::storage::db::Database,
+    note_id: &str,
+    file_name: String,
+    kind: &str,
+    ext: &str,
+    write_payload: impl FnOnce(&Path) -> Result<(u64, Option<image::DynamicImage>), String>,
+) -> Result<NoteAttachment, String> {
+    let prefix = match kind {
+        "image" => "image",
+        "video" => "video",
+        "audio" => "audio",
+        _ => "file",
+    };
+    let rel_dir = format!("notes/{note_id}");
+    let (rel_path, _) =
+        crate::storage::allocate_timestamped_rel_path(data_root, &rel_dir, prefix, ext);
+    let target_abs = data_root.join(&rel_path);
+    let (byte_size, decoded_img) = write_payload(&target_abs)?;
+
+    let thumb_rel_path = if kind == "image" {
+        decoded_img
+            .and_then(|img| crate::storage::save_image_thumbnail(data_root, &img, "note", 400, 280))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let att = NoteAttachment {
+        id: Uuid::new_v4().to_string(),
+        note_id: note_id.to_string(),
+        kind: kind.to_string(),
+        file_name,
+        rel_path,
+        thumb_rel_path,
+        byte_size,
+        duration_ms: 0,
+        created_at: Utc::now().timestamp_millis(),
+    };
+    db.insert_note_attachment(&att)?;
+    Ok(att)
+}
+
 pub fn attach_file_to_note_with_root(
     data_root: &Path,
     db: &crate::storage::db::Database,
@@ -33,50 +77,17 @@ pub fn attach_file_to_note_with_root(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "bin".into());
     let kind = detect_attachment_kind(&ext);
-    let prefix = match kind {
-        "image" => "image",
-        "video" => "video",
-        "audio" => "audio",
-        _ => "file",
-    };
-    let att_id = Uuid::new_v4().to_string();
 
-    let rel_dir = format!("notes/{note_id}");
-    let (rel_path, _) =
-        crate::storage::allocate_timestamped_rel_path(data_root, &rel_dir, prefix, &ext);
-    let target_abs = data_root.join(&rel_path);
-    fs::copy(source_path, &target_abs).map_err(|e| e.to_string())?;
-    let byte_size = fs::metadata(&target_abs).map(|m| m.len()).unwrap_or(0);
-
-    let mut thumb_rel_path = String::new();
-    if kind == "image" {
-        if let Ok(img) = image::open(&target_abs) {
-            let thumb = img.thumbnail(400, 280);
-            let (t_rel, _) = crate::storage::allocate_timestamped_rel_path(
-                data_root,
-                "thumbs",
-                "note",
-                "png",
-            );
-            if thumb.save(data_root.join(&t_rel)).is_ok() {
-                thumb_rel_path = t_rel;
-            }
-        }
-    }
-
-    let att = NoteAttachment {
-        id: att_id,
-        note_id: note_id.to_string(),
-        kind: kind.to_string(),
-        file_name,
-        rel_path,
-        thumb_rel_path,
-        byte_size,
-        duration_ms: 0,
-        created_at: Utc::now().timestamp_millis(),
-    };
-    db.insert_note_attachment(&att)?;
-    Ok(att)
+    persist_note_attachment(data_root, db, note_id, file_name, kind, &ext, |target_abs| {
+        fs::copy(source_path, target_abs).map_err(|e| e.to_string())?;
+        let byte_size = fs::metadata(target_abs).map(|m| m.len()).unwrap_or(0);
+        let decoded = if kind == "image" {
+            image::open(target_abs).ok()
+        } else {
+            None
+        };
+        Ok((byte_size, decoded))
+    })
 }
 
 pub fn attach_file_to_note(
@@ -155,48 +166,15 @@ pub async fn add_note_attachment_from_bytes(
             detect_attachment_kind(&ext)
         };
 
-        let prefix = match kind {
-            "image" => "image",
-            "video" => "video",
-            "audio" => "audio",
-            _ => "file",
-        };
-        let att_id = Uuid::new_v4().to_string();
-        let rel_dir = format!("notes/{note_id}");
-        let (rel_path, _) =
-            crate::storage::allocate_timestamped_rel_path(&data_root, &rel_dir, prefix, &ext);
-        let abs = data_root.join(&rel_path);
-        fs::write(&abs, &raw).map_err(|e| e.to_string())?;
-
-        let mut thumb_rel_path = String::new();
-        if kind == "image" {
-            if let Ok(img) = image::load_from_memory(&raw) {
-                let thumb = img.thumbnail(400, 280);
-                let (t_rel, _) = crate::storage::allocate_timestamped_rel_path(
-                    &data_root,
-                    "thumbs",
-                    "note",
-                    "png",
-                );
-                if thumb.save(data_root.join(&t_rel)).is_ok() {
-                    thumb_rel_path = t_rel;
-                }
-            }
-        }
-
-        let att = NoteAttachment {
-            id: att_id,
-            note_id,
-            kind: kind.to_string(),
-            file_name,
-            rel_path,
-            thumb_rel_path,
-            byte_size: raw.len() as u64,
-            duration_ms: 0,
-            created_at: Utc::now().timestamp_millis(),
-        };
-        db.insert_note_attachment(&att)?;
-        Ok(att)
+        persist_note_attachment(&data_root, &db, &note_id, file_name, kind, &ext, |abs| {
+            fs::write(abs, &raw).map_err(|e| e.to_string())?;
+            let decoded = if kind == "image" {
+                image::load_from_memory(&raw).ok()
+            } else {
+                None
+            };
+            Ok((raw.len() as u64, decoded))
+        })
     })
     .await
     .map_err(|e| format!("{}: {e}", crate::state::tr("保存附件任务异常", "Failed to save attachment")))?

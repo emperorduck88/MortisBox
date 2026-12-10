@@ -407,6 +407,18 @@ pub struct AudioDeviceInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CaptureWindowRect {
+    /// Physical pixels relative to the captured display origin (display_x, display_y)
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptureSessionPayload {
     pub session_id: String,
     pub temp_rel_path: String,
@@ -417,6 +429,12 @@ pub struct CaptureSessionPayload {
     pub display_y: i32,
     #[serde(default)]
     pub mode: String, // "screenshot" | "region"
+    #[serde(default)]
+    pub windows: Vec<CaptureWindowRect>,
+    #[serde(default)]
+    pub cursor_x: Option<i32>,
+    #[serde(default)]
+    pub cursor_y: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -650,15 +650,7 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                         "image",
                         "png",
                     );
-                    let (thumb_rel, _) = crate::storage::allocate_timestamped_rel_path(
-                        &data_root,
-                        "thumbs",
-                        "clipboard",
-                        "png",
-                    );
-
                     let abs = data_root.join(&rel);
-                    let thumb_abs = data_root.join(&thumb_rel);
 
                     if let Some(rgba) = ImageBuffer::<Rgba<u8>, _>::from_raw(
                         img.width as u32,
@@ -673,8 +665,14 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                                 let _ = fs::remove_file(&abs);
                                 return;
                             }
-                            let thumb = image::DynamicImage::ImageRgba8(rgba).thumbnail(360, 220);
-                            let _ = thumb.save(&thumb_abs);
+                            let thumb_rel = crate::storage::save_image_thumbnail(
+                                &data_root,
+                                &image::DynamicImage::ImageRgba8(rgba),
+                                "clipboard",
+                                360,
+                                220,
+                            )
+                            .unwrap_or_default();
                             let item = ClipboardItem {
                                 id,
                                 kind: "image".into(),
@@ -807,6 +805,17 @@ pub fn list_clipboard_items(
     Ok(alive)
 }
 
+pub fn write_rgba_to_clipboard(img: image::RgbaImage) -> Result<(), String> {
+    let (w, h) = img.dimensions();
+    let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
+    cb.set_image(ImageData {
+        width: w as usize,
+        height: h as usize,
+        bytes: Cow::Owned(img.into_raw()),
+    })
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn copy_clipboard_item(
     state: tauri::State<'_, AppState>,
@@ -827,18 +836,12 @@ pub fn copy_clipboard_item(
 
     state.clipboard_self_write.store(true, Ordering::SeqCst);
     let write_res: Result<(), String> = (|| {
-        let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
         if item.kind == "image" {
             let abs = state.storage.read().data_root.join(&item.file_rel_path);
             let img = image::open(&abs).map_err(|e| e.to_string())?.to_rgba8();
-            let (w, h) = img.dimensions();
-            cb.set_image(ImageData {
-                width: w as usize,
-                height: h as usize,
-                bytes: Cow::Owned(img.into_raw()),
-            })
-            .map_err(|e| e.to_string())?;
+            write_rgba_to_clipboard(img)?;
         } else if item.kind == "files" {
+            let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
             let paths: Vec<PathBuf> = item
                 .content_text
                 .lines()
@@ -853,6 +856,7 @@ pub fn copy_clipboard_item(
                 cb.set_text(item.content_text).map_err(|e| e.to_string())?;
             }
         } else {
+            let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
             cb.set_text(item.content_text).map_err(|e| e.to_string())?;
         }
         Ok(())

@@ -54,6 +54,22 @@ pub fn allocate_timestamped_rel_path(
     }
 }
 
+/// Save a PNG thumbnail into `thumbs/` and return its relative path on success.
+pub fn save_image_thumbnail(
+    data_root: &Path,
+    img: &image::DynamicImage,
+    prefix: &str,
+    max_w: u32,
+    max_h: u32,
+) -> Option<String> {
+    let (rel, _) = allocate_timestamped_rel_path(data_root, "thumbs", prefix, "png");
+    if img.thumbnail(max_w, max_h).save(data_root.join(&rel)).is_ok() {
+        Some(rel)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct BootstrapPointer {
     data_root: String,

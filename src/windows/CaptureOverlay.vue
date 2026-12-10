@@ -52,6 +52,18 @@ interface PixelSample {
   hex: string;
 }
 
+interface HoveredWindowBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  nativeW: number;
+  nativeH: number;
+  title: string;
+}
+
+const WINDOW_CLICK_DRAG_THRESHOLD = 4;
+
 const session = ref<CaptureSessionPayload | null>(null);
 const activeSessionId = ref(props.sessionId);
 const bgImage = ref<HTMLImageElement | null>(null);
@@ -62,6 +74,9 @@ let unlistenStart: (() => void) | null = null;
 let unlistenReset: (() => void) | null = null;
 
 const sel = ref<{ x: number; y: number; w: number; h: number } | null>(null);
+const hoveredWindow = ref<HoveredWindowBox | null>(null);
+let pendingWindowClick: HoveredWindowBox | null = null;
+let hasPointerMoved = false;
 const selInteract = ref<SelInteractKind | null>(null);
 const selOrigin = ref({
   pointerX: 0,
@@ -196,12 +211,48 @@ const toolbarPos = computed(() => {
   );
   const estHeight = showSubBar.value ? 88 : 48;
   const below = sel.value.y + sel.value.h + 10;
-  const top =
-    below + estHeight < window.innerHeight
-      ? below
-      : Math.max(margin, sel.value.y - estHeight - 6);
+  let top: number;
+  if (below + estHeight + margin <= window.innerHeight) {
+    top = below;
+  } else if (sel.value.y - estHeight - 6 >= margin) {
+    top = sel.value.y - estHeight - 6;
+  } else {
+    top = Math.max(margin, window.innerHeight - estHeight - margin);
+  }
   return { left: `${left}px`, top: `${top}px` };
 });
+
+function findWindowAt(cssX: number, cssY: number): HoveredWindowBox | null {
+  const wins = session.value?.windows;
+  if (!wins || wins.length === 0) return null;
+  const cssW = window.innerWidth;
+  const cssH = window.innerHeight;
+  const natW = bgImage.value?.naturalWidth || session.value?.width || cssW;
+  const natH = bgImage.value?.naturalHeight || session.value?.height || cssH;
+  if (cssW <= 0 || cssH <= 0 || natW <= 0 || natH <= 0) return null;
+
+  const scaleX = cssW / natW;
+  const scaleY = cssH / natH;
+
+  for (const w of wins) {
+    const x = w.x * scaleX;
+    const y = w.y * scaleY;
+    const width = w.width * scaleX;
+    const height = w.height * scaleY;
+    if (cssX >= x && cssX <= x + width && cssY >= y && cssY <= y + height) {
+      return {
+        x,
+        y,
+        w: width,
+        h: height,
+        nativeW: w.width,
+        nativeH: w.height,
+        title: w.title || "",
+      };
+    }
+  }
+  return null;
+}
 
 function ensureProbeCtx(): CanvasRenderingContext2D | null {
   if (!probeCanvas) {
@@ -649,6 +700,35 @@ function renderCanvas() {
       ctx.fillRect(handle.x - half, handle.y - half, hs, hs);
       ctx.strokeRect(handle.x - half, handle.y - half, hs, hs);
     }
+  } else if (hoveredWindow.value && hoveredWindow.value.w > 2 && hoveredWindow.value.h > 2) {
+    // Snipaste-style window hover highlight: brighten hovered window and draw crisp accent frame
+    const { x, y, w, h } = hoveredWindow.value;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    if (img) {
+      ctx.drawImage(img, 0, 0, cssW, cssH);
+    } else {
+      ctx.clearRect(x, y, w, h);
+    }
+    ctx.restore();
+
+    const inset = 1.5;
+    const bx = x + inset;
+    const by = y + inset;
+    const bw = Math.max(1, w - inset * 2);
+    const bh = Math.max(1, h - inset * 2);
+
+    ctx.save();
+    ctx.strokeStyle = isRegionMode.value ? "#ef4444" : "#5e6ad2";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 1.5, by + 1.5, Math.max(1, bw - 3), Math.max(1, bh - 3));
+    ctx.restore();
   }
 
   drawMagnifier(ctx, cssW, cssH);
@@ -920,9 +1000,17 @@ function onPointerDown(e: PointerEvent) {
   }
 
   if (isRegionMode.value || tool.value === "select" || !sel.value) {
+    const candidateWin = findWindowAt(x, y);
+    pendingWindowClick = candidateWin;
     selInteract.value = "new";
     selOrigin.value = { pointerX: x, pointerY: y, x, y, w: 0, h: 0 };
-    sel.value = { x, y, w: 0, h: 0 };
+    if (candidateWin) {
+      hoveredWindow.value = candidateWin;
+      sel.value = null;
+    } else {
+      hoveredWindow.value = null;
+      sel.value = { x, y, w: 0, h: 0 };
+    }
     ops.value = [];
     undoStack.value = [];
     redoStack.value = [];
@@ -943,6 +1031,7 @@ function onPointerDown(e: PointerEvent) {
 }
 
 function onPointerMove(e: PointerEvent) {
+  hasPointerMoved = true;
   const x = e.clientX;
   const y = e.clientY;
   const cssW = window.innerWidth;
@@ -993,6 +1082,14 @@ function onPointerMove(e: PointerEvent) {
     const dy = y - o.pointerY;
 
     if (selInteract.value === "new") {
+      if (pendingWindowClick) {
+        if (Math.hypot(dx, dy) < WINDOW_CLICK_DRAG_THRESHOLD) {
+          scheduleRender();
+          return;
+        }
+        pendingWindowClick = null;
+        hoveredWindow.value = null;
+      }
       sel.value = {
         x: Math.min(o.pointerX, x),
         y: Math.min(o.pointerY, y),
@@ -1030,13 +1127,19 @@ function onPointerMove(e: PointerEvent) {
     return;
   }
 
-  // Update dynamic cursor, rectangle hover highlight & live magnifier
+  // Update dynamic cursor, rectangle hover highlight, window hover & live magnifier
   const prevHoverIdx = hoveredRectIdx.value;
   if (tool.value === "eyedropper") {
     hoveredRectIdx.value = null;
+    hoveredWindow.value = null;
+    hoverCursor.value = "crosshair";
+  } else if (!sel.value || sel.value.w <= 4) {
+    hoveredRectIdx.value = null;
+    hoveredWindow.value = findWindowAt(x, y);
     hoverCursor.value = "crosshair";
   } else {
-    const rectHit = sel.value ? hitTestRectAnnotations(x, y) : null;
+    hoveredWindow.value = null;
+    const rectHit = hitTestRectAnnotations(x, y);
     if (rectHit) {
       hoveredRectIdx.value = rectHit.index;
       hoverCursor.value = rectHit.cursor;
@@ -1097,7 +1200,16 @@ function onPointerUp() {
   }
 
   if (selInteract.value) {
+    if (selInteract.value === "new" && pendingWindowClick) {
+      const pw = pendingWindowClick;
+      pendingWindowClick = null;
+      hoveredWindow.value = null;
+      sel.value = { x: pw.x, y: pw.y, w: pw.w, h: pw.h };
+    }
     selInteract.value = null;
+    if (sel.value && (sel.value.w <= 4 || sel.value.h <= 4)) {
+      sel.value = null;
+    }
     scheduleRender();
     measureToolbarWidth();
   } else if (activeOp.value) {
@@ -1128,6 +1240,9 @@ function onPointerLeave() {
   pointerPos.value.inside = false;
   if (!rectInteract.value) {
     hoveredRectIdx.value = null;
+  }
+  if (!selInteract.value) {
+    hoveredWindow.value = null;
   }
   scheduleRender();
 }
@@ -1225,6 +1340,10 @@ async function confirmRegionSelection() {
 function resetRegionSelection() {
   sel.value = null;
   selInteract.value = null;
+  pendingWindowClick = null;
+  hoveredWindow.value = pointerPos.value.inside
+    ? findWindowAt(pointerPos.value.x, pointerPos.value.y)
+    : null;
   scheduleRender();
 }
 
@@ -1408,6 +1527,9 @@ function resetOverlayState() {
     rafId = null;
   }
   sel.value = null;
+  hoveredWindow.value = null;
+  pendingWindowClick = null;
+  hasPointerMoved = false;
   selInteract.value = null;
   hoverCursor.value = "crosshair";
   tool.value = "select";
@@ -1435,11 +1557,35 @@ function resetOverlayState() {
   }
 }
 
+function syncInitialCursorHover() {
+  const payload = session.value;
+  if (!payload || sel.value || hasPointerMoved) return;
+  if (
+    payload.cursorX != null &&
+    payload.cursorY != null &&
+    payload.width > 0 &&
+    payload.height > 0 &&
+    window.innerWidth > 0 &&
+    window.innerHeight > 0
+  ) {
+    const cx = (payload.cursorX * window.innerWidth) / payload.width;
+    const cy = (payload.cursorY * window.innerHeight) / payload.height;
+    pointerPos.value = { x: cx, y: cy, inside: true };
+    hoveredWindow.value = findWindowAt(cx, cy);
+  }
+}
+
+function onWindowResize() {
+  syncInitialCursorHover();
+  renderCanvas();
+}
+
 function loadSessionPayload(payload: CaptureSessionPayload) {
   resetOverlayState();
   session.value = payload;
   activeSessionId.value = payload.sessionId;
   toolbarWidth.value = payload.mode === "region" ? 280 : 880;
+  syncInitialCursorHover();
   renderCanvas();
 
   const img = new Image();
@@ -1447,6 +1593,7 @@ function loadSessionPayload(payload: CaptureSessionPayload) {
   img.onload = () => {
     if (activeSessionId.value !== payload.sessionId) return;
     bgImage.value = img;
+    syncInitialCursorHover();
     renderCanvas();
   };
   img.onerror = () => {
@@ -1457,7 +1604,7 @@ function loadSessionPayload(payload: CaptureSessionPayload) {
 
 onMounted(async () => {
   window.addEventListener("keydown", onKeyDown);
-  window.addEventListener("resize", renderCanvas);
+  window.addEventListener("resize", onWindowResize);
 
   unlistenStart = await safeListen<CaptureSessionPayload>(
     "capture-session-start",
@@ -1492,7 +1639,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (rafId !== null) window.cancelAnimationFrame(rafId);
   window.removeEventListener("keydown", onKeyDown);
-  window.removeEventListener("resize", renderCanvas);
+  window.removeEventListener("resize", onWindowResize);
   unlistenStart?.();
   unlistenReset?.();
 });
@@ -1536,11 +1683,27 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <!-- Hovered window size & title badge (before selection) -->
+    <div
+      v-if="(!sel || sel.w <= 2) && hoveredWindow && hoveredWindow.w > 2 && hoveredWindow.h > 2"
+      class="fixed px-2 py-0.5 rounded bg-black/80 text-white text-[11px] font-mono pointer-events-none max-w-[360px] truncate"
+      :style="{
+        left: `${Math.max(8, hoveredWindow.x)}px`,
+        top: `${hoveredWindow.y >= 28 ? hoveredWindow.y - 24 : hoveredWindow.y + 8}px`,
+      }"
+    >
+      {{ hoveredWindow.nativeW }} × {{ hoveredWindow.nativeH }} px
+      <span v-if="hoveredWindow.title" class="ml-1.5 font-sans text-white/75">· {{ hoveredWindow.title }}</span>
+    </div>
+
     <!-- Native size badge -->
     <div
       v-if="sel && sel.w > 2 && sel.h > 2"
       class="fixed px-2 py-0.5 rounded bg-black/80 text-white text-[11px] font-mono pointer-events-none"
-      :style="{ left: `${sel.x}px`, top: `${Math.max(8, sel.y - 24)}px` }"
+      :style="{
+        left: `${Math.max(8, sel.x)}px`,
+        top: `${sel.y >= 28 ? sel.y - 24 : sel.y + 8}px`,
+      }"
     >
       {{ nativeCropSize.w }} × {{ nativeCropSize.h }} px
       <span v-if="pickedHex" class="ml-2 text-amber-300">{{ pickedHex }} {{ t("capture.colorCopied") }}</span>

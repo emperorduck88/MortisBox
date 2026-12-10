@@ -1,5 +1,6 @@
 use crate::models::{
-    AudioDeviceInfo, DisplayInfo, OcrResult, PlatformPermissions, StartRecordingRequest,
+    AudioDeviceInfo, CaptureWindowRect, DisplayInfo, OcrResult, PlatformPermissions,
+    StartRecordingRequest,
 };
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, WebviewWindow};
@@ -95,6 +96,31 @@ pub fn capture_display_screen_memory(
     {
         let _ = (display_id, temp_dir);
         Err(crate::state::tr("当前平台暂不支持截屏", "Screen capture is not supported on this platform").into())
+    }
+}
+
+/// Enumerate visible top-level windows on the captured display in Z-order (topmost first),
+/// plus the current cursor position relative to the display origin in physical pixels.
+pub fn list_capture_windows(
+    display_x: i32,
+    display_y: i32,
+    display_w: u32,
+    display_h: u32,
+    scale_factor: f64,
+) -> (Vec<CaptureWindowRect>, Option<(i32, i32)>) {
+    #[cfg(windows)]
+    {
+        let _ = scale_factor;
+        windows::capture::list_capture_windows(display_x, display_y, display_w, display_h)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::list_capture_windows(display_x, display_y, display_w, display_h, scale_factor)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (display_x, display_y, display_w, display_h, scale_factor);
+        (Vec::new(), None)
     }
 }
 
@@ -368,4 +394,15 @@ pub fn stop_system_wake_listener() {
     {
         windows::stop_system_wake_listener();
     }
+}
+
+/// Suppress console window flashing when spawning background CLI tools (ffmpeg, asr, powershell) on Windows.
+pub fn configure_background_command(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }

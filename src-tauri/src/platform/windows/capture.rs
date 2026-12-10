@@ -1,12 +1,18 @@
+use crate::models::CaptureWindowRect;
 use crate::platform::CapturedScreen;
+use std::ffi::OsString;
 use std::mem::size_of;
+use std::os::windows::ffi::OsStringExt;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
     SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    EnumWindows, GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowTextW, IsIconic,
+    IsWindowVisible, GWL_EXSTYLE, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    WS_EX_TOOLWINDOW,
 };
 
 fn display_geometry(display_id: Option<&str>) -> (i32, i32, i32, i32, f64) {
@@ -130,4 +136,155 @@ pub fn capture_display_screen_bmp(
         "bmp",
         "image/bmp",
     ))
+}
+
+fn wide_buf_to_string(buf: &[u16], len: usize) -> String {
+    let actual = len.min(buf.len());
+    OsString::from_wide(&buf[..actual])
+        .to_string_lossy()
+        .trim()
+        .to_string()
+}
+
+/// Enumerate visible top-level windows on the captured display in front-to-back Z-order
+/// using DWM extended frame bounds (excluding invisible drop shadows and cloaked UWP apps),
+/// plus the current cursor position relative to the display origin.
+pub fn list_capture_windows(
+    display_x: i32,
+    display_y: i32,
+    display_w: u32,
+    display_h: u32,
+) -> (Vec<CaptureWindowRect>, Option<(i32, i32)>) {
+    struct EnumCtx {
+        display_x: i32,
+        display_y: i32,
+        display_w: i32,
+        display_h: i32,
+        windows: Vec<CaptureWindowRect>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut EnumCtx);
+
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+
+        if super::is_window_cloaked(hwnd) {
+            return BOOL(1);
+        }
+
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if super::is_transparent_clickthrough_layered(hwnd, ex_style) {
+            return BOOL(1);
+        }
+
+        let class_name = super::get_window_class_name(hwnd);
+        if super::is_ignored_system_class_name(&class_name, true) {
+            return BOOL(1);
+        }
+
+        let mut title_buf = [0u16; 256];
+        let title_len = GetWindowTextW(hwnd, &mut title_buf) as usize;
+        let title = wide_buf_to_string(&title_buf, title_len);
+
+        // Exclude our own capture overlay & recording frame windows
+        if matches!(
+            title.as_str(),
+            "MortisBox Capture" | "MortisBox Region Frame"
+        ) {
+            return BOOL(1);
+        }
+
+        let is_taskbar = matches!(
+            class_name.as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        );
+
+        // Skip untitled tool windows (IME popups, Chromium helper windows, hidden drag hosts)
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 && title.is_empty() && !is_taskbar {
+            return BOOL(1);
+        }
+
+        let Some(rect) = super::get_window_frame_rect(hwnd) else {
+            return BOOL(1);
+        };
+
+        let disp_right = ctx.display_x + ctx.display_w;
+        let disp_bottom = ctx.display_y + ctx.display_h;
+        let left = rect.left.max(ctx.display_x);
+        let top = rect.top.max(ctx.display_y);
+        let right = rect.right.min(disp_right);
+        let bottom = rect.bottom.min(disp_bottom);
+        let w = right - left;
+        let h = bottom - top;
+
+        if w < 24 || h < 24 {
+            return BOOL(1);
+        }
+
+        let rel_x = left - ctx.display_x;
+        let rel_y = top - ctx.display_y;
+        let uw = w as u32;
+        let uh = h as u32;
+
+        // Avoid pushing duplicate identical bounds from stacked wrapper windows
+        if ctx
+            .windows
+            .iter()
+            .any(|existing| existing.x == rel_x && existing.y == rel_y && existing.width == uw && existing.height == uh)
+        {
+            return BOOL(1);
+        }
+
+        ctx.windows.push(CaptureWindowRect {
+            x: rel_x,
+            y: rel_y,
+            width: uw,
+            height: uh,
+            title,
+        });
+
+        BOOL(1)
+    }
+
+    let mut ctx = EnumCtx {
+        display_x,
+        display_y,
+        display_w: display_w as i32,
+        display_h: display_h as i32,
+        windows: Vec::with_capacity(32),
+    };
+
+    let cursor = unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut EnumCtx as isize));
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_ok()
+            && pt.x >= display_x
+            && pt.x < display_x + (display_w as i32)
+            && pt.y >= display_y
+            && pt.y < display_y + (display_h as i32)
+        {
+            Some((pt.x - display_x, pt.y - display_y))
+        } else {
+            None
+        }
+    };
+
+    // Append full-display fallback at lowest Z-order so hovering empty desktop highlights the whole screen
+    if !ctx
+        .windows
+        .iter()
+        .any(|w| w.x == 0 && w.y == 0 && w.width == display_w && w.height == display_h)
+    {
+        ctx.windows.push(CaptureWindowRect {
+            x: 0,
+            y: 0,
+            width: display_w,
+            height: display_h,
+            title: String::new(),
+        });
+    }
+
+    (ctx.windows, cursor)
 }

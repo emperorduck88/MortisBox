@@ -8,11 +8,11 @@ import { formatBytes, formatDuration, formatRelativeTime } from "@/utils/format"
 import type { MediaRecord } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
-import AppModal from "@/components/ui/AppModal.vue";
 import type { PreviewMediaPayload } from "@/components/ui/MediaLightbox.vue";
 
 const emit = defineEmits<{
   preview: [media: PreviewMediaPayload];
+  ocr: [relPath: string];
 }>();
 
 const toast = useToastStore();
@@ -21,7 +21,6 @@ const records = ref<MediaRecord[]>([]);
 const kindFilter = ref<"all" | "screenshot" | "recording" | "audio">("all");
 const searchQuery = ref("");
 const transcribingId = ref<string | null>(null);
-const ocrResultText = ref("");
 
 const kindTabs = computed(() => [
   { k: "all", l: t("media.tabAll") },
@@ -75,24 +74,8 @@ function openPreview(item: MediaRecord) {
   });
 }
 
-async function handleOcr(item: MediaRecord) {
-  try {
-    const res = await api.runNativeOcrOnFile(item.relPath);
-    if (res.text) {
-      ocrResultText.value = res.text;
-      toast.success(t("main.ocrDone", { engine: res.engine }));
-    } else {
-      toast.warning(t("media.ocrEmpty"));
-    }
-  } catch (err) {
-    toast.error(t("media.ocrFailed", { err: String(err) }));
-  }
-}
-
-async function copyOcrResult() {
-  if (!ocrResultText.value) return;
-  await navigator.clipboard?.writeText(ocrResultText.value);
-  toast.success(t("main.ocrCopied"));
+function handleOcr(item: MediaRecord) {
+  emit("ocr", item.relPath);
 }
 
 async function handlePin(item: MediaRecord) {
@@ -327,22 +310,5 @@ async function handleOpenInEditor(item: MediaRecord) {
         </div>
       </div>
     </div>
-
-    <AppModal
-      :open="Boolean(ocrResultText)"
-      :title="t('main.ocrModalTitle')"
-      @close="ocrResultText = ''"
-    >
-      <textarea
-        v-model="ocrResultText"
-        rows="8"
-        class="w-full p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[14px] leading-relaxed selectable outline-none"
-      />
-      <template #footer>
-        <AppButton size="sm" variant="primary" @click="copyOcrResult">
-          {{ t("main.copyText") }}
-        </AppButton>
-      </template>
-    </AppModal>
   </div>
 </template>

@@ -219,6 +219,14 @@ export interface AudioDeviceInfo {
   isDefault: boolean;
 }
 
+export interface CaptureWindowRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title?: string;
+}
+
 export interface CaptureSessionPayload {
   sessionId: string;
   tempRelPath: string;
@@ -228,6 +236,9 @@ export interface CaptureSessionPayload {
   displayX: number;
   displayY: number;
   mode?: "screenshot" | "region";
+  windows?: CaptureWindowRect[];
+  cursorX?: number | null;
+  cursorY?: number | null;
 }
 
 export interface OcrResult {

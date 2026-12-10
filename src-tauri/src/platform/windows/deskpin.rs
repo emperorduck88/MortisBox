@@ -7,13 +7,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     BOOL, COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
-};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateBitmap, CreateDIBSection, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
-    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBRUSH, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    InvalidateRect, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBRUSH, HDC, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -21,20 +17,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyCursor, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows, GetAncestor,
-    GetClassNameW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenuEx,
-    TranslateMessage, EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
-    EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, HCURSOR, HMENU, HWND_NOTOPMOST,
-    HWND_TOPMOST, ICONINFO, IDC_CROSS, LWA_ALPHA, LWA_COLORKEY, MF_GRAYED, MF_STRING, MSG,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+    RegisterClassW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+    SetWindowPos, ShowWindow, TrackPopupMenuEx, TranslateMessage, EVENT_SYSTEM_CAPTUREEND,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, HCURSOR, HMENU,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_CROSS, LWA_ALPHA, LWA_COLORKEY, MF_GRAYED,
+    MF_STRING, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_APP_TOGGLE_PICKER: u32 = WM_APP + 101;
@@ -349,80 +344,7 @@ unsafe fn create_border_window(hinstance: HINSTANCE) -> Option<HWND> {
 }
 
 unsafe fn get_window_frame_rect(hwnd: HWND) -> Option<RECT> {
-    let mut rect = RECT::default();
-    let res = DwmGetWindowAttribute(
-        hwnd,
-        DWMWA_EXTENDED_FRAME_BOUNDS,
-        &mut rect as *mut RECT as *mut _,
-        size_of::<RECT>() as u32,
-    );
-    if res.is_ok() && rect.right > rect.left && rect.bottom > rect.top {
-        return Some(clamp_rect_to_monitor(hwnd, rect));
-    }
-    if GetWindowRect(hwnd, &mut rect).is_ok() && rect.right > rect.left && rect.bottom > rect.top {
-        return Some(clamp_rect_to_monitor(hwnd, rect));
-    }
-    None
-}
-
-unsafe fn clamp_rect_to_monitor(hwnd: HWND, mut rect: RECT) -> RECT {
-    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    if !mon.is_invalid() {
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(mon, &mut mi).as_bool() {
-            let work = mi.rcMonitor;
-            if rect.left < work.left && (work.left - rect.left) <= 16 {
-                rect.left = work.left;
-            }
-            if rect.top < work.top && (work.top - rect.top) <= 16 {
-                rect.top = work.top;
-            }
-            if rect.right > work.right && (rect.right - work.right) <= 16 {
-                rect.right = work.right;
-            }
-            if rect.bottom > work.bottom && (rect.bottom - work.bottom) <= 16 {
-                rect.bottom = work.bottom;
-            }
-        }
-    }
-    rect
-}
-
-unsafe fn is_window_cloaked(hwnd: HWND) -> bool {
-    let mut cloaked: u32 = 0;
-    let res = DwmGetWindowAttribute(
-        hwnd,
-        DWMWA_CLOAKED,
-        &mut cloaked as *mut u32 as *mut _,
-        size_of::<u32>() as u32,
-    );
-    res.is_ok() && cloaked != 0
-}
-
-unsafe fn is_ignored_system_class(hwnd: HWND) -> bool {
-    let mut buf = [0u16; 128];
-    let len = GetClassNameW(hwnd, &mut buf) as usize;
-    if len == 0 {
-        return false;
-    }
-    let name = String::from_utf16_lossy(&buf[..len]);
-    matches!(
-        name.as_str(),
-        "Progman"
-            | "WorkerW"
-            | "Shell_TrayWnd"
-            | "Shell_SecondaryTrayWnd"
-            | "NotifyIconOverflowWindow"
-            | "Windows.UI.Core.CoreWindow"
-            | "ForegroundStaging"
-            | "ApplicationManager_DesktopShellWindow"
-            | "MultitaskingViewFrame"
-            | "TaskListThumbnailWnd"
-            | "TopLevelWindowForOverflowXamlIsland"
-    )
+    super::get_window_frame_rect(hwnd)
 }
 
 unsafe fn find_target_window_at_point(pt: POINT) -> Option<HWND> {
@@ -445,12 +367,17 @@ unsafe fn find_target_window_at_point(pt: POINT) -> Option<HWND> {
             return BOOL(1);
         }
 
-        if is_window_cloaked(hwnd) || is_ignored_system_class(hwnd) {
+        if super::is_window_cloaked(hwnd) {
+            return BOOL(1);
+        }
+
+        let class_name = super::get_window_class_name(hwnd);
+        if super::is_ignored_system_class_name(&class_name, false) {
             return BOOL(1);
         }
 
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        if (ex_style & WS_EX_TRANSPARENT.0) != 0 && (ex_style & WS_EX_LAYERED.0) != 0 {
+        if super::is_transparent_clickthrough_layered(hwnd, ex_style) {
             return BOOL(1);
         }
 
@@ -694,7 +621,7 @@ unsafe fn sync_single_pinned(raw: isize, entry: &mut PinnedEntry) -> bool {
 
     let should_show = IsWindowVisible(target).as_bool()
         && !IsIconic(target).as_bool()
-        && !is_window_cloaked(target);
+        && !super::is_window_cloaked(target);
 
     if !should_show {
         if entry.visible {
