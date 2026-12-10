@@ -2591,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "mortisbox"
-version = "0.5.8-beta.3"
+version = "0.5.8-beta.4"
 dependencies = [
  "arboard",
  "base64 0.22.1",
