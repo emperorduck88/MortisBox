@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Verify version consistency
         shell: bash
@@ -70,16 +72,58 @@ jobs:
               return existingDraft.id;
             }
 
+            const { execSync } = require('node:child_process');
             let generatedNotes = '';
             try {
-              const { data: notes } = await github.rest.repos.generateReleaseNotes({
-                owner,
-                repo,
-                tag_name: tag,
-              });
-              generatedNotes = notes.body ? `\n\n---\n\n${notes.body}` : '';
+              const allTags = execSync('git tag --sort=-v:refname', { encoding: 'utf8' })
+                .split(/\r?\n/)
+                .map((t) => t.trim())
+                .filter((t) => t.startsWith('v'));
+              const curIdx = allTags.indexOf(tag);
+              const prevTag = curIdx >= 0
+                ? allTags.slice(curIdx + 1).find((t) => (prerelease ? true : !t.includes('-')))
+                : allTags.find((t) => t !== tag && (prerelease ? true : !t.includes('-')));
+
+              const range = prevTag ? `${prevTag}..${tag}` : `${tag}`;
+              const rawLog = execSync(`git log ${range} --no-merges --pretty=format:%s`, { encoding: 'utf8' });
+              const lines = rawLog.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+
+              const feats = [];
+              const fixes = [];
+              const improvements = [];
+              for (const msg of lines) {
+                if (/^(release|chore|ci|docs)(\([^)]*\))?:/i.test(msg)) continue;
+                const clean = msg.replace(/^[a-z]+(\([^)]*\))?:\s*/i, '');
+                if (/^feat(\([^)]*\))?:/i.test(msg)) feats.push(`- ${clean}`);
+                else if (/^fix(\([^)]*\))?:/i.test(msg)) fixes.push(`- ${clean}`);
+                else if (/^(perf|refactor|style)(\([^)]*\))?:/i.test(msg)) improvements.push(`- ${clean}`);
+              }
+
+              const sections = [];
+              if (feats.length) sections.push(`### ✨ New Features\n${feats.join('\n')}`);
+              if (fixes.length) sections.push(`### 🐛 Bug Fixes\n${fixes.join('\n')}`);
+              if (improvements.length) sections.push(`### ⚡ Improvements\n${improvements.join('\n')}`);
+              if (prevTag) {
+                sections.push(`**Full Changelog**: https://github.com/${owner}/${repo}/compare/${prevTag}...${tag}`);
+              }
+              if (sections.length) {
+                generatedNotes = `\n\n---\n\n${sections.join('\n\n')}`;
+              }
             } catch (err) {
-              core.warning(`Could not auto-generate release notes: ${err.message}`);
+              core.warning(`Could not build commit changelog: ${err.message}`);
+            }
+
+            if (!generatedNotes) {
+              try {
+                const { data: notes } = await github.rest.repos.generateReleaseNotes({
+                  owner,
+                  repo,
+                  tag_name: tag,
+                });
+                generatedNotes = notes.body ? `\n\n---\n\n${notes.body}` : '';
+              } catch (err) {
+                core.warning(`Could not auto-generate release notes: ${err.message}`);
+              }
             }
 
             const intro = [
@@ -151,6 +195,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
