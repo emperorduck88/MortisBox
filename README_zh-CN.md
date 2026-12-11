@@ -56,11 +56,9 @@
 
 ## 视频演示
 
-https://github.com/user-attachments/assets/dc501fb3-a54b-4d12-8251-2efb44ad3ec9
+https://github.com/user-attachments/assets/9bf80186-b37b-4027-9d01-6de04c41f17c
 
-> 1080p HD · 中文配音 · 中英双语字幕 —— 演示截图贴图 OCR、高刷录屏、多轨剪辑与右键零拷贝分离音视频、剪贴板链接轻弹窗、永久富媒体备忘录、日程提醒、离线二维码、透明便携存储及双主题双语切换。
->
-> *demo 视频由 Gemini 4 Neon 生成*
+> 1080p HD · 45 秒高满屏快节奏宣传片 · 中英双语字幕 + 轻科技感 BGM —— 演示「~4 MB 替代 6 款软件（Snipaste + OBS + 剪映轻量版 + DeskPins + Scroll Reverser + Ditto）」、`F1` 智能窗口悬停截图/贴图/原生 OCR、`F4` Win 红图钉窗口置顶、macOS 滚轮反转、`F2` 240fps 录屏与多轨分离剪辑、剪贴板/备忘录/提醒/`Ctrl+Q` 离线二维码扫码及深浅双主题切换。
 
 ## 一键安装
 
