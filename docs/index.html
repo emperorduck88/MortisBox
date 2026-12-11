@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MortisBox — ~4 MB Offline-First Desktop Toolbox for Windows &amp; macOS</title>
+  <meta name="description" content="Lightweight (~4 MB), 100% offline-first, portable desktop toolbox for Windows & macOS: screenshot, pin, native OCR, high-FPS screen/audio recorder, mini video editor, clipboard history, notes & reminders." />
+  <meta property="og:title" content="MortisBox — ~4 MB Offline-First Desktop Toolbox" />
+  <meta property="og:description" content="Screenshot, native OCR, high-FPS screen/audio recorder, multi-track video editor, clipboard history, notes & reminders. Built with Tauri v2 & Rust. Zero telemetry." />
+  <meta property="og:image" content="https://repository-images.githubusercontent.com/1485014470/64e12d84-733e-4240-a0f6-d009e488a172" />
+  <link rel="icon" type="image/png" href="./assets/logo.png" />
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --bg-card: rgba(20, 26, 35, 0.78);
+      --border: rgba(255, 255, 255, 0.08);
+      --border-accent: rgba(16, 185, 129, 0.35);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #10b981;
+      --accent-bright: #34d399;
+      --accent-glow: rgba(16, 185, 129, 0.18);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(ellipse 70% 45% at 50% -10%, rgba(16, 185, 129, 0.16), transparent 65%),
+        linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+      background-size: 100% 100%, 40px 40px, 40px 40px;
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    a { color: var(--accent-bright); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    header {
+      position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(14px);
+      background: rgba(11, 15, 20, 0.75);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; color: var(--text); }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 32px; height: 32px; border-radius: 8px; }
+    .nav-actions { display: flex; align-items: center; gap: 14px; font-size: 14px; }
+    .lang-btn {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .lang-btn:hover { border-color: var(--border-accent); background: rgba(16, 185, 129, 0.1); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 18px; border-radius: 10px; font-weight: 600; font-size: 14px;
+      transition: transform 0.15s, box-shadow 0.2s, background 0.2s;
+      cursor: pointer; border: 1px solid transparent;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #04130d;
+      box-shadow: 0 8px 24px rgba(16, 185, 129, 0.28);
+    }
+    .btn-primary:hover { box-shadow: 0 10px 28px rgba(16, 185, 129, 0.4); }
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .btn-ghost:hover { border-color: rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.09); }
+
+    /* Hero */
+    .hero { text-align: center; padding: 72px 0 48px; }
+    .hero-logo {
+      width: 96px; height: 96px; margin-bottom: 20px;
+      filter: drop-shadow(0 0 28px rgba(16, 185, 129, 0.45));
+    }
+    .pill-row {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+      margin-bottom: 22px;
+    }
+    .pill {
+      font-size: 13px; padding: 4px 12px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border);
+      color: #d1d5db;
+    }
+    .pill.accent {
+      background: var(--accent-glow); border-color: var(--border-accent);
+      color: var(--accent-bright); font-weight: 600;
+    }
+    h1 {
+      font-size: clamp(36px, 6vw, 56px); font-weight: 800; letter-spacing: -0.03em;
+      line-height: 1.12; margin-bottom: 18px;
+    }
+    .subtitle {
+      max-width: 680px; margin: 0 auto 30px;
+      font-size: 17px; color: var(--muted);
+    }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 48px; }
+
+    /* Demos */
+    .section { padding: 44px 0; }
+    .section-title { font-size: 26px; font-weight: 700; margin-bottom: 10px; text-align: center; }
+    .section-sub { color: var(--muted); text-align: center; margin-bottom: 28px; font-size: 15px; }
+    .demo-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 16px; overflow: hidden; backdrop-filter: blur(10px);
+    }
+    .demo-card img { width: 100%; display: block; border-bottom: 1px solid var(--border); }
+    .demo-card .caption { padding: 14px 18px; }
+    .demo-card h3 { font-size: 15px; margin-bottom: 4px; }
+    .demo-card p { font-size: 13px; color: var(--muted); }
+
+    /* Install Tabs */
+    .install-box { padding: 24px; max-width: 820px; margin: 0 auto; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .tab {
+      padding: 7px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
+      color: var(--muted); cursor: pointer;
+    }
+    .tab.active { background: var(--accent-glow); border-color: var(--border-accent); color: var(--accent-bright); }
+    .code-wrap {
+      position: relative; background: #070a0e; border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px 84px 16px 16px; overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px; color: #e5e7eb;
+    }
+    .copy-btn {
+      position: absolute; top: 10px; right: 10px;
+      padding: 5px 10px; border-radius: 6px; font-size: 12px;
+      background: rgba(255, 255, 255, 0.08); border: 1px solid var(--border);
+      color: var(--text); cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(16, 185, 129, 0.2); border-color: var(--border-accent); }
+    .install-note { margin-top: 10px; font-size: 13px; color: var(--muted); }
+
+    /* Features Bento */
+    .bento { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+    .feat { padding: 20px; }
+    .feat h3 { font-size: 16px; margin-bottom: 6px; color: var(--accent-bright); }
+    .feat p { font-size: 13.5px; color: var(--muted); }
+
+    /* Comparison Table */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 14px 18px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; background: rgba(255, 255, 255, 0.02); }
+    td.good { color: var(--accent-bright); font-weight: 600; }
+
+    footer {
+      border-top: 1px solid var(--border); margin-top: 56px; padding: 32px 0;
+      text-align: center; color: var(--muted); font-size: 13px;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <img src="./assets/logo.png" alt="MortisBox" />
+        <span>MortisBox</span>
+      </a>
+      <div class="nav-actions">
+        <a href="#install" data-i18n="nav_install">Install</a>
+        <a href="#features" data-i18n="nav_features">Features</a>
+        <a href="https://github.com/emperorduck88/MortisBox" target="_blank" rel="noopener">GitHub</a>
+        <button id="langToggle" class="lang-btn">中文</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <img class="hero-logo" src="./assets/logo.png" alt="MortisBox Logo" />
+      <div class="pill-row">
+        <span class="pill accent">~3.5 MB Win · ~8.7 MB macOS</span>
+        <span class="pill">Tauri v2 · Rust · Vue 3</span>
+        <span class="pill" data-i18n="pill_offline">100% Offline · Zero Telemetry</span>
+        <span class="pill">MIT Open Source</span>
+      </div>
+      <h1 data-i18n="hero_title">One ~4 MB App.<br/>Six Everyday Desktop Tools.</h1>
+      <p class="subtitle" data-i18n="hero_sub">
+        Lightweight, offline-first, portable desktop toolbox for Windows &amp; macOS — screenshot &amp; native OCR, high-FPS screen/audio recorder, multi-track video editor, clipboard history, notes, reminders &amp; offline QR.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/emperorduck88/MortisBox/releases/latest" target="_blank" rel="noopener" data-i18n="cta_download">Download Latest Release</a>
+        <a class="btn btn-ghost" href="https://github.com/emperorduck88/MortisBox" target="_blank" rel="noopener" data-i18n="cta_star">★ Star on GitHub</a>
+      </div>
+
+      <div class="demo-grid">
+        <div class="card demo-card">
+          <img src="./assets/demo-screenshot-ocr.gif" alt="Screenshot, Pin & Native OCR" loading="lazy" />
+          <div class="caption">
+            <h3 data-i18n="demo1_t">Screenshot, Pin &amp; Native Offline OCR</h3>
+            <p data-i18n="demo1_d">Press F1 to freeze screen, annotate, pin floating windows, or extract text via WinRT OCR / Apple Vision.</p>
+          </div>
+        </div>
+        <div class="card demo-card">
+          <img src="./assets/demo-video-editor.gif" alt="High-FPS Recording & Multi-Track Editor" loading="lazy" />
+          <div class="caption">
+            <h3 data-i18n="demo2_t">High-FPS Recording &amp; Multi-Track Mini Editor</h3>
+            <p data-i18n="demo2_d">Record up to 240 fps or import local media — trim, overlay images, detach audio, compress or export GIF.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <h2 class="section-title" data-i18n="inst_title">Quick Install</h2>
+      <p class="section-sub" data-i18n="inst_sub">Install in seconds via one-liner, Homebrew, Scoop, or download portable binaries directly.</p>
+      <div class="card install-box">
+        <div class="tabs">
+          <button class="tab active" data-tab="win-ps">Windows (PowerShell)</button>
+          <button class="tab" data-tab="win-scoop">Windows (Scoop)</button>
+          <button class="tab" data-tab="mac-brew">macOS (Homebrew)</button>
+          <button class="tab" data-tab="mac-sh">macOS (Terminal)</button>
+        </div>
+        <div class="code-wrap">
+          <code id="installCmd">irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 | iex</code>
+          <button id="copyBtn" class="copy-btn">Copy</button>
+        </div>
+        <p id="installNote" class="install-note">Portable edition by default (unzip &amp; run). Or download manually from <a href="https://github.com/emperorduck88/MortisBox/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>.</p>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <h2 class="section-title" data-i18n="feat_title">Everything You Need, Locally</h2>
+      <p class="section-sub" data-i18n="feat_sub">No accounts, no cloud sync, no background telemetry. All files live cleanly inside MortisBoxData/.</p>
+      <div class="bento">
+        <div class="card feat"><h3 data-i18n="f1_t">Screenshot &amp; Native OCR</h3><p data-i18n="f1_d">Pixel magnifier, annotations, always-on-top Pin windows, and zero-footprint Windows WinRT / macOS Vision OCR.</p></div>
+        <div class="card feat"><h3 data-i18n="f2_t">High-FPS Recorder &amp; Editor</h3><p data-i18n="f2_d">60–240 fps capture with system + mic audio, timeline trim, multi-track overlays, audio detachment &amp; GIF export.</p></div>
+        <div class="card feat"><h3 data-i18n="f3_t">Audio &amp; Offline ASR</h3><p data-i18n="f3_d">Record system/mic audio and transcribe offline via on-demand SenseVoice-Small subprocess (exits to free 100% RAM).</p></div>
+        <div class="card feat"><h3 data-i18n="f4_t">Clipboard History</h3><p data-i18n="f4_d">Track text, images &amp; files (1–50 FIFO limit), pin items, open copied URLs, or convert to Notes/Reminders in one click.</p></div>
+        <div class="card feat"><h3 data-i18n="f5_t">Rich-Media Notes &amp; Reminders</h3><p data-i18n="f5_d">Auto-saved local notes with drag-and-drop images/audio/video, plus recurring reminders with custom ringtones.</p></div>
+        <div class="card feat"><h3 data-i18n="f6_t">Offline QR &amp; Portable Storage</h3><p data-i18n="f6_d">Instant offline QR generator, built-in storage analyzer, macOS external mouse scroll reversal, dark/light themes.</p></div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2 class="section-title" data-i18n="cmp_title">Why MortisBox?</h2>
+      <div class="card table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="cmp_h1">Dimension</th>
+              <th>MortisBox</th>
+              <th data-i18n="cmp_h3">Typical Multi-App / Electron Stack</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-i18n="cmp_r1">Download Size</td>
+              <td class="good">~3.5 MB (Win) / ~8.7 MB (macOS)</td>
+              <td data-i18n="cmp_r1b">300 MB – 1 GB+ across 5–6 apps</td>
+            </tr>
+            <tr>
+              <td data-i18n="cmp_r2">Privacy</td>
+              <td class="good" data-i18n="cmp_r2a">100% offline, no login, zero telemetry</td>
+              <td data-i18n="cmp_r2b">Cloud accounts &amp; background analytics</td>
+            </tr>
+            <tr>
+              <td data-i18n="cmp_r3">Heavy Extensions</td>
+              <td class="good" data-i18n="cmp_r3a">On-demand FFmpeg &amp; SenseVoice ASR</td>
+              <td data-i18n="cmp_r3b">Always bundled, high idle RAM</td>
+            </tr>
+            <tr>
+              <td data-i18n="cmp_r4">License</td>
+              <td class="good">MIT Open Source</td>
+              <td data-i18n="cmp_r4b">Closed source / paid subscriptions</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <p>MortisBox · MIT License · <a href="https://github.com/emperorduck88/MortisBox">GitHub</a> · <a href="https://github.com/emperorduck88/MortisBox/discussions">Discussions</a> · <a href="https://github.com/emperorduck88/MortisBox/releases/latest">Releases</a></p>
+    </div>
+  </footer>
+
+  <script>
+    const cmds = {
+      'win-ps': {
+        cmd: 'irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 | iex',
+        en: 'Installs portable edition by default with shortcuts. Set $env:MORTISBOX_MODE="installer" for setup.exe.',
+        zh: '默认安装绿色便携版并创建快捷方式；如需安装版可先执行 $env:MORTISBOX_MODE="installer"。'
+      },
+      'win-scoop': {
+        cmd: 'scoop bucket add mortisbox https://github.com/emperorduck88/scoop-bucket && scoop install mortisbox/mortisbox',
+        en: 'Managed via Scoop with persistent MortisBoxData/ directory across upgrades.',
+        zh: '通过 Scoop 一键安装与升级，自动持久化保留 MortisBoxData/ 数据目录。'
+      },
+      'mac-brew': {
+        cmd: 'brew install --cask emperorduck88/tap/mortisbox',
+        en: 'Auto-detects Apple Silicon / Intel and clears Gatekeeper quarantine automatically.',
+        zh: '自动识别 Apple Silicon / Intel 芯片并自动清除未签名隔离属性，装完即用。'
+      },
+      'mac-sh': {
+        cmd: 'curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.sh | bash',
+        en: 'Direct shell installer for macOS 12.3+ (Apple Silicon & Intel).',
+        zh: '适用于 macOS 12.3+（Apple Silicon / Intel）的一键终端安装脚本。'
+      }
+    };
+
+    const i18n = {
+      en: {
+        nav_install: 'Install', nav_features: 'Features',
+        pill_offline: '100% Offline · Zero Telemetry',
+        hero_title: 'One ~4 MB App.<br/>Six Everyday Desktop Tools.',
+        hero_sub: 'Lightweight, offline-first, portable desktop toolbox for Windows & macOS — screenshot & native OCR, high-FPS screen/audio recorder, multi-track video editor, clipboard history, notes, reminders & offline QR.',
+        cta_download: 'Download Latest Release', cta_star: '★ Star on GitHub',
+        demo1_t: 'Screenshot, Pin & Native Offline OCR',
+        demo1_d: 'Press F1 to freeze screen, annotate, pin floating windows, or extract text via WinRT OCR / Apple Vision.',
+        demo2_t: 'High-FPS Recording & Multi-Track Mini Editor',
+        demo2_d: 'Record up to 240 fps or import local media — trim, overlay images, detach audio, compress or export GIF.',
+        inst_title: 'Quick Install', inst_sub: 'Install in seconds via one-liner, Homebrew, Scoop, or download portable binaries directly.',
+        feat_title: 'Everything You Need, Locally', feat_sub: 'No accounts, no cloud sync, no background telemetry. All files live cleanly inside MortisBoxData/.',
+        f1_t: 'Screenshot & Native OCR', f1_d: 'Pixel magnifier, annotations, always-on-top Pin windows, and zero-footprint Windows WinRT / macOS Vision OCR.',
+        f2_t: 'High-FPS Recorder & Editor', f2_d: '60–240 fps capture with system + mic audio, timeline trim, multi-track overlays, audio detachment & GIF export.',
+        f3_t: 'Audio & Offline ASR', f3_d: 'Record system/mic audio and transcribe offline via on-demand SenseVoice-Small subprocess (exits to free 100% RAM).',
+        f4_t: 'Clipboard History', f4_d: 'Track text, images & files (1–50 FIFO limit), pin items, open copied URLs, or convert to Notes/Reminders in one click.',
+        f5_t: 'Rich-Media Notes & Reminders', f5_d: 'Auto-saved local notes with drag-and-drop images/audio/video, plus recurring reminders with custom ringtones.',
+        f6_t: 'Offline QR & Portable Storage', f6_d: 'Instant offline QR generator, built-in storage analyzer, macOS external mouse scroll reversal, dark/light themes.',
+        cmp_title: 'Why MortisBox?', cmp_h1: 'Dimension', cmp_h3: 'Typical Multi-App / Electron Stack',
+        cmp_r1: 'Download Size', cmp_r1b: '300 MB – 1 GB+ across 5–6 apps',
+        cmp_r2: 'Privacy', cmp_r2a: '100% offline, no login, zero telemetry', cmp_r2b: 'Cloud accounts & background analytics',
+        cmp_r3: 'Heavy Extensions', cmp_r3a: 'On-demand FFmpeg & SenseVoice ASR', cmp_r3b: 'Always bundled, high idle RAM',
+        cmp_r4: 'License', cmp_r4b: 'Closed source / paid subscriptions'
+      },
+      zh: {
+        nav_install: '安装', nav_features: '核心特性',
+        pill_offline: '100% 纯本地离线 · 零遥测',
+        hero_title: '一个 ~4 MB 的小工具<br/>替代六个日常桌面软件',
+        hero_sub: '极轻量、纯本地离线、绿色便携的 Windows / macOS 桌面效率工具箱 —— 集截图贴图与原生 OCR、高刷录屏/录音与多轨剪辑、剪贴板历史、富媒体备忘录、日程提醒与离线二维码于一体。',
+        cta_download: '下载最新版本', cta_star: '★ GitHub 点个 Star',
+        demo1_t: '截图、Pin 贴图与系统原生离线 OCR',
+        demo1_d: '按 F1 冻结屏幕框选标注、无边框置顶贴图，或调用 Windows WinRT / macOS Apple Vision 零体积离线提字。',
+        demo2_t: '高刷录屏与本地音视频多轨轻量剪辑',
+        demo2_d: '支持最高 240 fps 录屏或直接导入本地媒体，时间轴裁剪、限时遮挡、右键零拷贝分离音视频、压缩与 GIF 导出。',
+        inst_title: '一键安装', inst_sub: '支持 PowerShell / 终端脚本、Homebrew、Scoop，或前往 Releases 直接下载绿色便携版。',
+        feat_title: '高频效率工具，全部纯本地运行', feat_sub: '无账号体系、无云同步、无遥测上报，所有数据保存在透明可读的 MortisBoxData/ 目录。',
+        f1_t: '截图贴图与原生 OCR', f1_d: '像素放大镜取色、轻量标注、置顶 Pin 贴图窗，以及零体积系统原生离线 OCR。',
+        f2_t: '高刷录屏与多轨剪辑', f2_d: '60–240 fps 录屏（含系统音与麦克风），多轨时间轴裁剪、图片遮挡、音视频分离与压缩导出。',
+        f3_t: '录音与离线语音转文字', f3_d: '支持系统音与麦克风录音，按需下载 SenseVoice-Small 独立短命子进程转写，用完释放 100% 内存。',
+        f4_t: '剪贴板历史', f4_d: '记录文本、图片与文件路径（1–50 条可配），支持置顶保护、快速打开网址与一键转存备忘/提醒。',
+        f5_t: '富媒体备忘录与日程提醒', f5_d: '自动落盘备忘录支持拖放音视频与图片附件；周期日程提醒内置零体积合成铃声与休眠补提醒。',
+        f6_t: '离线二维码与绿色便携存储', f6_d: '纯离线二维码生成、内置存储空间分析、macOS 外接鼠标滚轮反转、深浅双主题与中英双语。',
+        cmp_title: '为什么选择 MortisBox？', cmp_h1: '对比维度', cmp_h3: '传统多软件 / Electron 方案',
+        cmp_r1: '安装包体积', cmp_r1b: '多个软件合计 300 MB – 1 GB+',
+        cmp_r2: '隐私与联网', cmp_r2a: '100% 纯本地离线，无登录无遥测', cmp_r2b: '需注册登录、后台云同步与统计上报',
+        cmp_r3: '重型媒体 / AI', cmp_r3a: '按需下载 FFmpeg 与 SenseVoice', cmp_r3b: '强制打包内置，常驻内存占用高',
+        cmp_r4: '开源协议', cmp_r4b: '闭源 / 付费订阅'
+      }
+    };
+
+    let lang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    let currentTab = 'win-ps';
+
+    function render() {
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      document.getElementById('langToggle').textContent = lang === 'zh' ? 'English' : '中文';
+      document.querySelectorAll('[data-i18n]').forEach(el => {
+        const key = el.getAttribute('data-i18n');
+        if (i18n[lang][key]) el.innerHTML = i18n[lang][key];
+      });
+      document.getElementById('installCmd').textContent = cmds[currentTab].cmd;
+      document.getElementById('installNote').textContent = cmds[currentTab][lang];
+      document.getElementById('copyBtn').textContent = lang === 'zh' ? '复制' : 'Copy';
+    }
+
+    document.getElementById('langToggle').addEventListener('click', () => {
+      lang = lang === 'zh' ? 'en' : 'zh';
+      render();
+    });
+
+    document.querySelectorAll('.tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentTab = btn.getAttribute('data-tab');
+        render();
+      });
+    });
+
+    document.getElementById('copyBtn').addEventListener('click', async () => {
+      await navigator.clipboard.writeText(cmds[currentTab].cmd);
+      const btn = document.getElementById('copyBtn');
+      btn.textContent = lang === 'zh' ? '已复制 ✓' : 'Copied ✓';
+      setTimeout(() => { btn.textContent = lang === 'zh' ? '复制' : 'Copy'; }, 1600);
+    });
+
+    render();
+  </script>
+</body>
+</html>
