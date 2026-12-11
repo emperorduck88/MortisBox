@@ -91,6 +91,8 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 
 ## Core Features
 
+> **Fully Customizable Global Hotkeys**: Every core action supports customizable global hotkeys (with minimal defaults like `F1`–`F4`, `Ctrl+O`, `Ctrl+Q` so they never clash with your existing workflow).
+
 - **Screenshot, Pin & Native Offline OCR** *(Snipaste-style)*
   - Default hotkeys: `F1` screenshot, `F2` start/stop recording, `F3` show/hide main window, `F4` pin any window on Windows, `Ctrl+O` open first clipboard URL, and `Ctrl+Q` QR code (all other hotkeys default to empty to avoid conflicts).
   - Freezes the screen at native resolution for region capture with lightweight annotations (rectangle, arrow, freehand pen, mosaic, text, eyedropper color picker).
