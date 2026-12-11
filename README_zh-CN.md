@@ -27,13 +27,17 @@
 
 <table>
   <tr>
-    <td align="center" width="50%">
+    <td align="center" width="33%">
       <img src="./docs/assets/demo-screenshot-ocr.gif" alt="截图贴图与系统原生离线 OCR" /><br />
-      <sub><strong>截图贴图与系统原生离线 OCR</strong></sub>
+      <sub><strong>F1 · 悬停截图、贴图与原生离线 OCR</strong></sub>
     </td>
-    <td align="center" width="50%">
+    <td align="center" width="33%">
+      <img src="./docs/assets/demo-deskpin-scroll.gif" alt="Win 窗口图钉置顶与 macOS 滚轮反转" /><br />
+      <sub><strong>F4 · Win 窗口置顶与 macOS 滚轮反转</strong></sub>
+    </td>
+    <td align="center" width="33%">
       <img src="./docs/assets/demo-video-editor.gif" alt="高刷录屏与多轨轻量剪辑" /><br />
-      <sub><strong>高刷录屏与多轨轻量剪辑</strong></sub>
+      <sub><strong>F2 · 240fps 录屏与多轨轻量剪辑</strong></sub>
     </td>
   </tr>
 </table>

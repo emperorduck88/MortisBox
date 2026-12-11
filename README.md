@@ -27,13 +27,17 @@
 
 <table>
   <tr>
-    <td align="center" width="50%">
+    <td align="center" width="33%">
       <img src="./docs/assets/demo-screenshot-ocr.gif" alt="Screenshot, Pin & Native Offline OCR" /><br />
-      <sub><strong>Screenshot, Pin &amp; Native Offline OCR</strong></sub>
+      <sub><strong>F1 · Screenshot, Pin &amp; Native OCR</strong></sub>
     </td>
-    <td align="center" width="50%">
+    <td align="center" width="33%">
+      <img src="./docs/assets/demo-deskpin-scroll.gif" alt="DeskPins (Win) & Scroll Reverser (macOS)" /><br />
+      <sub><strong>F4 · DeskPins (Win) &amp; Scroll Reverser (macOS)</strong></sub>
+    </td>
+    <td align="center" width="33%">
       <img src="./docs/assets/demo-video-editor.gif" alt="High-FPS Recording & Multi-Track Mini Editor" /><br />
-      <sub><strong>High-FPS Recording &amp; Multi-Track Mini Editor</strong></sub>
+      <sub><strong>F2 · 240fps Recorder &amp; Multi-Track Editor</strong></sub>
     </td>
   </tr>
 </table>
