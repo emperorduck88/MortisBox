@@ -51,7 +51,6 @@ export interface RecorderSettings {
   recordSystemAudio: boolean;
   recordMicAudio: boolean;
   micDeviceId: string;
-  countdownSeconds: number;
   audioFormat: "m4a" | "mp3" | "wav";
 }
 
@@ -65,7 +64,6 @@ export interface ReminderSettings {
   ringtone: BuiltinRingtone;
   customRingtonePath: string;
   soundEnabled: boolean;
-  defaultSnoozeMinutes: number;
 }
 
 export interface AppSettings {
@@ -122,7 +120,7 @@ export interface TempOrphanItem {
   fps: number;
 }
 
-export type ClipboardKind = "text" | "rtf" | "image" | "files";
+export type ClipboardKind = "text" | "image" | "files";
 
 export interface ClipboardItem {
   id: string;
@@ -134,6 +132,7 @@ export interface ClipboardItem {
   isPinned: boolean;
   sourceApp: string;
   createdAt: number;
+  detectedUrl?: string | null;
 }
 
 export type AttachmentKind = "image" | "audio" | "video";
@@ -179,7 +178,6 @@ export interface ReminderItem {
   triggerAt: number; // unix ms
   repeatRule: RepeatRule;
   intervalMinutes: number;
-  isStrongAlert: boolean;
   status: "pending" | "snoozed" | "done";
   createdAt: number;
 }
@@ -245,6 +243,12 @@ export interface OcrResult {
   text: string;
   engine: string;
   languageHint?: string;
+}
+
+export interface QrDecodeResult {
+  text: string;
+  texts: string[];
+  url?: string | null;
 }
 
 export interface RecordingRegion {

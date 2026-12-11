@@ -781,7 +781,16 @@ pub async fn export_recorded_media(
         || request.main_audio_muted
         || (request.main_audio_volume - 1.0).abs() > 0.01;
 
-    if request.fast_native_save && request.overlays.is_empty() && !has_multitrack_or_audio_edits {
+    let src_ext = src_abs
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let can_direct_copy = request.fast_native_save
+        && request.overlays.is_empty()
+        && !has_multitrack_or_audio_edits
+        && src_ext == ext;
+
+    if can_direct_copy {
         let _ = app.emit(
             "export-progress",
             ExportProgressEvent {
@@ -790,40 +799,17 @@ pub async fn export_recorded_media(
                 stage: crate::state::tr("原生秒存移动中...", "Fast-saving native file...").into(),
             },
         );
-        // If audio master is WAV and user asked for fast native m4a, only fast-move/copy when extensions match
-        let src_ext = src_abs
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if src_ext == ext {
-            // Only rename transient temp/ drafts; never move external or library source files!
-            if request.temp_rel_path.starts_with("temp/") {
-                fs::rename(&src_abs, &abs_out)
-                    .or_else(|_| fs::copy(&src_abs, &abs_out).map(|_| ()))
-                    .map_err(|e| format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file")))?;
-            } else {
-                fs::copy(&src_abs, &abs_out)
-                    .map_err(|e| format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file")))?;
-            }
+        // Only rename transient temp/ drafts; never move external or library source files!
+        if request.temp_rel_path.starts_with("temp/") {
+            fs::rename(&src_abs, &abs_out)
+                .or_else(|_| fs::copy(&src_abs, &abs_out).map(|_| ()))
+                .map_err(|e| {
+                    format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file"))
+                })?;
         } else {
-            let app_c = app.clone();
-            let root_c = data_root.clone();
-            let src_c = src_abs.clone();
-            let out_c = abs_out.clone();
-            let req_c = request.clone();
-            tokio::task::spawn_blocking(move || {
-                run_ffmpeg_export(
-                    &app_c,
-                    &root_c,
-                    &src_c,
-                    &out_c,
-                    &req_c,
-                    &resolved_video_tracks,
-                    &resolved_audio_tracks,
-                )
-            })
-            .await
-            .map_err(|e| format!("{}: {e}", crate::state::tr("转码线程异常", "Transcode task failed")))??;
+            fs::copy(&src_abs, &abs_out).map_err(|e| {
+                format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file"))
+            })?;
         }
     } else {
         let app_c = app.clone();
@@ -843,7 +829,9 @@ pub async fn export_recorded_media(
             )
         })
         .await
-        .map_err(|e| format!("{}: {e}", crate::state::tr("转码线程异常", "Transcode task failed")))??;
+        .map_err(|e| {
+            format!("{}: {e}", crate::state::tr("转码线程异常", "Transcode task failed"))
+        })??;
     }
 
     // Generate lightweight thumbnail for video recordings

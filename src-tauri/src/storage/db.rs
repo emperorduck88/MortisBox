@@ -196,7 +196,7 @@ impl Database {
             .prepare(
                 "SELECT id, kind, content_text, file_rel_path, thumb_rel_path, byte_size, is_pinned, source_app, created_at
                  FROM clipboard_items
-                 WHERE (?1 = 'all' OR kind = ?1 OR (?1 = 'text' AND kind = 'rtf'))
+                 WHERE (?1 = 'all' OR kind = ?1)
                    AND (?2 = '%%' OR content_text LIKE ?2 OR source_app LIKE ?2 OR file_rel_path LIKE ?2)
                  ORDER BY is_pinned DESC, created_at DESC",
             )
@@ -214,6 +214,7 @@ impl Database {
                     is_pinned: r.get::<_, i32>(6)? != 0,
                     source_app: r.get(7)?,
                     created_at: r.get(8)?,
+                    detected_url: None,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -238,6 +239,7 @@ impl Database {
                     is_pinned: r.get::<_, i32>(6)? != 0,
                     source_app: r.get(7)?,
                     created_at: r.get(8)?,
+                    detected_url: None,
                 })
             },
         )
@@ -375,41 +377,39 @@ impl Database {
     ) -> Result<Vec<NoteItem>, String> {
         let conn = self.conn.lock();
         let deleted_flag = if include_trash { 1 } else { 0 };
-        let q = query.trim();
+        let q_lower = query.trim().to_lowercase();
 
-        let sql = if q.is_empty() {
-            "SELECT id, title, content, tags_json, is_pinned, is_deleted, deleted_at, created_at, updated_at
-             FROM notes
-             WHERE is_deleted = ?1
-             ORDER BY is_pinned DESC, updated_at DESC"
-        } else {
-            "SELECT n.id, n.title, n.content, n.tags_json, n.is_pinned, n.is_deleted, n.deleted_at, n.created_at, n.updated_at
-             FROM notes n
-             WHERE n.is_deleted = ?1
-               AND (n.title LIKE ?2 OR n.content LIKE ?2 OR n.tags_json LIKE ?2
-                    OR EXISTS (SELECT 1 FROM note_attachments a WHERE a.note_id = n.id AND a.file_name LIKE ?2))
-             ORDER BY n.is_pinned DESC, n.updated_at DESC"
-        };
-
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-        let mut notes: Vec<NoteItem> = if q.is_empty() {
-            stmt.query_map(params![deleted_flag], Self::map_note_row)
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect()
-        } else {
-            let like = format!("%{q}%");
-            stmt.query_map(params![deleted_flag, like], Self::map_note_row)
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect()
-        };
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, content, tags_json, is_pinned, is_deleted, deleted_at, created_at, updated_at
+                 FROM notes
+                 WHERE is_deleted = ?1
+                 ORDER BY is_pinned DESC, updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut notes: Vec<NoteItem> = stmt
+            .query_map(params![deleted_flag], Self::map_note_row)
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
 
         if !tag.trim().is_empty() {
             notes.retain(|n| n.tags.iter().any(|t| t == tag));
         }
         for note in &mut notes {
             note.attachments = Self::list_note_attachments_locked(&conn, &note.id)?;
+        }
+        if !q_lower.is_empty() {
+            notes.retain(|n| {
+                n.title.to_lowercase().contains(&q_lower)
+                    || strip_html_for_search(&n.content)
+                        .to_lowercase()
+                        .contains(&q_lower)
+                    || n.tags.iter().any(|t| t.to_lowercase().contains(&q_lower))
+                    || n.attachments
+                        .iter()
+                        .any(|a| a.file_name.to_lowercase().contains(&q_lower))
+            });
         }
         Ok(notes)
     }
@@ -594,15 +594,14 @@ impl Database {
             let conn = self.conn.lock();
             conn.execute(
                 "INSERT INTO reminders (id, title, description, note_id, trigger_at, repeat_rule, interval_minutes, is_strong_alert, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 'pending', ?8)
                  ON CONFLICT(id) DO UPDATE SET
                    title = excluded.title,
                    description = excluded.description,
                    note_id = excluded.note_id,
                    trigger_at = excluded.trigger_at,
                    repeat_rule = excluded.repeat_rule,
-                   interval_minutes = excluded.interval_minutes,
-                   is_strong_alert = excluded.is_strong_alert",
+                   interval_minutes = excluded.interval_minutes",
                 params![
                     id,
                     payload.title,
@@ -611,7 +610,6 @@ impl Database {
                     payload.trigger_at,
                     payload.repeat_rule,
                     payload.interval_minutes,
-                    payload.is_strong_alert as i32,
                     now,
                 ],
             )
@@ -710,7 +708,6 @@ impl Database {
             trigger_at: r.get(4)?,
             repeat_rule: r.get(5)?,
             interval_minutes: r.get::<_, i64>(6)? as u32,
-            is_strong_alert: r.get::<_, i32>(7)? != 0,
             status: r.get(8)?,
             created_at: r.get(9)?,
         })
@@ -817,5 +814,78 @@ impl Database {
             transcript_text: r.get(10)?,
             created_at: r.get(11)?,
         })
+    }
+}
+
+/// Strip HTML comments/tags & decode common entities so rich-note search only matches visible text.
+fn strip_html_for_search(raw: &str) -> String {
+    if !raw.contains('<') && !raw.contains('&') {
+        return raw.to_string();
+    }
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+
+    while i < len {
+        if bytes[i] == b'<' {
+            // Skip HTML comments <!-- ... -->
+            if raw[i..].starts_with("<!--") {
+                if let Some(end_rel) = raw[i + 4..].find("-->") {
+                    i += 4 + end_rel + 3;
+                    continue;
+                }
+            }
+            if let Some(close_rel) = raw[i + 1..].find('>') {
+                let tag_body = raw[i + 1..i + 1 + close_rel].trim();
+                let lower_prefix = tag_body
+                    .trim_start_matches('/')
+                    .split(|c: char| c.is_whitespace() || c == '/')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(
+                    lower_prefix.as_str(),
+                    "div" | "p" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "blockquote" | "pre" | "hr"
+                ) && !out.ends_with(' ')
+                {
+                    out.push(' ');
+                }
+                i += close_rel + 2;
+                continue;
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        if ch != '\u{200B}' {
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+
+    if out.contains('&') {
+        out.replace("&nbsp;", " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&")
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_html_for_search;
+
+    #[test]
+    fn strips_rich_note_html_without_matching_tags_or_breaking_inline_words() {
+        let html = r#"<!--mb-rich--><div class="mb-todo" style="color: red"><span>重要</span><strong>会议</strong></div><div>下午 3 点 &amp; 评审</div>"#;
+        let plain = strip_html_for_search(html);
+        assert!(plain.contains("重要会议"));
+        assert!(plain.contains("下午 3 点 & 评审"));
+        assert!(!plain.contains("mb-rich"));
+        assert!(!plain.contains("style"));
+        assert!(!plain.contains("div"));
     }
 }

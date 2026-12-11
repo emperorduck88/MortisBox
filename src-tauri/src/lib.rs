@@ -969,6 +969,11 @@ pub fn run() {
                     }
                     _ => {}
                 }
+            } else if window.label().starts_with("pin-") {
+                if let WindowEvent::Destroyed = event {
+                    let state = window.app_handle().state::<AppState>();
+                    modules::capture::cleanup_pin_window_meta(&state, window.label());
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -985,6 +990,7 @@ pub fn run() {
             // Settings & Hotkeys
             modules::settings::get_settings,
             modules::settings::save_settings,
+            modules::settings::save_recorder_settings,
             modules::settings::reset_default_hotkeys,
             modules::settings::toggle_scroll_reverse,
             modules::hotkeys::set_hotkeys_suspended,
@@ -1035,6 +1041,8 @@ pub fn run() {
             modules::capture::close_pin_window,
             modules::capture::run_native_ocr_on_base64,
             modules::capture::run_native_ocr_on_file,
+            modules::capture::decode_qr_from_base64,
+            modules::capture::decode_qr_from_file,
             open_note_in_main_window,
             // Recording, Trim, Multi-track Video/Audio/Image Editor & Export
             modules::recorder::list_displays,

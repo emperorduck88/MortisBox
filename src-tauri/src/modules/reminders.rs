@@ -1,6 +1,6 @@
 use crate::models::{ReminderItem, UpsertReminderPayload};
 use crate::state::AppState;
-use chrono::{Datelike, Local, TimeZone, Utc};
+use chrono::{Datelike, Local, Months, TimeZone, Utc};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -136,10 +136,11 @@ fn open_strong_alert_window(app: &AppHandle, item: &ReminderItem) {
         .resizable(false)
         .always_on_top(true)
         .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
         .build()
     {
-        let _ = win.show();
-        let _ = win.set_focus();
+        crate::platform::show_window_no_activate(&win);
     }
 }
 
@@ -157,7 +158,10 @@ fn compute_next_trigger(item: &ReminderItem, now_ms: i64) -> Option<i64> {
             Some(next.timestamp_millis())
         }
         "weekly" => Some((dt + chrono::Duration::weeks(1)).timestamp_millis()),
-        "monthly" => Some((dt + chrono::Duration::days(30)).timestamp_millis()),
+        "monthly" => dt
+            .checked_add_months(Months::new(1))
+            .map(|next| next.timestamp_millis())
+            .or_else(|| Some((dt + chrono::Duration::days(30)).timestamp_millis())),
         "interval" => {
             let mins = item.interval_minutes.max(1) as i64;
             Some(base + mins * 60_000)
@@ -166,7 +170,7 @@ fn compute_next_trigger(item: &ReminderItem, now_ms: i64) -> Option<i64> {
     }
 }
 
-fn url_encode(input: &str) -> String {
+pub(crate) fn url_encode(input: &str) -> String {
     input
         .bytes()
         .map(|b| match b {

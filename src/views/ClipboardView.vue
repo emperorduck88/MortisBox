@@ -5,7 +5,6 @@ import { cloneSettings, useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { useI18n } from "@/i18n";
 import { formatBytes, formatRelativeTime } from "@/utils/format";
-import { extractFirstUrl } from "@/utils/url";
 import type { ClipboardItem } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
@@ -14,6 +13,7 @@ import type { PreviewMediaPayload } from "@/components/ui/MediaLightbox.vue";
 const emit = defineEmits<{
   preview: [media: PreviewMediaPayload];
   createReminderFromText: [text: string];
+  scanQr: [relPath: string];
 }>();
 
 const appStore = useAppStore();
@@ -28,7 +28,6 @@ let unlisten: (() => void) | null = null;
 
 const kindLabels = computed<Record<string, string>>(() => ({
   text: t("clipboard.kindText"),
-  rtf: t("clipboard.kindRtf"),
   image: t("clipboard.kindImage"),
   files: t("clipboard.kindFiles"),
 }));
@@ -66,10 +65,10 @@ onBeforeUnmount(() => {
   unlisten?.();
 });
 
-async function handleCopy(item: ClipboardItem, plainTextOnly = false) {
+async function handleCopy(item: ClipboardItem) {
   try {
-    await api.copyClipboardItem(item.id, plainTextOnly);
-    toast.success(plainTextOnly ? t("clipboard.copiedPlain") : t("clipboard.copiedBack"));
+    await api.copyClipboardItem(item.id);
+    toast.success(t("clipboard.copiedBack"));
   } catch (err) {
     toast.error(t("clipboard.copyFailed", { err: String(err) }));
   }
@@ -126,19 +125,6 @@ async function handleClearAll() {
     toast.error(t("clipboard.clearFailed", { err: String(err) }));
   }
 }
-
-const itemUrlMap = computed<Record<string, string>>(() => {
-  const map: Record<string, string> = {};
-  for (const item of items.value) {
-    if (item.kind === "text" || item.kind === "rtf") {
-      const url = extractFirstUrl(item.contentText);
-      if (url) {
-        map[item.id] = url;
-      }
-    }
-  }
-  return map;
-});
 
 async function handleOpenUrl(url: string) {
   try {
@@ -267,11 +253,11 @@ async function togglePaused() {
               </div>
             </div>
 
-            <!-- Text / RTF / Files preview -->
+            <!-- Text / Files preview -->
             <div
               v-else
               class="text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all line-clamp-3 selectable cursor-pointer"
-              @dblclick="handleCopy(item, false)"
+              @dblclick="handleCopy(item)"
             >
               {{ item.contentText || item.fileRelPath }}
             </div>
@@ -295,18 +281,18 @@ async function togglePaused() {
             <AppButton
               size="xs"
               :title="t('clipboard.copyTitle')"
-              @click="handleCopy(item, false)"
+              @click="handleCopy(item)"
             >
               <AppIcon name="copy" :size="13" /> {{ t("common.copy") }}
             </AppButton>
             <AppButton
-              v-if="item.kind === 'rtf'"
+              v-if="item.kind === 'image' && item.fileRelPath"
               size="xs"
               variant="ghost"
-              :title="t('clipboard.plainTextTitle')"
-              @click="handleCopy(item, true)"
+              :title="t('clipboard.scanQrTitle')"
+              @click="emit('scanQr', item.fileRelPath)"
             >
-              {{ t("clipboard.plainText") }}
+              <AppIcon name="qrcode" :size="14" />
             </AppButton>
             <AppButton
               size="xs"
@@ -351,12 +337,12 @@ async function togglePaused() {
               <AppIcon name="trash" :size="14" />
             </AppButton>
             <AppButton
-              v-if="itemUrlMap[item.id]"
+              v-if="item.detectedUrl"
               size="xs"
               variant="ghost"
               class="!text-[var(--accent)]"
               :title="t('clipboard.openUrlTitle')"
-              @click="handleOpenUrl(itemUrlMap[item.id])"
+              @click="handleOpenUrl(item.detectedUrl)"
             >
               <AppIcon name="globe" :size="14" />
             </AppButton>

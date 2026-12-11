@@ -36,4 +36,4 @@ MortisBox is built on top of the following major open-source ecosystems (full tr
 
 - **Tauri v2** (`tauri`, official Tauri plugins) — MIT / Apache-2.0
 - **Vue 3**, **Pinia**, **Vite**, **Tailwind CSS v4** — MIT
-- **Rust Crates**: `rusqlite` (MIT, bundling SQLite which is Public Domain), `tokio` (MIT), `serde` / `serde_json` (MIT / Apache-2.0), `image` (MIT / Apache-2.0), `arboard` (MIT / Apache-2.0), `cpal` (Apache-2.0), `hound` (Apache-2.0), `reqwest` (MIT / Apache-2.0), `windows` (MIT / Apache-2.0), `zip` (MIT), `tar` (MIT / Apache-2.0), `bzip2` (MIT / Apache-2.0), `chrono` (MIT / Apache-2.0), `uuid` (MIT / Apache-2.0), `parking_lot` (MIT / Apache-2.0)
+- **Rust Crates**: `rusqlite` (MIT, bundling SQLite which is Public Domain), `tokio` (MIT), `serde` / `serde_json` (MIT / Apache-2.0), `image` (MIT / Apache-2.0), `rqrr` ((MIT / Apache-2.0) & ISC), `arboard` (MIT / Apache-2.0), `cpal` (Apache-2.0), `hound` (Apache-2.0), `reqwest` (MIT / Apache-2.0), `windows` (MIT / Apache-2.0), `zip` (MIT), `tar` (MIT / Apache-2.0), `bzip2` (MIT / Apache-2.0), `chrono` (MIT / Apache-2.0), `uuid` (MIT / Apache-2.0), `parking_lot` (MIT / Apache-2.0)

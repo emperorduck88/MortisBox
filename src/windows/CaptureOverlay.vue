@@ -112,7 +112,10 @@ const rectInteract = ref<{
 } | null>(null);
 const pickedHex = ref("");
 const ocrText = ref("");
+const extractMode = ref<"ocr" | "qr">("ocr");
+const extractUrl = ref<string | null>(null);
 const ocrBusy = ref(false);
+const qrBusy = ref(false);
 const ocrCopied = ref(false);
 const textDraft = ref<{ x: number; y: number; value: string } | null>(null);
 const textInputRef = ref<HTMLInputElement | null>(null);
@@ -1375,6 +1378,8 @@ async function runOcr() {
   if (textDraft.value) commitTextAnnotation();
   const crop = exportSelectionNativePng();
   if (!crop) return;
+  extractMode.value = "ocr";
+  extractUrl.value = null;
   ocrBusy.value = true;
   ocrCopied.value = false;
   try {
@@ -1384,6 +1389,35 @@ async function runOcr() {
     ocrText.value = t("capture.ocrFailed", { err: String(err) });
   } finally {
     ocrBusy.value = false;
+  }
+}
+
+async function runQrScan() {
+  if (textDraft.value) commitTextAnnotation();
+  const crop = exportSelectionNativePng();
+  if (!crop) return;
+  extractMode.value = "qr";
+  extractUrl.value = null;
+  qrBusy.value = true;
+  ocrCopied.value = false;
+  try {
+    const res = await api.decodeQrFromBase64(crop.pngBase64);
+    extractUrl.value = res.url ?? null;
+    ocrText.value = res.text || t("capture.qrEmpty");
+  } catch (err) {
+    ocrText.value = t("capture.qrFailed", { err: String(err) });
+  } finally {
+    qrBusy.value = false;
+  }
+}
+
+async function openExtractedUrl() {
+  if (!extractUrl.value) return;
+  try {
+    await api.openUrlInBrowser(extractUrl.value);
+    await cancelCapture();
+  } catch {
+    // keep overlay open if browser launch fails
   }
 }
 
@@ -1541,7 +1575,10 @@ function resetOverlayState() {
   rectInteract.value = null;
   pickedHex.value = "";
   ocrText.value = "";
+  extractMode.value = "ocr";
+  extractUrl.value = null;
   ocrBusy.value = false;
+  qrBusy.value = false;
   textDraft.value = null;
   bgImage.value = null;
   mosaicCache.clear();
@@ -1842,8 +1879,11 @@ onBeforeUnmount(() => {
 
         <div class="w-px h-4 bg-white/15 mx-0.5" />
 
-        <AppButton size="xs" @click="runOcr" :disabled="ocrBusy">
+        <AppButton size="xs" @click="runOcr" :disabled="ocrBusy || qrBusy">
           <AppIcon name="ocr" :size="13" /> {{ ocrBusy ? t("capture.ocrBusy") : "OCR" }}
+        </AppButton>
+        <AppButton size="xs" @click="runQrScan" :disabled="qrBusy || ocrBusy">
+          <AppIcon name="qrcode" :size="13" /> {{ qrBusy ? t("capture.qrBusy") : t("capture.qr") }}
         </AppButton>
         <AppButton size="xs" @click="finishAction('pin')">
           <AppIcon name="pin" :size="13" /> {{ t("capture.pin") }}
@@ -1947,15 +1987,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Inline OCR extraction box -->
+    <!-- Inline OCR / QR extraction box -->
     <div
       v-if="ocrText"
       class="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[520px] max-w-[90vw] panel-card p-3 space-y-2 shadow-2xl"
       @pointerdown.stop
     >
       <div class="flex items-center justify-between text-xs font-medium">
-        <span>{{ t("capture.ocrHeader") }}</span>
+        <span>{{ extractMode === "qr" ? t("capture.qrHeader") : t("capture.ocrHeader") }}</span>
         <div class="flex items-center gap-1.5">
+          <AppButton v-if="extractUrl" size="xs" @click="openExtractedUrl">
+            <AppIcon name="external-link" :size="12" /> {{ t("main.openLink") }}
+          </AppButton>
           <AppButton size="xs" variant="primary" @click="copyOcrText">
             {{ ocrCopied ? t("common.copied") : t("common.copy") }}
           </AppButton>

@@ -1,6 +1,6 @@
 use crate::models::{
-    CaptureSessionPayload, MediaRecord, OcrResult, RecordingRegion, SaveScreenshotCropPayload,
-    UpsertNotePayload,
+    CaptureSessionPayload, MediaRecord, OcrResult, QrDecodeResult, RecordingRegion,
+    SaveScreenshotCropPayload, UpsertNotePayload,
 };
 use crate::platform;
 use crate::state::AppState;
@@ -429,10 +429,10 @@ pub fn open_pin_window(
         fit_pin_logical_size(raw_w, raw_h, sf, max_w, max_h)
     };
 
-    let encoded = rel_path.replace('&', "%26");
+    let encoded = crate::modules::reminders::url_encode(rel_path);
     let url = format!("index.html?window=pin&relPath={encoded}");
 
-    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("MortisBox Pin")
         .decorations(false)
         .shadow(true)
@@ -454,6 +454,10 @@ pub fn open_pin_window(
     }
 
     let win = builder.build().map_err(|e| e.to_string())?;
+    app.state::<AppState>()
+        .pin_window_meta
+        .lock()
+        .insert(label, (rel_path.to_string(), None));
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
@@ -511,7 +515,7 @@ pub async fn open_pin_from_text(
     let h = (line_count * 22.0 + 56.0).clamp(110.0, 420.0);
 
     let url = format!("index.html?window=pin&textKey={key}");
-    let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
         .title("MortisBox Pin")
         .decorations(false)
         .shadow(true)
@@ -527,6 +531,10 @@ pub async fn open_pin_from_text(
         .center()
         .build()
         .map_err(|e| e.to_string())?;
+    state
+        .pin_window_meta
+        .lock()
+        .insert(label, (String::new(), Some(key)));
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
@@ -567,6 +575,19 @@ pub fn save_image_base64_to_path(png_base64: String, dest_path: String) -> Resul
     Ok(())
 }
 
+pub fn cleanup_pin_window_meta(state: &AppState, label: &str) {
+    if let Some((rel_path, text_key)) = state.pin_window_meta.lock().remove(label) {
+        if rel_path.starts_with("temp/") {
+            state.storage.read().delete_rel_file(&rel_path);
+        }
+        if let Some(key) = text_key {
+            if !key.is_empty() {
+                state.pin_text_cache.lock().remove(&key);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn close_pin_window(
     window: tauri::WebviewWindow,
@@ -574,7 +595,9 @@ pub async fn close_pin_window(
     rel_path: String,
     text_key: Option<String>,
 ) -> Result<(), String> {
+    let label = window.label().to_string();
     let _ = window.destroy();
+    state.pin_window_meta.lock().remove(&label);
     if rel_path.starts_with("temp/") {
         state.storage.read().delete_rel_file(&rel_path);
     }
@@ -606,4 +629,154 @@ pub async fn run_native_ocr_on_file(
     tokio::task::spawn_blocking(move || platform::run_native_ocr(&bytes))
         .await
         .map_err(|e| format!("{}: {e}", crate::state::tr("OCR 后台任务异常", "OCR background task error")))?
+}
+
+fn scan_luma_for_qr(luma: &image::GrayImage, invert: bool) -> Vec<String> {
+    let (w, h) = luma.dimensions();
+    if w < 16 || h < 16 {
+        return Vec::new();
+    }
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w as usize, h as usize, |x, y| {
+        let p = luma.get_pixel(x as u32, y as u32)[0];
+        if invert { 255u8.saturating_sub(p) } else { p }
+    });
+    let mut results = Vec::new();
+    for grid in prepared.detect_grids() {
+        if let Ok((_meta, content)) = grid.decode() {
+            let trimmed = content.trim().to_string();
+            if !trimmed.is_empty() && !results.contains(&trimmed) {
+                results.push(trimmed);
+            }
+        }
+    }
+    results
+}
+
+fn decode_qr_from_bytes(bytes: &[u8]) -> Result<QrDecodeResult, String> {
+    let mut img = image::load_from_memory(bytes)
+        .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+    let (w, h) = (img.width(), img.height());
+    // Cap large screenshots to max 1600px on the longest edge to keep decoding fast and memory low
+    const MAX_DIM: u32 = 1600;
+    if w > MAX_DIM || h > MAX_DIM {
+        img = img.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle);
+    }
+    let luma = img.to_luma8();
+    let mut texts = scan_luma_for_qr(&luma, false);
+    if texts.is_empty() {
+        // Fallback for inverted (light-on-dark) QR codes
+        texts = scan_luma_for_qr(&luma, true);
+    }
+    let text = texts.join("\n");
+    let url = crate::modules::clipboard::extract_first_url(&text);
+    Ok(QrDecodeResult { text, texts, url })
+}
+
+#[tauri::command]
+pub async fn decode_qr_from_base64(png_base64: String) -> Result<QrDecodeResult, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&png_base64)
+        .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+    tokio::task::spawn_blocking(move || decode_qr_from_bytes(&bytes))
+        .await
+        .map_err(|e| format!("{}: {e}", crate::state::tr("扫码后台任务异常", "QR decode task error")))?
+}
+
+#[tauri::command]
+pub async fn decode_qr_from_file(
+    state: tauri::State<'_, AppState>,
+    rel_path: String,
+) -> Result<QrDecodeResult, String> {
+    let abs = state.storage.read().resolve_media_path(&rel_path)?;
+    let bytes = fs::read(&abs).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || decode_qr_from_bytes(&bytes))
+        .await
+        .map_err(|e| format!("{}: {e}", crate::state::tr("扫码后台任务异常", "QR decode task error")))?
+}
+
+#[cfg(test)]
+mod qr_tests {
+    use super::decode_qr_from_bytes;
+    use image::{GrayImage, ImageFormat, Luma};
+    use std::io::Cursor;
+
+    const SAMPLE_QR_25: &[&str] = &[
+        "#######....###..#.#######",
+        "#.....#...#..####.#.....#",
+        "#.###.#.##.#..#...#.###.#",
+        "#.###.#.#....###..#.###.#",
+        "#.###.#.###..#..#.#.###.#",
+        "#.....#.#..#..##..#.....#",
+        "#######.#.#.#.#.#.#######",
+        "........#.....#.#........",
+        "#.#####.....#.....#####..",
+        ".#..##..#.##.#...#.#...#.",
+        "#####.#.##...####..#.#.##",
+        "##.###..#.##.#.##.##....#",
+        ".###..#....##.##.##.#.###",
+        "#####...#.#.....#..#.#.#.",
+        "#.....##..###..#..####.##",
+        "#..#...#...#..#######...#",
+        "#.#..##.####....#####.#..",
+        "........##..#####...##...",
+        "#######......##.#.#.#.###",
+        "#.....#.##..##..#...##.#.",
+        "#.###.#.###.#.#######.#.#",
+        "#.###.#.#......#.##.#####",
+        "#.###.#.#####..#.....##.#",
+        "#.....#....#..#.##.###..#",
+        "#######.##.#.....########",
+    ];
+
+    fn render_qr_png(invert: bool) -> Vec<u8> {
+        let scale = 6u32;
+        let quiet = 4u32;
+        let n = SAMPLE_QR_25.len() as u32;
+        let dim = (n + quiet * 2) * scale;
+        let bg = if invert { 0u8 } else { 255u8 };
+        let fg = if invert { 255u8 } else { 0u8 };
+        let mut img = GrayImage::from_pixel(dim, dim, Luma([bg]));
+        for (y, row) in SAMPLE_QR_25.iter().enumerate() {
+            for (x, ch) in row.chars().enumerate() {
+                if ch == '#' {
+                    let px0 = (x as u32 + quiet) * scale;
+                    let py0 = (y as u32 + quiet) * scale;
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            img.put_pixel(px0 + dx, py0 + dy, Luma([fg]));
+                        }
+                    }
+                }
+            }
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    #[test]
+    fn decodes_normal_and_inverted_qr_pngs() {
+        let res = decode_qr_from_bytes(&render_qr_png(false)).unwrap();
+        assert_eq!(res.text, "https://example.com");
+        assert_eq!(res.url.as_deref(), Some("https://example.com"));
+
+        let inv = decode_qr_from_bytes(&render_qr_png(true)).unwrap();
+        assert_eq!(inv.text, "https://example.com");
+        assert_eq!(inv.url.as_deref(), Some("https://example.com"));
+    }
+
+    #[test]
+    fn returns_empty_for_blank_image() {
+        let img = GrayImage::from_pixel(120, 120, Luma([255u8]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let res = decode_qr_from_bytes(&png).unwrap();
+        assert!(res.text.is_empty());
+        assert!(res.texts.is_empty());
+        assert!(res.url.is_none());
+    }
 }

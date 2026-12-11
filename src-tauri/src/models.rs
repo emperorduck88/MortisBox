@@ -139,7 +139,6 @@ pub struct RecorderSettings {
     pub record_system_audio: bool,
     pub record_mic_audio: bool,
     pub mic_device_id: String,
-    pub countdown_seconds: u32,
     pub audio_format: String,
 }
 
@@ -151,7 +150,6 @@ impl Default for RecorderSettings {
             record_system_audio: true,
             record_mic_audio: false,
             mic_device_id: "default".into(),
-            countdown_seconds: 3,
             audio_format: "m4a".into(),
         }
     }
@@ -181,7 +179,6 @@ pub struct ReminderSettings {
     pub ringtone: String,
     pub custom_ringtone_path: String,
     pub sound_enabled: bool,
-    pub default_snooze_minutes: u32,
 }
 
 impl Default for ReminderSettings {
@@ -190,7 +187,6 @@ impl Default for ReminderSettings {
             ringtone: "crystal".into(),
             custom_ringtone_path: String::new(),
             sound_enabled: true,
-            default_snooze_minutes: 10,
         }
     }
 }
@@ -297,6 +293,8 @@ pub struct ClipboardItem {
     pub is_pinned: bool,
     pub source_app: String,
     pub created_at: i64,
+    #[serde(default)]
+    pub detected_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -348,7 +346,6 @@ pub struct ReminderItem {
     pub trigger_at: i64,
     pub repeat_rule: String,
     pub interval_minutes: u32,
-    pub is_strong_alert: bool,
     pub status: String,
     pub created_at: i64,
 }
@@ -358,12 +355,12 @@ pub struct ReminderItem {
 pub struct UpsertReminderPayload {
     pub id: Option<String>,
     pub title: String,
+    #[serde(default)]
     pub description: String,
     pub note_id: Option<String>,
     pub trigger_at: i64,
     pub repeat_rule: String,
     pub interval_minutes: u32,
-    pub is_strong_alert: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -461,6 +458,14 @@ pub struct OcrResult {
     pub text: String,
     pub engine: String,
     pub language_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QrDecodeResult {
+    pub text: String,
+    pub texts: Vec<String>,
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

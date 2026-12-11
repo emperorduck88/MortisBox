@@ -2,7 +2,7 @@ use crate::models::{ClipboardSettings, HotkeySettings, ModuleSwitches};
 use crate::state::{is_english, tr, AppState};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 /// Sync global shortcuts with settings.
@@ -265,9 +265,7 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
                 crate::open_qrcode_in_main_window(&app_clone, url);
             });
         }
-        _ => {
-            let _ = app.emit("hotkey-triggered", action);
-        }
+        _ => {}
     }
 }
 

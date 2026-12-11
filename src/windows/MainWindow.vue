@@ -31,6 +31,8 @@ const reminderDraftTitle = ref("");
 const reminderDraftNoteId = ref<string | null>(null);
 const showOrphanModal = ref(false);
 const ocrResultText = ref("");
+const extractResultMode = ref<"ocr" | "qr">("ocr");
+const extractResultUrl = ref<string | null>(null);
 const isMaximized = ref(false);
 let unlistenResize: (() => void) | null = null;
 
@@ -143,10 +145,17 @@ function createReminderFromNote(note: NoteItem) {
   appStore.activeTab = "reminders";
 }
 
+function clearReminderDraft() {
+  reminderDraftTitle.value = "";
+  reminderDraftNoteId.value = null;
+}
+
 async function handleLightboxOcr(relPath: string) {
   try {
     const res = await api.runNativeOcrOnFile(relPath);
     if (res.text) {
+      extractResultMode.value = "ocr";
+      extractResultUrl.value = null;
       ocrResultText.value = res.text;
       toast.success(t("main.ocrDone", { engine: res.engine }));
     } else {
@@ -154,6 +163,31 @@ async function handleLightboxOcr(relPath: string) {
     }
   } catch (err) {
     toast.error(t("main.ocrFailed", { err: String(err) }));
+  }
+}
+
+async function handleScanQr(relPath: string) {
+  try {
+    const res = await api.decodeQrFromFile(relPath);
+    if (res.text) {
+      extractResultMode.value = "qr";
+      extractResultUrl.value = res.url ?? null;
+      ocrResultText.value = res.text;
+      toast.success(t("main.qrDone"));
+    } else {
+      toast.warning(t("main.qrEmpty"));
+    }
+  } catch (err) {
+    toast.error(t("main.qrFailed", { err: String(err) }));
+  }
+}
+
+async function openExtractResultUrl() {
+  if (!extractResultUrl.value) return;
+  try {
+    await api.openUrlInBrowser(extractResultUrl.value);
+  } catch (err) {
+    toast.error(t("clipboard.openUrlFailed", { err: String(err) }));
   }
 }
 
@@ -503,6 +537,7 @@ async function copyOcrResult() {
           v-if="appStore.activeTab === 'clipboard'"
           @preview="previewMedia = $event"
           @create-reminder-from-text="createReminderFromText"
+          @scan-qr="handleScanQr"
         />
         <NotesView
           v-else-if="appStore.activeTab === 'notes'"
@@ -513,6 +548,7 @@ async function copyOcrResult() {
           v-else-if="appStore.activeTab === 'reminders'"
           :draft-title="reminderDraftTitle"
           :draft-note-id="reminderDraftNoteId"
+          @clear-draft="clearReminderDraft"
         />
         <MediaLibraryView
           v-else-if="appStore.activeTab === 'media'"
@@ -534,10 +570,10 @@ async function copyOcrResult() {
       @open-external="handleLightboxReveal"
     />
 
-    <!-- OCR quick result modal -->
+    <!-- OCR / QR quick result modal -->
     <AppModal
       :open="Boolean(ocrResultText)"
-      :title="t('main.ocrModalTitle')"
+      :title="extractResultMode === 'qr' ? t('main.qrModalTitle') : t('main.ocrModalTitle')"
       @close="ocrResultText = ''"
     >
       <textarea
@@ -546,6 +582,13 @@ async function copyOcrResult() {
         class="w-full p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[14px] leading-relaxed selectable outline-none"
       />
       <template #footer>
+        <AppButton
+          v-if="extractResultUrl"
+          size="sm"
+          @click="openExtractResultUrl"
+        >
+          <AppIcon name="external-link" :size="14" /> {{ t("main.openLink") }}
+        </AppButton>
         <AppButton size="sm" variant="primary" @click="copyOcrResult">
           {{ t("main.copyText") }}
         </AppButton>

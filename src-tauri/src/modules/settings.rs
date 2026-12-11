@@ -1,4 +1,4 @@
-use crate::models::{AppSettings, HotkeySettings};
+use crate::models::{AppSettings, HotkeySettings, RecorderSettings};
 #[cfg(target_os = "macos")]
 use crate::platform;
 use crate::state::AppState;
@@ -142,11 +142,28 @@ pub async fn toggle_scroll_reverse(
         next.scroll_reverse.reverse_horizontal,
         next.scroll_reverse.mouse_only,
     )?;
+    #[cfg(target_os = "macos")]
     if let Some(item) = state.tray_scroll_item.lock().as_ref() {
         let _ = item.set_checked(next.scroll_reverse.enabled);
     }
     let _ = app.emit("settings-changed", &next);
     Ok(next.scroll_reverse.enabled)
+}
+
+/// Lightweight update for recorder defaults (persists last used RecorderBar options without re-registering hotkeys).
+#[tauri::command]
+pub fn save_recorder_settings(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    recorder: RecorderSettings,
+) -> Result<(), String> {
+    let mut next = state.settings.read().clone();
+    next.recorder = recorder;
+    let path = state.storage.read().settings_path();
+    write_settings_to_disk(&path, &next)?;
+    *state.settings.write() = next.clone();
+    let _ = app.emit("settings-changed", &next);
+    Ok(())
 }
 
 #[tauri::command]

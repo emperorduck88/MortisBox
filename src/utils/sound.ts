@@ -184,14 +184,10 @@ export function startRingtoneLoop(
   }, 3200);
 }
 
-export const RINGTONE_OPTIONS: Array<{
-  key: BuiltinRingtone;
-  label: string;
-  desc: string;
-}> = [
-  { key: "crystal", label: "清脆风铃", desc: "响亮清脆的双段三音风铃（默认）" },
-  { key: "marimba", label: "木琴旋律", desc: "温暖饱满的 C-E-G-C 提醒旋律" },
-  { key: "pulse", label: "极客脉冲", desc: "清晰干脆，适合重要会议提醒" },
-  { key: "zen", label: "禅意钵音", desc: "浑厚长尾共鸣，适合护眼/喝水提醒" },
-  { key: "custom", label: "自定义音频", desc: "选择本地 MP3 / WAV 文件" },
+export const RINGTONE_OPTIONS: Array<{ key: BuiltinRingtone }> = [
+  { key: "crystal" },
+  { key: "marimba" },
+  { key: "pulse" },
+  { key: "zen" },
+  { key: "custom" },
 ];

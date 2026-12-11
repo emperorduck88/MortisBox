@@ -15,6 +15,8 @@ import type {
   OcrResult,
   PlatformPermissions,
   ProbedMediaInfo,
+  QrDecodeResult,
+  RecorderSettings,
   RecordingDraft,
   RecordingRegion,
   RecordingState,
@@ -120,6 +122,8 @@ export const api = {
   getSettings: () => safeInvoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) =>
     safeInvoke<AppSettings>("save_settings", { settings }),
+  saveRecorderSettings: (recorder: RecorderSettings) =>
+    safeInvoke<void>("save_recorder_settings", { recorder }),
   resetDefaultHotkeys: () =>
     safeInvoke<AppSettings>("reset_default_hotkeys"),
   toggleScrollReverse: (enabled?: boolean) =>
@@ -140,8 +144,8 @@ export const api = {
       query: query ?? "",
       kind: kind ?? "all",
     }),
-  copyClipboardItem: (id: string, plainTextOnly: boolean) =>
-    safeInvoke<void>("copy_clipboard_item", { id, plainTextOnly }),
+  copyClipboardItem: (id: string) =>
+    safeInvoke<void>("copy_clipboard_item", { id }),
   togglePinClipboardItem: (id: string) =>
     safeInvoke<ClipboardItem>("toggle_pin_clipboard_item", { id }),
   deleteClipboardItem: (id: string) =>
@@ -205,12 +209,11 @@ export const api = {
   upsertReminder: (payload: {
     id?: string;
     title: string;
-    description: string;
+    description?: string;
     noteId?: string | null;
     triggerAt: number;
     repeatRule: string;
     intervalMinutes: number;
-    isStrongAlert: boolean;
   }) => safeInvoke<ReminderItem>("upsert_reminder", { payload }),
   snoozeReminder: (id: string, minutes: number) =>
     safeInvoke<ReminderItem>("snooze_reminder", { id, minutes }),
@@ -240,6 +243,10 @@ export const api = {
     safeInvoke<OcrResult>("run_native_ocr_on_base64", { pngBase64 }),
   runNativeOcrOnFile: (relPath: string) =>
     safeInvoke<OcrResult>("run_native_ocr_on_file", { relPath }),
+  decodeQrFromBase64: (pngBase64: string) =>
+    safeInvoke<QrDecodeResult>("decode_qr_from_base64", { pngBase64 }),
+  decodeQrFromFile: (relPath: string) =>
+    safeInvoke<QrDecodeResult>("decode_qr_from_file", { relPath }),
   openPinFromFile: (relPath: string, width?: number, height?: number) =>
     safeInvoke<void>("open_pin_from_file", {
       relPath,

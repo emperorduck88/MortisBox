@@ -128,7 +128,25 @@ function onWindowFocus() {
   void refreshDevices();
 }
 
+async function loadSavedRecorderDefaults() {
+  try {
+    const s = await api.getSettings();
+    const r = s.recorder;
+    if (r) {
+      resolution.value = r.defaultResolution || "native";
+      fps.value = r.defaultFps || 60;
+      recordSystemAudio.value = r.recordSystemAudio;
+      recordMicAudio.value = props.initialMode === "audio" ? true : r.recordMicAudio;
+      if (r.micDeviceId) micDeviceId.value = r.micDeviceId;
+      audioFormat.value = r.audioFormat || "m4a";
+    }
+  } catch {
+    // ignore in browser preview
+  }
+}
+
 onMounted(async () => {
+  await loadSavedRecorderDefaults();
   await refreshDevices();
   window.addEventListener("focus", onWindowFocus);
   unlistenState = await safeListen<RecordingState>("recording-state", (next) => {
@@ -190,6 +208,16 @@ async function handleStart() {
       micDeviceId: micDeviceId.value,
       audioFormat: audioFormat.value,
     });
+    void api
+      .saveRecorderSettings({
+        defaultResolution: resolution.value,
+        defaultFps: fps.value,
+        recordSystemAudio: recordSystemAudio.value,
+        recordMicAudio: recordMicAudio.value,
+        micDeviceId: micDeviceId.value,
+        audioFormat: audioFormat.value,
+      })
+      .catch(() => {});
   } catch (err) {
     toast.error(t("recorder.startFailed", { err: String(err) }));
   } finally {

@@ -16,6 +16,10 @@ const props = defineProps<{
   draftNoteId?: string | null;
 }>();
 
+const emit = defineEmits<{
+  clearDraft: [];
+}>();
+
 const appStore = useAppStore();
 const toast = useToastStore();
 const { t } = useI18n();
@@ -30,7 +34,6 @@ watch(
     if (val) title.value = val;
   }
 );
-const description = ref("");
 const triggerInput = ref(defaultLocalDateTime(30));
 const repeatRule = ref<RepeatRule>("none");
 const intervalMinutes = ref(60);
@@ -92,15 +95,13 @@ async function createReminder() {
   try {
     await api.upsertReminder({
       title: trimmed,
-      description: description.value.trim(),
       noteId: props.draftNoteId ?? null,
       triggerAt: ts,
       repeatRule: repeatRule.value,
       intervalMinutes: intervalMinutes.value,
-      isStrongAlert: true,
     });
     title.value = "";
-    description.value = "";
+    emit("clearDraft");
     triggerInput.value = defaultLocalDateTime(30);
     toast.success(t("reminders.created"));
     await refresh();

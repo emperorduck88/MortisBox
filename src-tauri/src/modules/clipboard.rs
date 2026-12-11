@@ -60,10 +60,7 @@ fn is_url_body_char(c: char) -> bool {
 
 fn trim_trailing_url_punct(raw: &str) -> &str {
     let mut s = raw;
-    loop {
-        let Some(last) = s.chars().last() else {
-            break;
-        };
+    while let Some(last) = s.chars().last() {
         let strip = match last {
             '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '>' => true,
             ')' => s.matches('(').count() < s.matches(')').count(),
@@ -683,6 +680,7 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                                 is_pinned: false,
                                 source_app,
                                 created_at: now,
+                                detected_url: None,
                             };
                             persist_clipboard_item(app, &state, &item, settings.clipboard.max_items);
                             *state.latest_clipboard_url.lock() = Some(None);
@@ -714,6 +712,7 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                 is_pinned: false,
                 source_app,
                 created_at: now,
+                detected_url: None,
             };
             persist_clipboard_item(app, &state, &item, settings.clipboard.max_items);
             *state.latest_clipboard_url.lock() = Some(None);
@@ -742,6 +741,7 @@ pub fn handle_clipboard_change(app: &AppHandle) {
                 is_pinned: false,
                 source_app,
                 created_at: now,
+                detected_url: detected_url.clone(),
             };
             persist_clipboard_item(app, &state, &item, settings.clipboard.max_items);
             *state.latest_clipboard_url.lock() = Some(detected_url.clone());
@@ -788,7 +788,7 @@ pub fn list_clipboard_items(
     let rows = db.list_clipboard_items(&query, &kind)?;
     let storage = state.storage.read();
     let mut alive = Vec::with_capacity(rows.len());
-    for item in rows {
+    for mut item in rows {
         if item.kind == "image" && !item.file_rel_path.is_empty() {
             let abs = storage.data_root.join(&item.file_rel_path);
             if !abs.is_file() {
@@ -799,6 +799,9 @@ pub fn list_clipboard_items(
                 }
                 continue;
             }
+        }
+        if item.kind == "text" {
+            item.detected_url = extract_first_url(&item.content_text);
         }
         alive.push(item);
     }
@@ -817,18 +820,13 @@ pub fn write_rgba_to_clipboard(img: image::RgbaImage) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn copy_clipboard_item(
-    state: tauri::State<'_, AppState>,
-    id: String,
-    plain_text_only: bool,
-) -> Result<(), String> {
-    let _ = plain_text_only;
+pub fn copy_clipboard_item(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
     let item = state
         .db()
         .get_clipboard_item(&id)?
         .ok_or_else(|| crate::state::tr("剪贴板记录不存在", "Clipboard item not found").to_string())?;
 
-    let (url_after_copy, text_hash_after_copy) = if item.kind == "text" || item.kind == "rtf" {
+    let (url_after_copy, text_hash_after_copy) = if item.kind == "text" {
         (extract_first_url(&item.content_text), hash_text(&item.content_text))
     } else {
         (None, 0)
@@ -877,7 +875,11 @@ pub fn toggle_pin_clipboard_item(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<ClipboardItem, String> {
-    state.db().toggle_pin_clipboard_item(&id)
+    let mut item = state.db().toggle_pin_clipboard_item(&id)?;
+    if item.kind == "text" {
+        item.detected_url = extract_first_url(&item.content_text);
+    }
+    Ok(item)
 }
 
 #[tauri::command]

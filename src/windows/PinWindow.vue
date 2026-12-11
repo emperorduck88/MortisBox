@@ -25,7 +25,10 @@ const flipH = ref(false);
 const showMenu = ref(false);
 const menuPos = ref({ x: 8, y: 8 });
 const ocrPopup = ref("");
+const popupMode = ref<"ocr" | "qr">("ocr");
+const popupUrl = ref<string | null>(null);
 const ocrBusy = ref(false);
+const qrBusy = ref(false);
 const ocrCopied = ref(false);
 const statusToast = ref("");
 let statusTimer: number | null = null;
@@ -290,6 +293,8 @@ async function closePin() {
 async function runOcr() {
   showMenu.value = false;
   ocrCopied.value = false;
+  popupMode.value = "ocr";
+  popupUrl.value = null;
   ocrBusy.value = true;
   try {
     let res;
@@ -306,6 +311,40 @@ async function runOcr() {
     ocrPopup.value = t("pin.ocrFailed", { err: String(err) });
   } finally {
     ocrBusy.value = false;
+  }
+}
+
+async function runQrScan() {
+  showMenu.value = false;
+  ocrCopied.value = false;
+  popupMode.value = "qr";
+  popupUrl.value = null;
+  qrBusy.value = true;
+  try {
+    let res;
+    if (rotation.value !== 0 || flipH.value) {
+      const b64 = renderTransformedPngBase64();
+      res = b64
+        ? await api.decodeQrFromBase64(b64)
+        : await api.decodeQrFromFile(props.relPath);
+    } else {
+      res = await api.decodeQrFromFile(props.relPath);
+    }
+    popupUrl.value = res.url ?? null;
+    ocrPopup.value = res.text || t("pin.qrEmpty");
+  } catch (err) {
+    ocrPopup.value = t("pin.qrFailed", { err: String(err) });
+  } finally {
+    qrBusy.value = false;
+  }
+}
+
+async function openPopupUrl() {
+  if (!popupUrl.value) return;
+  try {
+    await api.openUrlInBrowser(popupUrl.value);
+  } catch (err) {
+    showBriefStatus(t("pin.opFailed", { err: String(err) }));
   }
 }
 
@@ -326,7 +365,7 @@ async function startDrag() {
 
 function openContextMenu(e: MouseEvent) {
   const menuW = 148;
-  const menuH = isTextMode.value ? 115 : 230;
+  const menuH = isTextMode.value ? 115 : 262;
   menuPos.value = {
     x: Math.min(e.clientX, Math.max(6, window.innerWidth - menuW)),
     y: Math.min(e.clientY, Math.max(6, window.innerHeight - menuH)),
@@ -562,6 +601,13 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
+          class="w-full px-3 py-1.5 text-left hover:bg-white/10 cursor-pointer flex items-center gap-2"
+          @click="runQrScan"
+        >
+          <AppIcon name="qrcode" :size="12" /> {{ qrBusy ? t("pin.ocrBusy") : t("pin.qrTitle") }}
+        </button>
+        <button
+          type="button"
           class="w-full px-3 py-1.5 text-left hover:bg-white/10 cursor-pointer"
           @click="resetSize"
         >
@@ -579,15 +625,23 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <!-- OCR result drawer -->
+    <!-- OCR / QR result drawer -->
     <div
       v-if="ocrPopup"
       class="absolute inset-x-2 bottom-2 p-2 rounded bg-[#14161b]/95 border border-white/15 text-[11px] text-white max-h-[60%] overflow-y-auto selectable"
       @mousedown.stop
     >
       <div class="flex items-center justify-between mb-1 text-[var(--accent)]">
-        <span>{{ t("pin.ocrHeader") }}</span>
+        <span>{{ popupMode === "qr" ? t("pin.qrHeader") : t("pin.ocrHeader") }}</span>
         <div class="flex items-center gap-2">
+          <button
+            v-if="popupUrl"
+            type="button"
+            class="underline cursor-pointer"
+            @click="openPopupUrl"
+          >
+            {{ t("main.openLink") }}
+          </button>
           <button type="button" class="underline cursor-pointer" @click="copyOcrPopup">
             {{ ocrCopied ? t("common.copied") : t("common.copy") }}
           </button>

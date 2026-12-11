@@ -1,5 +1,5 @@
 use crate::models::{DisplayInfo, StartRecordingRequest};
-use crate::platform::{ActiveRecorderHandle, StoppedRecording};
+use crate::platform::{configure_background_command, ActiveRecorderHandle, StoppedRecording};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use parking_lot::Mutex;
@@ -10,21 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn no_window(cmd: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
-
-static PROBED_ENCODER: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-static SUPPORTS_DDAGRAB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static PROBED_ENCODER: Mutex<Option<(PathBuf, &'static str)>> = Mutex::new(None);
+static SUPPORTS_DDAGRAB: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
 
 type LaunchedFfmpegProcess = (Child, Arc<Mutex<VecDeque<String>>>);
 
@@ -379,7 +366,7 @@ impl ActiveRecorderHandle for WindowsScreenRecorder {
 
             let joined_tmp = self.output_path.with_extension("joined.mp4");
             let mut concat_cmd = Command::new(&self.ffmpeg_path);
-            no_window(&mut concat_cmd);
+            configure_background_command(&mut concat_cmd);
             let concat_ok = concat_cmd
                 .args([
                     "-hide_banner",
@@ -434,7 +421,7 @@ impl ActiveRecorderHandle for WindowsScreenRecorder {
                 if wav_size > 44 && self.output_path.exists() {
                     let muxed = self.output_path.with_extension("mux.mp4");
                     let mut mux_cmd = Command::new(&self.ffmpeg_path);
-                    no_window(&mut mux_cmd);
+                    configure_background_command(&mut mux_cmd);
                     // Omit `-shortest` so video is never truncated even if audio ends slightly early
                     let ok = mux_cmd
                         .args(["-y", "-i"])
@@ -743,7 +730,7 @@ fn spawn_win_screen_ffmpeg(
     on_spawned: Option<&dyn Fn()>,
 ) -> Result<LaunchedFfmpegProcess, String> {
     let mut cmd = Command::new(ffmpeg);
-    no_window(&mut cmd);
+    configure_background_command(&mut cmd);
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
 
     if use_ddagrab {
@@ -881,53 +868,65 @@ fn spawn_win_screen_ffmpeg(
 }
 
 fn supports_ddagrab_filter(ffmpeg: &Path) -> bool {
-    *SUPPORTS_DDAGRAB.get_or_init(|| {
-        let mut cmd = Command::new(ffmpeg);
-        no_window(&mut cmd);
-        cmd.args(["-hide_banner", "-filters"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).contains("ddagrab"))
-            .unwrap_or(false)
-    })
+    if let Some((ref cached_path, supported)) = *SUPPORTS_DDAGRAB.lock() {
+        if cached_path == ffmpeg {
+            return supported;
+        }
+    }
+    let mut cmd = Command::new(ffmpeg);
+    configure_background_command(&mut cmd);
+    let supported = cmd
+        .args(["-hide_banner", "-filters"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).contains("ddagrab"))
+        .unwrap_or(false);
+    *SUPPORTS_DDAGRAB.lock() = Some((ffmpeg.to_path_buf(), supported));
+    supported
 }
 
 /// Actively probe each GPU encoder with a tiny 50ms test frame so non-NVIDIA/AMD/Intel
 /// machines never crash trying to open a missing hardware driver.
 fn detect_best_win_h264_encoder(ffmpeg: &Path) -> &'static str {
-    PROBED_ENCODER.get_or_init(|| {
-        for candidate in ["h264_nvenc", "h264_qsv", "h264_amf"] {
-            let mut probe = Command::new(ffmpeg);
-            no_window(&mut probe);
-            let ok = probe
-                .args([
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=c=black:s=128x128:d=0.05",
-                    "-frames:v",
-                    "1",
-                    "-c:v",
-                    candidate,
-                    "-f",
-                    "null",
-                    "-",
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map(|mut c| wait_child_bounded(&mut c, Duration::from_secs(4)))
-                .unwrap_or(false);
-            if ok {
-                return candidate;
-            }
+    if let Some((ref cached_path, enc)) = *PROBED_ENCODER.lock() {
+        if cached_path == ffmpeg {
+            return enc;
         }
-        "libx264"
-    })
+    }
+    let mut chosen = "libx264";
+    for candidate in ["h264_nvenc", "h264_qsv", "h264_amf"] {
+        let mut probe = Command::new(ffmpeg);
+        configure_background_command(&mut probe);
+        let ok = probe
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=128x128:d=0.05",
+                "-frames:v",
+                "1",
+                "-c:v",
+                candidate,
+                "-f",
+                "null",
+                "-",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|mut c| wait_child_bounded(&mut c, Duration::from_secs(4)))
+            .unwrap_or(false);
+        if ok {
+            chosen = candidate;
+            break;
+        }
+    }
+    *PROBED_ENCODER.lock() = Some((ffmpeg.to_path_buf(), chosen));
+    chosen
 }
 
 /// Stateful streaming channel mapper + linear resampler so two WASAPI devices with

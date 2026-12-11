@@ -111,6 +111,29 @@ fn parse_semver(raw: &str) -> Option<((u64, u64, u64), Option<String>)> {
     Some(((major, minor, patch), pre))
 }
 
+fn compare_prerelease(cur: &str, lat: &str) -> std::cmp::Ordering {
+    let mut c_parts = cur.split('.');
+    let mut l_parts = lat.split('.');
+    loop {
+        match (c_parts.next(), l_parts.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(c), Some(l)) => {
+                let ord = match (c.parse::<u64>(), l.parse::<u64>()) {
+                    (Ok(cn), Ok(ln)) => cn.cmp(&ln),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => c.cmp(l),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 /// Returns true if `latest` is strictly newer than `current` using semantic version rules.
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     let (Some((cur_core, cur_pre)), Some((lat_core, lat_pre))) =
@@ -126,7 +149,7 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
         (Some(_), None) => true,
         (None, Some(_)) => false,
         (None, None) => false,
-        (Some(c), Some(l)) => l > c,
+        (Some(c), Some(l)) => compare_prerelease(&c, &l) == std::cmp::Ordering::Less,
     }
 }
 
@@ -178,7 +201,7 @@ fn parse_highest_tag_from_atom(xml: &str) -> Option<String> {
     while let Some(idx) = rest.find(MARKER) {
         let after = &rest[idx + MARKER.len()..];
         let end = after
-            .find(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '?' | '#' | ' ' | '\t' | '\r' | '\n'))
+            .find(['"', '\'', '<', '>', '?', '#', ' ', '\t', '\r', '\n'])
             .unwrap_or(after.len());
         let candidate = after[..end].trim().trim_end_matches('/');
         if !candidate.is_empty() && parse_semver(candidate).is_some() {
@@ -986,6 +1009,11 @@ mod tests {
         assert!(is_newer_version("0.4.0", "v0.10.0"));
         assert!(is_newer_version("0.4.0", "1.0.0"));
         assert!(is_newer_version("0.5.0-beta.1", "0.5.0"));
+        assert!(is_newer_version("0.5.8-beta.2", "0.5.8-beta.10"));
+        assert!(is_newer_version("0.5.8-beta.9", "0.5.8-beta.10"));
+        assert!(is_newer_version("0.5.8-alpha.1", "0.5.8-beta.1"));
+        assert!(is_newer_version("0.5.8-beta.10", "0.5.8-rc.1"));
+        assert!(!is_newer_version("0.5.8-beta.10", "0.5.8-beta.2"));
         assert!(!is_newer_version("0.4.0", "0.4.0"));
         assert!(!is_newer_version("0.5.0", "0.4.9"));
         assert!(!is_newer_version("0.5.0", "0.5.0-beta.1"));

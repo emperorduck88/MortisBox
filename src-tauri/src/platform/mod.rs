@@ -39,23 +39,12 @@ pub trait ActiveRecorderHandle: Send + Sync {
     fn stop(self: Box<Self>) -> Result<StoppedRecording, String>;
 }
 
+#[cfg(target_os = "macos")]
 pub fn start_scroll_reverser(
     reverse_horizontal: bool,
     mouse_only: bool,
 ) -> Result<Box<dyn ScrollReverserHandle>, String> {
-    #[cfg(windows)]
-    {
-        windows::scroll::start_scroll_reverser(reverse_horizontal, mouse_only)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos::start_scroll_reverser(reverse_horizontal, mouse_only)
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = (reverse_horizontal, mouse_only);
-        Err(crate::state::tr("当前平台暂不支持滚轮反转", "Scroll reversal is not supported on this platform").into())
-    }
+    macos::start_scroll_reverser(reverse_horizontal, mouse_only)
 }
 
 pub fn run_native_ocr(png_bytes: &[u8]) -> Result<OcrResult, String> {
@@ -354,13 +343,6 @@ pub fn toggle_deskpin_picker() -> Result<bool, String> {
             "Window DeskPin is only supported on Windows",
         )
         .into())
-    }
-}
-
-pub fn unpin_all_deskpin_windows() {
-    #[cfg(windows)]
-    {
-        windows::deskpin::unpin_all();
     }
 }
 

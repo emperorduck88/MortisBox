@@ -38,6 +38,8 @@ pub struct AppState {
     pub capture_image_cache: Mutex<HashMap<String, (Vec<u8>, &'static str)>>,
     /// Transient text content for pinned clipboard text cards (cleared when pin closes)
     pub pin_text_cache: Mutex<HashMap<String, String>>,
+    /// Tracks active pin windows (`label -> (rel_path, text_key)`) for cleanup on OS close / Alt+F4
+    pub pin_window_meta: Mutex<HashMap<String, (String, Option<String>)>>,
     /// Session-scoped external local media files explicitly picked by user for zero-copy streaming
     pub external_media_map: Mutex<HashMap<String, PathBuf>>,
     pub recording_state: Mutex<RecordingState>,
@@ -47,6 +49,7 @@ pub struct AppState {
     pub clipboard_self_write: AtomicBool,
     pub pins_hidden: AtomicBool,
     pub hotkeys_recording_suspended: AtomicBool,
+    #[cfg(target_os = "macos")]
     pub tray_scroll_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
     pub tray_pause_hk_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
     pub reminder_notify: Arc<tokio::sync::Notify>,
@@ -75,6 +78,7 @@ impl AppState {
             capture_sessions: Mutex::new(HashMap::new()),
             capture_image_cache: Mutex::new(HashMap::new()),
             pin_text_cache: Mutex::new(HashMap::new()),
+            pin_window_meta: Mutex::new(HashMap::new()),
             external_media_map: Mutex::new(HashMap::new()),
             recording_state: Mutex::new(RecordingState::default()),
             active_recorder: Mutex::new(None),
@@ -83,6 +87,7 @@ impl AppState {
             clipboard_self_write: AtomicBool::new(false),
             pins_hidden: AtomicBool::new(false),
             hotkeys_recording_suspended: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
             tray_scroll_item: Mutex::new(None),
             tray_pause_hk_item: Mutex::new(None),
             reminder_notify: Arc::new(tokio::sync::Notify::new()),

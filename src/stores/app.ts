@@ -65,7 +65,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
     recordSystemAudio: true,
     recordMicAudio: false,
     micDeviceId: "default",
-    countdownSeconds: 3,
     audioFormat: "m4a",
   },
   scrollReverse: {
@@ -77,7 +76,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
     ringtone: "crystal",
     customRingtonePath: "",
     soundEnabled: true,
-    defaultSnoozeMinutes: 10,
   },
 };
 

@@ -8,19 +8,6 @@ pub fn is_winrt_ocr_available() -> bool {
     OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
 }
 
-pub fn available_ocr_languages() -> Vec<String> {
-    let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for lang in langs {
-        if let Ok(tag) = lang.LanguageTag() {
-            out.push(tag.to_string());
-        }
-    }
-    out
-}
-
 /// Zero-footprint offline OCR using Windows 10/11 built-in WinRT `Windows.Media.Ocr.OcrEngine`.
 /// Runs inside a dedicated COM MTA thread so WinRT `.get()` NEVER deadlocks the UI STA thread.
 pub fn run_winrt_ocr(png_bytes: &[u8]) -> Result<OcrResult, String> {

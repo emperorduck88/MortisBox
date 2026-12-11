@@ -5,7 +5,6 @@
   "windows": [
     "main",
     "capture-overlay",
-    "capture-*",
     "pin-*",
     "recorder-bar",
     "region-frame",

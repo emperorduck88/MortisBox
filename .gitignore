@@ -17,3 +17,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# Local demo video (hosted externally via GitHub attachments)
+docs/demo.mp4

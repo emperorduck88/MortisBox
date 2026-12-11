@@ -172,14 +172,6 @@ const props = withDefaults(
       <rect x="2" y="4" width="20" height="16" rx="2" />
       <path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5" />
     </template>
-    <template v-else-if="name === 'eye'">
-      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
-      <circle cx="12" cy="12" r="3" />
-    </template>
-    <template v-else-if="name === 'edit'">
-      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-      <path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-    </template>
     <template v-else-if="name === 'check-square'">
       <polyline points="9 11 12 14 22 4" />
       <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />

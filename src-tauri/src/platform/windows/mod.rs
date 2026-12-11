@@ -3,7 +3,6 @@ pub mod clipboard;
 pub mod deskpin;
 pub mod ocr;
 pub mod recorder;
-pub mod scroll;
 
 use crate::models::{DisplayInfo, PermissionItem, PlatformPermissions};
 use std::collections::HashMap;
