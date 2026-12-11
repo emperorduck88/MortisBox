@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MortisBox — ~4 MB Offline-First Desktop Toolbox for Windows &amp; macOS</title>
-  <meta name="description" content="Lightweight (~4 MB), 100% offline-first, portable desktop toolbox for Windows & macOS: screenshot, pin, native OCR, high-FPS screen/audio recorder, mini video editor, clipboard history, notes & reminders." />
-  <meta property="og:title" content="MortisBox — ~4 MB Offline-First Desktop Toolbox" />
-  <meta property="og:description" content="Screenshot, native OCR, high-FPS screen/audio recorder, multi-track video editor, clipboard history, notes & reminders. Built with Tauri v2 & Rust. Zero telemetry." />
+  <meta name="description" content="~4 MB offline-first desktop toolbox replacing Snipaste + OBS + CapCut (lite) + DeskPins + Scroll Reverser + Ditto — built with Tauri v2 & Rust for Windows & macOS." />
+  <meta property="og:title" content="MortisBox — ~4 MB Snipaste + OBS + CapCut + DeskPins + Scroll Reverser + Ditto" />
+  <meta property="og:description" content="One ~4 MB offline-first Tauri v2 (Rust) desktop toolbox for Windows & macOS. Zero telemetry, MIT open source." />
   <meta property="og:image" content="https://repository-images.githubusercontent.com/1485014470/64e12d84-733e-4240-a0f6-d009e488a172" />
   <link rel="icon" type="image/png" href="./assets/logo.png" />
   <style>
@@ -197,9 +197,9 @@
         <span class="pill" data-i18n="pill_offline">100% Offline · Zero Telemetry</span>
         <span class="pill">MIT Open Source</span>
       </div>
-      <h1 data-i18n="hero_title">One ~4 MB App.<br/>Six Everyday Desktop Tools.</h1>
+      <h1 data-i18n="hero_title">One ~4 MB App.<br/>Replaces 6+ Desktop Tools.</h1>
       <p class="subtitle" data-i18n="hero_sub">
-        Lightweight, offline-first, portable desktop toolbox for Windows &amp; macOS — screenshot &amp; native OCR, high-FPS screen/audio recorder, multi-track video editor, clipboard history, notes, reminders &amp; offline QR.
+        <strong>Snipaste + OBS + CapCut (lite) + DeskPins + Scroll Reverser + Ditto</strong> in one 100% offline-first, zero-telemetry Tauri v2 (Rust) app for Windows &amp; macOS.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/emperorduck88/MortisBox/releases/latest" target="_blank" rel="noopener" data-i18n="cta_download">Download Latest Release</a>
@@ -251,7 +251,7 @@
         <div class="card feat"><h3 data-i18n="f3_t">Audio &amp; Offline ASR</h3><p data-i18n="f3_d">Record system/mic audio and transcribe offline via on-demand SenseVoice-Small subprocess (exits to free 100% RAM).</p></div>
         <div class="card feat"><h3 data-i18n="f4_t">Clipboard History</h3><p data-i18n="f4_d">Track text, images &amp; files (1–50 FIFO limit), pin items, open copied URLs, or convert to Notes/Reminders in one click.</p></div>
         <div class="card feat"><h3 data-i18n="f5_t">Rich-Media Notes &amp; Reminders</h3><p data-i18n="f5_d">Auto-saved local notes with drag-and-drop images/audio/video, plus recurring reminders with custom ringtones.</p></div>
-        <div class="card feat"><h3 data-i18n="f6_t">Offline QR &amp; Portable Storage</h3><p data-i18n="f6_d">Instant offline QR generator, built-in storage analyzer, macOS external mouse scroll reversal, dark/light themes.</p></div>
+        <div class="card feat"><h3 data-i18n="f6_t">DeskPins (Win) &amp; Scroll Reverser (macOS)</h3><p data-i18n="f6_d">Pin any Windows app always-on-top with an F4 red pushpin cursor; reverse external macOS mouse wheels without affecting Trackpad — plus offline QR &amp; portable storage.</p></div>
       </div>
     </section>
 
@@ -327,8 +327,8 @@
       en: {
         nav_install: 'Install', nav_features: 'Features',
         pill_offline: '100% Offline · Zero Telemetry',
-        hero_title: 'One ~4 MB App.<br/>Six Everyday Desktop Tools.',
-        hero_sub: 'Lightweight, offline-first, portable desktop toolbox for Windows & macOS — screenshot & native OCR, high-FPS screen/audio recorder, multi-track video editor, clipboard history, notes, reminders & offline QR.',
+        hero_title: 'One ~4 MB App.<br/>Replaces 6+ Desktop Tools.',
+        hero_sub: '<strong>Snipaste + OBS + CapCut (lite) + DeskPins + Scroll Reverser + Ditto</strong> in one 100% offline-first, zero-telemetry Tauri v2 (Rust) app for Windows &amp; macOS.',
         cta_download: 'Download Latest Release', cta_star: '★ Star on GitHub',
         demo1_t: 'Screenshot, Pin & Native Offline OCR',
         demo1_d: 'Press F1 to freeze screen, annotate, pin floating windows, or extract text via WinRT OCR / Apple Vision.',
@@ -341,7 +341,7 @@
         f3_t: 'Audio & Offline ASR', f3_d: 'Record system/mic audio and transcribe offline via on-demand SenseVoice-Small subprocess (exits to free 100% RAM).',
         f4_t: 'Clipboard History', f4_d: 'Track text, images & files (1–50 FIFO limit), pin items, open copied URLs, or convert to Notes/Reminders in one click.',
         f5_t: 'Rich-Media Notes & Reminders', f5_d: 'Auto-saved local notes with drag-and-drop images/audio/video, plus recurring reminders with custom ringtones.',
-        f6_t: 'Offline QR & Portable Storage', f6_d: 'Instant offline QR generator, built-in storage analyzer, macOS external mouse scroll reversal, dark/light themes.',
+        f6_t: 'DeskPins (Win) &amp; Scroll Reverser (macOS)', f6_d: 'Pin any Windows app always-on-top with an F4 red pushpin cursor; reverse external macOS mouse wheels without affecting Trackpad — plus offline QR &amp; portable storage.',
         cmp_title: 'Why MortisBox?', cmp_h1: 'Dimension', cmp_h3: 'Typical Multi-App / Electron Stack',
         cmp_r1: 'Download Size', cmp_r1b: '300 MB – 1 GB+ across 5–6 apps',
         cmp_r2: 'Privacy', cmp_r2a: '100% offline, no login, zero telemetry', cmp_r2b: 'Cloud accounts & background analytics',
@@ -351,8 +351,8 @@
       zh: {
         nav_install: '安装', nav_features: '核心特性',
         pill_offline: '100% 纯本地离线 · 零遥测',
-        hero_title: '一个 ~4 MB 的小工具<br/>替代六个日常桌面软件',
-        hero_sub: '极轻量、纯本地离线、绿色便携的 Windows / macOS 桌面效率工具箱 —— 集截图贴图与原生 OCR、高刷录屏/录音与多轨剪辑、剪贴板历史、富媒体备忘录、日程提醒与离线二维码于一体。',
+        hero_title: '一个 ~4 MB 的小工具<br/>替代 6+ 款日常桌面软件',
+        hero_sub: '<strong>Snipaste + OBS + 剪映轻量版 + DeskPins + Scroll Reverser + Ditto</strong> 多合一 —— 纯本地离线、零遥测的 Windows / macOS 全能效率工具箱。',
         cta_download: '下载最新版本', cta_star: '★ GitHub 点个 Star',
         demo1_t: '截图、Pin 贴图与系统原生离线 OCR',
         demo1_d: '按 F1 冻结屏幕框选标注、无边框置顶贴图，或调用 Windows WinRT / macOS Apple Vision 零体积离线提字。',
@@ -365,7 +365,7 @@
         f3_t: '录音与离线语音转文字', f3_d: '支持系统音与麦克风录音，按需下载 SenseVoice-Small 独立短命子进程转写，用完释放 100% 内存。',
         f4_t: '剪贴板历史', f4_d: '记录文本、图片与文件路径（1–50 条可配），支持置顶保护、快速打开网址与一键转存备忘/提醒。',
         f5_t: '富媒体备忘录与日程提醒', f5_d: '自动落盘备忘录支持拖放音视频与图片附件；周期日程提醒内置零体积合成铃声与休眠补提醒。',
-        f6_t: '离线二维码与绿色便携存储', f6_d: '纯离线二维码生成、内置存储空间分析、macOS 外接鼠标滚轮反转、深浅双主题与中英双语。',
+        f6_t: '窗口置顶（Win）与滚轮反转（macOS）', f6_d: 'Windows 端按 F4 红图钉置顶任意窗口（防 Electron 掉置顶）；macOS 端仅反转外接鼠标滚轮不误伤触控板，内置离线二维码与空间管理。',
         cmp_title: '为什么选择 MortisBox？', cmp_h1: '对比维度', cmp_h3: '传统多软件 / Electron 方案',
         cmp_r1: '安装包体积', cmp_r1b: '多个软件合计 300 MB – 1 GB+',
         cmp_r2: '隐私与联网', cmp_r2a: '100% 纯本地离线，无登录无遥测', cmp_r2b: '需注册登录、后台云同步与统计上报',

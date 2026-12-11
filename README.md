@@ -5,8 +5,8 @@
 <h1 align="center">MortisBox</h1>
 
 <p align="center">
-  <strong>~4 MB, 100% offline-first, portable desktop toolbox for Windows &amp; macOS.</strong><br />
-  <sub>Screenshot &amp; native OCR · High-FPS screen/audio recorder &amp; mini video editor · Clipboard history · Rich-media notes · Reminders · Offline QR</sub>
+  <strong>~4 MB, 100% offline-first desktop toolbox — Snipaste + OBS + CapCut (lite) + DeskPins + Scroll Reverser + Ditto in one native app.</strong><br />
+  <sub>Screenshot &amp; native OCR · High-FPS recorder &amp; multi-track mini editor · Window pin (Win) · Mouse scroll reverser (macOS) · Clipboard · Notes · Reminders · Offline QR</sub>
 </p>
 
 <p align="center">
@@ -40,13 +40,13 @@
 
 ## Why MortisBox?
 
-Instead of running 5–6 heavy background apps (a screenshot tool, a screen recorder, a video trimmer, a clipboard manager, a note app, and a reminder utility), **MortisBox** packs your daily desktop workflow into a single **Tauri v2 (Rust) + Vue 3** native binary — with **no accounts, no cloud sync, and zero telemetry**.
+Instead of running **Snipaste + OBS Studio + CapCut + DeskPins + Scroll Reverser + Ditto + a notes app** in the background (hundreds of MB to 1 GB+ of disk & RAM, conflicting hotkeys, accounts & telemetry), **MortisBox** combines their most-used daily workflows into a single **~4 MB Tauri v2 (Rust) + Vue 3** native app — **100% offline, no login, zero telemetry**.
 
 | | **MortisBox** | **Typical Multi-App / Electron Stack** |
 | :--- | :--- | :--- |
+| **Replaces** | **Snipaste** (screenshot/pin/OCR) + **OBS** (high-FPS capture) + **CapCut lite** (multi-track trim/overlay/GIF) + **DeskPins** (Win window pin) + **Scroll Reverser** (macOS) + **Ditto** (clipboard) + Notes &amp; Reminders | 6–7 separate apps running in tray with conflicting hotkeys |
 | **Download Size** | **~3.5 MB** (Win installer) / **~4.3 MB** (Win portable) / **~8.7 MB** (macOS) | 300 MB – 1 GB+ across multiple apps |
 | **Privacy & Network** | **100% offline-first**, no login, no telemetry, transparent `MortisBoxData/` folder | Cloud accounts, background sync & analytics |
-| **Core Workflow** | Screenshot + Pin + Native OCR + High-FPS Recorder + Multi-Track Editor + Clipboard + Notes + Reminders + QR | 5–6 separate apps with conflicting hotkeys |
 | **Heavy Media / AI** | **On-demand extensions** (FFmpeg & SenseVoice ASR), isolated short-lived processes | Always bundled, heavy RAM footprint |
 | **License & Portability** | **MIT open source**, true portable mode on Windows | Closed source / paid tiers / scattered app data |
 
@@ -89,8 +89,8 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 
 ## Core Features
 
-- **Screenshot, Pin & Native Offline OCR**
-  - Default hotkeys: `F1` screenshot, `F2` start/stop recording, `F3` show/hide main window, and `Ctrl+O` open first clipboard URL (all other hotkeys default to empty to avoid conflicts).
+- **Screenshot, Pin & Native Offline OCR** *(Snipaste-style)*
+  - Default hotkeys: `F1` screenshot, `F2` start/stop recording, `F3` show/hide main window, `F4` pin any window on Windows, `Ctrl+O` open first clipboard URL, and `Ctrl+Q` QR code (all other hotkeys default to empty to avoid conflicts).
   - Freezes the screen at native resolution for region capture with lightweight annotations (rectangle, arrow, freehand pen, mosaic, text, eyedropper color picker).
   - Frameless always-on-top **Pin** windows with mouse-wheel zoom, `Alt` + wheel opacity adjustment, right-click menu, OCR text extraction, and `Esc` to close.
   - Zero-footprint system native offline OCR (**Windows WinRT OCR** / **macOS Apple Vision**).
@@ -111,7 +111,10 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
   - Zero-footprint built-in synthesized ringtones (Web Audio API) plus custom local audio files, always-on-top alert cards, snooze options, and post-sleep catch-up.
 - **Offline QR Code Generator**
   - Dedicated QR Code tab with real-time 100% offline preview for URLs or arbitrary text, customizable error correction, colors, and export size, plus one-click copy, save PNG, or pin to screen.
-- **External Mouse Scroll Reversal (macOS only)**
+- **Window Always-on-Top Pinning — DeskPins-style (Windows only)**
+  - Press `F4` (or click from the tray/sidebar) to activate a custom anti-aliased red pushpin cursor; click any window to pin or unpin it always-on-top (`HWND_TOPMOST`) with a subtle border indicator.
+  - Automatically re-asserts topmost for Electron/NTQQ windows that drop it on drag or focus change, and cleanly restores all pinned windows on exit.
+- **External Mouse Scroll Reversal — Scroll Reverser-style (macOS only)**
   - Reverses discrete physical mouse wheels via `CGEventTap` without affecting Trackpad natural scrolling, with optional horizontal wheel reversal.
 - **Portable Storage & Built-in Space Manager**
   - Automatically runs in portable mode (`MortisBoxData/` next to the executable) when placed in a writable directory on Windows; prompts for a user-chosen data directory when installed in read-only locations (e.g., `/Applications` or `Program Files`).
@@ -130,7 +133,8 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 | Audio Recording (System + Mic) | Supported (WASAPI via `cpal`) | Supported (`ScreenCaptureKit` + `AVAudioEngine`) |
 | Offline Speech-to-Text (ASR) | Supported (on-demand `sherpa-onnx` + SenseVoice) | Supported (on-demand `sherpa-onnx` + SenseVoice) |
 | Clipboard / Notes / Reminders / QR Code | Supported | Supported |
-| External Mouse Scroll Reversal | Not applicable (hidden on Windows) | Supported (`CGEventTap`, requires Accessibility) |
+| Window Always-on-Top Pinning (DeskPins-style) | Supported (`F4` red pushpin cursor + anti-drop topmost) | Not applicable (hidden on macOS) |
+| External Mouse Scroll Reversal (Scroll Reverser-style) | Not applicable (hidden on Windows) | Supported (`CGEventTap`, requires Accessibility) |
 | Portable Mode | Auto-enabled in writable directories | Prompts for custom data directory inside `.app` |
 
 > **Note on macOS**: Because [tauri.conf.json](./src-tauri/tauri.conf.json) enables `macOSPrivateApi: true` for transparent/auxiliary window behavior, unsigned macOS builds are intended for direct/local distribution (not Mac App Store) and require granting Screen Recording, Accessibility, and Microphone permissions in **System Settings → Privacy & Security** on first use.
