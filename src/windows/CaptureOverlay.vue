@@ -1278,7 +1278,13 @@ function pickColorAt(x: number, y: number) {
 /**
  * Render cropped selection at native display resolution (with annotations scaled cleanly).
  */
-function exportSelectionNativePng(): { pngBase64: string; width: number; height: number } | null {
+function exportSelectionNativePng(): {
+  pngBase64: string;
+  width: number;
+  height: number;
+  sx: number;
+  sy: number;
+} | null {
   const img = bgImage.value;
   if (!img || !sel.value || sel.value.w < 4 || sel.value.h < 4) return null;
   const cssW = window.innerWidth;
@@ -1310,6 +1316,8 @@ function exportSelectionNativePng(): { pngBase64: string; width: number; height:
     pngBase64: dataUrl.replace(/^data:image\/png;base64,/, ""),
     width: sw,
     height: sh,
+    sx,
+    sy,
   };
 }
 
@@ -1368,6 +1376,8 @@ async function finishAction(action: "copy" | "save" | "pin" | "note") {
       pinY: originY + sel.value.y,
       logicalWidth: sel.value.w,
       logicalHeight: sel.value.h,
+      pinPhysicalX: (session.value?.displayX || 0) + crop.sx,
+      pinPhysicalY: (session.value?.displayY || 0) + crop.sy,
     });
   } catch {
     await cancelCapture();

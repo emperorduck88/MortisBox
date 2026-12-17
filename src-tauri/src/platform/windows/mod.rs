@@ -303,6 +303,41 @@ pub fn get_frontmost_app_name() -> Option<String> {
     }
 }
 
+/// Atomically move and resize a window in physical screen pixels on Windows.
+/// Re-applies once if crossing monitors with different DPI triggers WM_DPICHANGED resizing.
+pub fn set_window_physical_bounds(
+    win: &WebviewWindow,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    topmost: bool,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOZORDER};
+    if let Ok(hwnd_raw) = win.hwnd() {
+        let w = width.max(1) as i32;
+        let h = height.max(1) as i32;
+        let (insert_after, flags) = if topmost {
+            (HWND_TOPMOST, SWP_NOACTIVATE)
+        } else {
+            (HWND::default(), SWP_NOACTIVATE | SWP_NOZORDER)
+        };
+        unsafe {
+            let hwnd = HWND(hwnd_raw.0 as _);
+            let _ = SetWindowPos(hwnd, insert_after, x, y, w, h, flags);
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok()
+                && (rc.left != x
+                    || rc.top != y
+                    || (rc.right - rc.left) != w
+                    || (rc.bottom - rc.top) != h)
+            {
+                let _ = SetWindowPos(hwnd, insert_after, x, y, w, h, flags);
+            }
+        }
+    }
+}
+
 pub fn exclude_window_from_capture(win: &WebviewWindow) {
     if let Ok(hwnd_raw) = win.hwnd() {
         unsafe {

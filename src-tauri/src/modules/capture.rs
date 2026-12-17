@@ -7,7 +7,7 @@ use crate::state::AppState;
 use base64::Engine;
 use chrono::{Local, Utc};
 use std::fs;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
 
 const CAPTURE_WINDOW_LABEL: &str = "capture-overlay";
@@ -98,20 +98,26 @@ fn open_capture_overlay_flow(
         .lock()
         .insert(session_id.clone(), payload.clone());
 
-    let sf = captured.scale_factor.max(1.0);
-    let logical_x = (captured.display_x as f64) / sf;
-    let logical_y = (captured.display_y as f64) / sf;
-    let logical_w = (captured.width as f64) / sf;
-    let logical_h = (captured.height as f64) / sf;
-
     if let Some(win) = app.get_webview_window(CAPTURE_WINDOW_LABEL) {
         // Fast path: reuse warm hidden overlay window (< 40ms!)
-        let _ = win.set_position(LogicalPosition::new(logical_x, logical_y));
-        let _ = win.set_size(LogicalSize::new(logical_w, logical_h));
+        platform::set_window_physical_bounds(
+            &win,
+            captured.display_x,
+            captured.display_y,
+            captured.width,
+            captured.height,
+            captured.scale_factor,
+            true,
+        );
         let _ = win.emit("capture-session-start", &payload);
         let _ = win.show();
         let _ = win.set_focus();
     } else {
+        let sf = captured.scale_factor.max(1.0);
+        let logical_x = (captured.display_x as f64) / sf;
+        let logical_y = (captured.display_y as f64) / sf;
+        let logical_w = (captured.width as f64) / sf;
+        let logical_h = (captured.height as f64) / sf;
         let url = format!("index.html?window=capture&sessionId={session_id}");
         let win = WebviewWindowBuilder::new(app, CAPTURE_WINDOW_LABEL, WebviewUrl::App(url.into()))
             .title("MortisBox Capture")
@@ -124,10 +130,20 @@ fn open_capture_overlay_flow(
             .zoom_hotkeys_enabled(false)
             .devtools(false)
             .resizable(false)
+            .visible(false)
             .position(logical_x, logical_y)
             .inner_size(logical_w, logical_h)
             .build()
             .map_err(|e| e.to_string())?;
+        platform::set_window_physical_bounds(
+            &win,
+            captured.display_x,
+            captured.display_y,
+            captured.width,
+            captured.height,
+            captured.scale_factor,
+            true,
+        );
         let _ = win.show();
         let _ = win.set_focus();
     }
@@ -279,6 +295,12 @@ pub async fn save_screenshot_crop(
                 (Some(w), Some(h)) if w > 4.0 && h > 4.0 => Some((w, h)),
                 _ => None,
             };
+            let physical_rect = match (payload.pin_physical_x, payload.pin_physical_y) {
+                (Some(px), Some(py)) if payload.width > 4 && payload.height > 4 => {
+                    Some((px, py, payload.width, payload.height))
+                }
+                _ => None,
+            };
             open_pin_window(
                 &app,
                 &rel,
@@ -286,6 +308,7 @@ pub async fn save_screenshot_crop(
                 Some(payload.height),
                 pos,
                 logical_size,
+                physical_rect,
             )?;
             Ok(None)
         }
@@ -403,6 +426,7 @@ pub fn open_pin_window(
     height: Option<u32>,
     position: Option<(f64, f64)>,
     logical_size: Option<(f64, f64)>,
+    physical_rect: Option<(i32, i32, u32, u32)>,
 ) -> Result<(), String> {
     let id = Uuid::new_v4().to_string();
     let label = format!("pin-{}", &id[..8]);
@@ -446,7 +470,11 @@ pub fn open_pin_window(
         .min_inner_size(24.0, 24.0)
         .inner_size(w, h);
 
-    if let Some((px, py)) = position {
+    let use_win_physical = cfg!(windows) && physical_rect.is_some();
+
+    if use_win_physical {
+        builder = builder.visible(false);
+    } else if let Some((px, py)) = position {
         // Place directly over the original cropped area on screen (Snipaste-style)
         builder = builder.position(px, py);
     } else {
@@ -454,6 +482,11 @@ pub fn open_pin_window(
     }
 
     let win = builder.build().map_err(|e| e.to_string())?;
+    if use_win_physical {
+        if let Some((px, py, pw, ph)) = physical_rect {
+            platform::set_window_physical_bounds(&win, px, py, pw.max(24), ph.max(24), 1.0, true);
+        }
+    }
     app.state::<AppState>()
         .pin_window_meta
         .lock()
@@ -470,7 +503,7 @@ pub async fn open_pin_from_file(
     width: Option<u32>,
     height: Option<u32>,
 ) -> Result<(), String> {
-    open_pin_window(&app, &rel_path, width, height, None, None)
+    open_pin_window(&app, &rel_path, width, height, None, None, None)
 }
 
 #[tauri::command]
@@ -487,7 +520,7 @@ pub async fn open_pin_from_base64(
     let data_root = state.storage.read().data_root.clone();
     let (rel, _) = crate::storage::allocate_timestamped_rel_path(&data_root, "temp", "pin", "png");
     fs::write(data_root.join(&rel), &png_bytes).map_err(|e| e.to_string())?;
-    open_pin_window(&app, &rel, width, height, None, None)
+    open_pin_window(&app, &rel, width, height, None, None, None)
 }
 
 #[tauri::command]

@@ -281,6 +281,17 @@ private final class SingleFrameCaptureOutput: NSObject, SCStreamOutput {
     }
 }
 
+private func displayIdAtCursor() -> CGDirectDisplayID {
+    if let loc = CGEvent(source: nil)?.location {
+        var displayId: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        if CGGetDisplaysWithPoint(loc, 1, &displayId, &count) == .success && count > 0 {
+            return displayId
+        }
+    }
+    return CGMainDisplayID()
+}
+
 @_cdecl("mb_capture_screen_png")
 public func mb_capture_screen_png(
     _ displayIdC: UnsafePointer<CChar>?,
@@ -304,7 +315,7 @@ public func mb_capture_screen_png(
         defer { sem.signal() }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            let targetId = requestedDisplayId ?? CGMainDisplayID()
+            let targetId = requestedDisplayId ?? displayIdAtCursor()
             guard let display = content.displays.first(where: { $0.displayID == targetId }) ?? content.displays.first else {
                 return
             }

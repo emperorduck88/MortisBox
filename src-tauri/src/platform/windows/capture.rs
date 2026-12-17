@@ -6,8 +6,8 @@ use std::os::windows::ffi::OsStringExt;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
-    SRCCOPY,
+    GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowTextW, IsIconic,
@@ -15,10 +15,52 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 
+fn cursor_display_gdi_name() -> Option<(String, POINT)> {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return None;
+        }
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut _ as *mut _).as_bool() {
+            return None;
+        }
+        let len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let gdi_name = wide_buf_to_string(&info.szDevice, len);
+        Some((gdi_name, pt))
+    }
+}
+
 fn display_geometry(display_id: Option<&str>) -> (i32, i32, i32, i32, f64) {
     let displays = super::list_displays().unwrap_or_default();
-    if let Some(d) = display_id
-        .and_then(|id| displays.iter().find(|d| d.id == id))
+    let matched = if let Some(id) = display_id {
+        displays.iter().find(|d| d.id == id)
+    } else if let Some((gdi_name, pt)) = cursor_display_gdi_name() {
+        displays
+            .iter()
+            .find(|d| !gdi_name.is_empty() && d.id == gdi_name)
+            .or_else(|| {
+                displays.iter().find(|d| {
+                    pt.x >= d.x
+                        && pt.x < d.x + (d.width as i32)
+                        && pt.y >= d.y
+                        && pt.y < d.y + (d.height as i32)
+                })
+            })
+    } else {
+        None
+    };
+
+    if let Some(d) = matched
         .or_else(|| displays.iter().find(|d| d.is_primary))
         .or_else(|| displays.first())
     {

@@ -450,6 +450,10 @@ pub struct SaveScreenshotCropPayload {
     pub logical_width: Option<f64>,
     #[serde(default)]
     pub logical_height: Option<f64>,
+    #[serde(default)]
+    pub pin_physical_x: Option<i32>,
+    #[serde(default)]
+    pub pin_physical_y: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

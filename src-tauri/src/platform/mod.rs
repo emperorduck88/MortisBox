@@ -225,6 +225,29 @@ pub fn get_frontmost_app_name() -> Option<String> {
     }
 }
 
+pub fn set_window_physical_bounds(
+    win: &WebviewWindow,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+    topmost: bool,
+) {
+    #[cfg(windows)]
+    {
+        let _ = scale_factor;
+        windows::set_window_physical_bounds(win, x, y, width, height, topmost);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = topmost;
+        let sf = scale_factor.max(1.0);
+        let _ = win.set_position(tauri::LogicalPosition::new((x as f64) / sf, (y as f64) / sf));
+        let _ = win.set_size(tauri::LogicalSize::new((width as f64) / sf, (height as f64) / sf));
+    }
+}
+
 pub fn exclude_window_from_capture(win: &WebviewWindow) {
     #[cfg(windows)]
     {

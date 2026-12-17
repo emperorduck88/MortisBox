@@ -238,6 +238,8 @@ export const api = {
     pinY?: number;
     logicalWidth?: number;
     logicalHeight?: number;
+    pinPhysicalX?: number;
+    pinPhysicalY?: number;
   }) => safeInvoke<MediaRecord | null>("save_screenshot_crop", { payload }),
   runNativeOcrOnBase64: (pngBase64: string) =>
     safeInvoke<OcrResult>("run_native_ocr_on_base64", { pngBase64 }),
