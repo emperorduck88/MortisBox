@@ -226,7 +226,7 @@ pub struct ProxySettings {
     pub port: u16,
     #[serde(default)]
     pub allow_lan: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub decrypt_https: bool,
     #[serde(default = "default_true")]
     pub auto_system_proxy: bool,
@@ -245,6 +245,8 @@ pub struct ProxySettings {
     pub upstream_mode: String,
     #[serde(default)]
     pub custom_upstream: String,
+    #[serde(default)]
+    pub show_process_name: bool,
 }
 
 impl Default for ProxySettings {
@@ -252,7 +254,7 @@ impl Default for ProxySettings {
         Self {
             port: default_proxy_port(),
             allow_lan: false,
-            decrypt_https: true,
+            decrypt_https: false,
             auto_system_proxy: true,
             max_items: default_proxy_max_items(),
             memory_body_budget_mb: default_proxy_mem_budget_mb(),
@@ -261,6 +263,7 @@ impl Default for ProxySettings {
             disk_quota_mb: default_proxy_disk_quota_mb(),
             upstream_mode: default_upstream_mode(),
             custom_upstream: String::new(),
+            show_process_name: false,
         }
     }
 }

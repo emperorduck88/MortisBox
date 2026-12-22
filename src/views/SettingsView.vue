@@ -820,7 +820,7 @@ async function openReleasePage() {
             type="number"
             min="1024"
             max="65535"
-            class="w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
+            class="no-spin w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
             @change="commitSettings"
           />
         </div>
@@ -877,6 +877,17 @@ async function openReleasePage() {
         </div>
         <AppSwitch
           v-model="appStore.settings.proxy.autoSystemProxy"
+          @update:model-value="commitSettings"
+        />
+      </div>
+
+      <div class="flex items-center justify-between gap-4 pt-2 border-t border-[var(--border-subtle)]">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.proxyShowProcessName") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.proxyShowProcessNameDesc") }}</div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.proxy.showProcessName"
           @update:model-value="commitSettings"
         />
       </div>

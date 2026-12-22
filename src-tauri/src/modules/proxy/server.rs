@@ -22,7 +22,9 @@ use hyper_util::rt::TokioIo;
 use parking_lot::{Mutex, RwLock};
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context as TaskContext, Poll};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -43,6 +45,7 @@ pub struct ProxySharedContext {
     pub filter: RwLock<ProxyFilterConfig>,
     pub store: Mutex<ExchangeStore>,
     pub paused: AtomicBool,
+    pub ca_trusted: AtomicBool,
     pub upstream_url: RwLock<Option<String>>,
     pub clients: RwLock<(reqwest::Client, reqwest::Client)>,
     pub pending_emit: Mutex<Vec<ProxyExchangeSummary>>,
@@ -269,6 +272,96 @@ fn split_host_port(authority: &str, default_port: u16) -> (String, u16) {
     (trimmed.to_string(), default_port)
 }
 
+struct SseTeeStream<S> {
+    inner: S,
+    ctx: Arc<ProxySharedContext>,
+    exchange_id: String,
+    timer: Instant,
+    content_type: String,
+    content_encoding: String,
+    force_full: bool,
+    max_capture_bytes: usize,
+    buf: Vec<u8>,
+    total_bytes: u64,
+    last_flush: Instant,
+    finished: bool,
+}
+
+impl<S> SseTeeStream<S> {
+    fn flush_snapshot(&mut self, is_final: bool) {
+        if self.finished {
+            return;
+        }
+        if is_final {
+            self.finished = true;
+        }
+        let bytes = if is_final {
+            std::mem::take(&mut self.buf)
+        } else {
+            self.buf.clone()
+        };
+        let summary = {
+            let mut store = self.ctx.store.lock();
+            store.update_streamed_response(
+                &self.exchange_id,
+                bytes,
+                self.total_bytes,
+                self.timer.elapsed().as_millis() as u64,
+                &self.content_type,
+                &self.content_encoding,
+                self.force_full,
+            )
+        };
+        if let Some(s) = summary {
+            let _ = self.ctx.app.emit("proxy-exchange-updated", &s);
+        }
+        self.last_flush = Instant::now();
+    }
+}
+
+impl<S> Drop for SseTeeStream<S> {
+    fn drop(&mut self) {
+        if !self.finished && self.total_bytes > 0 {
+            self.flush_snapshot(true);
+        }
+    }
+}
+
+impl<S> futures_util::Stream for SseTeeStream<S>
+where
+    S: futures_util::Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
+{
+    type Item = Result<Frame<Bytes>, std::io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        let me = self.as_mut().get_mut();
+        match Pin::new(&mut me.inner).poll_next(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(chunk))) => {
+                me.total_bytes += chunk.len() as u64;
+                if me.buf.len() < me.max_capture_bytes {
+                    let remain = me.max_capture_bytes - me.buf.len();
+                    let take = remain.min(chunk.len());
+                    me.buf.extend_from_slice(&chunk[..take]);
+                }
+                // Periodically publish live SSE snapshot every ~800ms so user can inspect mid-stream
+                if me.last_flush.elapsed() >= Duration::from_millis(800) {
+                    me.flush_snapshot(false);
+                }
+                Poll::Ready(Some(Ok(Frame::data(chunk))))
+            }
+            Poll::Ready(Some(Err(e))) => {
+                me.flush_snapshot(true);
+                Poll::Ready(Some(Err(std::io::Error::new(std::io::ErrorKind::Other, e))))
+            }
+            Poll::Ready(None) => {
+                me.flush_snapshot(true);
+                Poll::Ready(None)
+            }
+        }
+    }
+}
+
 fn is_self_target(host: &str, port: u16, proxy_port: u16) -> bool {
     if port != proxy_port {
         return false;
@@ -292,10 +385,15 @@ async fn handle_connect(
     }
 
     let decrypt_https = ctx.settings.read().decrypt_https;
+    // Safety guard: never MITM local traffic when local OS does not trust our Root CA
+    // (LAN mobile devices manage their own trust store, so only gate loopback traffic)
+    let is_local_client = client_ip == "127.0.0.1" || client_ip == "::1";
+    let effective_decrypt =
+        decrypt_https && (!is_local_client || ctx.ca_trusted.load(Ordering::Relaxed));
     let has_rule = ctx.rules.read().might_match_host(&host);
     let do_mitm = {
         let filter = ctx.filter.read();
-        should_mitm_connect(&filter, decrypt_https, &client_app, &host, has_rule)
+        should_mitm_connect(&filter, effective_decrypt, &client_app, &host, has_rule)
     };
 
     let ctx_clone = ctx.clone();
@@ -821,14 +919,15 @@ async fn handle_http_request(
     let announced_len = upstream_res.content_length();
     let disk_limit = ctx.settings.read().disk_body_limit_mb.clamp(1, 200) * 1024 * 1024;
 
-    let is_sse = res_ct.to_ascii_lowercase().contains("text/event-stream");
+    let res_ct_low = res_ct.to_ascii_lowercase();
+    let is_sse = res_ct_low.contains("text/event-stream") || res_ct_low.contains("ndjson");
     let should_stream_direct = !should_record
         || is_sse
         || (!force_full && is_streaming_media_type(&res_ct))
         || (!force_full && announced_len.map(|l| l > disk_limit).unwrap_or(false));
 
     if should_stream_direct {
-        // Zero-buffer streaming passthrough (keeps SSE / video / giant downloads instant and 0 RAM)
+        // Streaming passthrough: for SSE/NDJSON we also tee-capture chunks without delaying output!
         let mut builder = Response::builder().status(status_u16);
         for h in &final_res_headers {
             if is_hop_by_hop(&h.name) {
@@ -841,6 +940,10 @@ async fn handle_http_request(
                 builder = builder.header(hn, hv);
             }
         }
+
+        let tee_id = exchange_id.clone();
+        let tee_ct = res_ct.clone();
+        let tee_enc = res_enc.clone();
 
         if should_record {
             let diff = has_rewrite.then(|| ProxyRewriteDiff {
@@ -890,12 +993,30 @@ async fn handle_http_request(
         }
 
         let byte_stream = upstream_res.bytes_stream();
-        let mapped = futures_util::StreamExt::map(byte_stream, |chunk| {
-            chunk
-                .map(Frame::data)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
-        });
-        let boxed: ProxyBoxBody = StreamBody::new(mapped).boxed_unsync();
+        let boxed: ProxyBoxBody = if should_record && is_sse {
+            let tee = SseTeeStream {
+                inner: Box::pin(byte_stream),
+                ctx: ctx.clone(),
+                exchange_id: tee_id,
+                timer,
+                content_type: tee_ct,
+                content_encoding: tee_enc,
+                force_full,
+                max_capture_bytes: (disk_limit as usize).min(8 * 1024 * 1024),
+                buf: Vec::new(),
+                total_bytes: 0,
+                last_flush: Instant::now(),
+                finished: false,
+            };
+            StreamBody::new(tee).boxed_unsync()
+        } else {
+            let mapped = futures_util::StreamExt::map(byte_stream, |chunk| {
+                chunk
+                    .map(Frame::data)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+            });
+            StreamBody::new(mapped).boxed_unsync()
+        };
         return builder
             .body(boxed)
             .unwrap_or_else(|_| Response::new(empty_body()));

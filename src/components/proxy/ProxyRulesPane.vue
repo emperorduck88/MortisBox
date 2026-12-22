@@ -43,16 +43,23 @@ function handleAddGroup() {
   newGroupName.value = "";
 }
 
+function ruleBadgeLabel(rule: ProxyRule): string {
+  if (rule.ruleKind === "map_local" || rule.ruleKind === "mock") {
+    return "Map Local";
+  }
+  return "Map Remote";
+}
+
 function summarizeRule(rule: ProxyRule): string {
   const tags: string[] = [];
-  if (rule.ruleKind === "map_remote") {
-    tags.push(`→ ${rule.mapRemoteUrl || "?"}`);
+  if (rule.ruleKind === "map_remote" && rule.mapRemoteUrl) {
+    tags.push(`→ ${rule.mapRemoteUrl}`);
     if (rule.rewriteHost) tags.push("Host");
     if (rule.rewriteCookie) tags.push("Cookie");
   } else if (rule.ruleKind === "mock") {
     tags.push(`Mock ${rule.mockStatus}`);
   } else if (rule.ruleKind === "map_local") {
-    tags.push(`Local: ${rule.mapLocalPath || "?"}`);
+    tags.push(`File: ${rule.mapLocalPath || "?"}`);
   }
   if (rule.autoCors) tags.push("CORS");
   if (rule.headerOps.length > 0) {
@@ -147,12 +154,6 @@ function summarizeRule(rule: ProxyRule): string {
         >
           <AppIcon name="sliders" :size="24" class="opacity-45" />
           <div>{{ t("proxy.noRulesYet") }}</div>
-          <AppButton
-            size="xs"
-            @click="currentGroup && emit('createRule', currentGroup.id)"
-          >
-            {{ t("proxy.newRule") }}
-          </AppButton>
         </div>
 
         <div
@@ -164,7 +165,7 @@ function summarizeRule(rule: ProxyRule): string {
           <div class="min-w-0 flex-1 space-y-1">
             <div class="flex items-center gap-2 flex-wrap">
               <span class="px-1.5 py-0.5 rounded text-[10.5px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">
-                {{ t(`proxy.kind.${rule.ruleKind}`) }}
+                {{ ruleBadgeLabel(rule) }}
               </span>
               <span class="font-semibold text-[13.5px] truncate">{{ rule.name }}</span>
               <span

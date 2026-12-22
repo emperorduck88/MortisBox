@@ -155,6 +155,18 @@ async function pinQr() {
           {{ subtitleText }}
         </p>
       </div>
+      <AppButton
+        v-if="appStore.qrReturnTab"
+        size="sm"
+        @click="appStore.returnFromQr()"
+      >
+        <AppIcon name="undo" :size="14" />
+        {{
+          appStore.qrReturnTab === "proxy"
+            ? t("qr.backToProxy")
+            : t("qr.backToPrev")
+        }}
+      </AppButton>
     </div>
 
     <!-- Input Card -->

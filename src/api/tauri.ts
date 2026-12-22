@@ -376,6 +376,8 @@ export const api = {
     safeInvoke<ProxyStatus>("proxy_set_paused", { paused }),
   proxyListExchanges: () =>
     safeInvoke<ProxyExchangeSummary[]>("proxy_list_exchanges"),
+  proxySearchExchanges: (query: string) =>
+    safeInvoke<string[]>("proxy_search_exchanges", { query }),
   proxyGetExchangeDetail: (id: string) =>
     safeInvoke<ProxyExchangeDetail>("proxy_get_exchange_detail", { id }),
   proxyLoadBody: (id: string, side: "request" | "response", full = false) =>

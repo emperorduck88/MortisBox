@@ -67,7 +67,11 @@ async function handleInstallCa() {
   try {
     const next = await api.proxyInstallCa();
     emit("updated", next);
-    toast.success(t("proxy.caInstalledToast"));
+    toast.success(
+      next.caTrusted
+        ? t("proxy.caInstalledAutoHttpsToast")
+        : t("proxy.caInstalledToast")
+    );
   } catch (err) {
     toast.error(t("proxy.caInstallFailed", { err: String(err) }));
   } finally {

@@ -65,6 +65,21 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+/* Scoped typography for Network Proxy view only (does not affect other tabs) */
+.proxy-view {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
+    "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  text-rendering: optimizeLegibility;
+}
+
+.proxy-view code,
+.proxy-view pre,
+.proxy-view .font-mono {
+  font-family: "SF Mono", "Cascadia Mono", "JetBrains Mono", "Segoe UI Mono", "Menlo",
+    "Consolas", "Microsoft YaHei UI", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
 .app-surface {
   background-color: var(--bg-base);
   color: var(--text-primary);
@@ -86,6 +101,49 @@ body,
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
+}
+
+.proxy-find-hit {
+  background-color: color-mix(in srgb, var(--warning) 32%, transparent);
+  color: var(--text-primary);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.proxy-find-hit.proxy-find-active {
+  background-color: var(--warning);
+  color: #111111;
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--warning);
+}
+
+.no-spin::-webkit-outer-spin-button,
+.no-spin::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.no-spin {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+@keyframes proxyNewFlash {
+  0% {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 55%, transparent);
+    background-color: color-mix(in srgb, var(--success) 12%, transparent);
+  }
+  55% {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 26%, transparent);
+    background-color: color-mix(in srgb, var(--success) 5%, transparent);
+  }
+  100% {
+    box-shadow: inset 0 0 0 1px transparent;
+    background-color: transparent;
+  }
+}
+
+.proxy-new-flash {
+  animation: proxyNewFlash 1.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 /* Custom thin scrollbars tuned for both Graphite Dark and Warm Paper Light */

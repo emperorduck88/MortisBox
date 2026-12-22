@@ -166,6 +166,63 @@ impl ExchangeStore {
         summary
     }
 
+    /// Update an already-recorded streaming (SSE / NDJSON) exchange with tee-captured chunks.
+    pub fn update_streamed_response(
+        &mut self,
+        id: &str,
+        raw_bytes: Vec<u8>,
+        total_bytes: u64,
+        duration_ms: u64,
+        content_type: &str,
+        content_encoding: &str,
+        force_full: bool,
+    ) -> Option<ProxyExchangeSummary> {
+        let new_body = if raw_bytes.is_empty() {
+            if total_bytes > 0 {
+                StoredBody::Omitted { total_bytes }
+            } else {
+                StoredBody::Empty
+            }
+        } else {
+            self.store_body_bytes(
+                id,
+                "res",
+                raw_bytes,
+                content_type,
+                content_encoding,
+                force_full,
+            )
+        };
+
+        let mut updated_summary = None;
+        for item in self.items.iter_mut() {
+            if item.summary.id == id {
+                self.mem_body_bytes = self
+                    .mem_body_bytes
+                    .saturating_sub(item.res_body.mem_bytes());
+                if let StoredBody::Spilled {
+                    path, total_bytes: old_disk, ..
+                } = &item.res_body
+                {
+                    let _ = fs::remove_file(path);
+                    self.disk_body_bytes = self.disk_body_bytes.saturating_sub(*old_disk);
+                }
+                self.mem_body_bytes += new_body.mem_bytes();
+                self.disk_body_bytes += new_body.disk_bytes();
+                item.res_body = new_body;
+                item.summary.res_size = total_bytes;
+                item.summary.duration_ms = duration_ms;
+                item.summary.res_body_state = item.res_body.state_str().to_string();
+                updated_summary = Some(item.summary.clone());
+                break;
+            }
+        }
+        if updated_summary.is_some() {
+            self.enforce_quotas();
+        }
+        updated_summary
+    }
+
     fn enforce_quotas(&mut self) {
         // 1. Ring buffer count cap
         while self.items.len() > self.max_items {
@@ -281,6 +338,21 @@ impl ExchangeStore {
         self.items.iter().map(|i| i.summary.clone()).collect()
     }
 
+    /// Full-text search across URL, headers, client app, matched rules, and inline text bodies.
+    pub fn search_exchange_ids(&self, raw_query: &str) -> Vec<String> {
+        let q = raw_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self.items.iter().map(|i| i.summary.id.clone()).collect();
+        }
+        let mut matched = Vec::new();
+        for entry in &self.items {
+            if exchange_matches_query(entry, &q) {
+                matched.push(entry.summary.id.clone());
+            }
+        }
+        matched
+    }
+
     pub fn get_detail(&self, id: &str) -> Option<ProxyExchangeDetail> {
         let entry = self.items.iter().find(|i| i.summary.id == id)?;
         let req_ct = header_value(&entry.req_headers, "content-type").unwrap_or_default();
@@ -359,6 +431,73 @@ fn header_value(headers: &[ProxyHeaderEntry], name: &str) -> Option<String> {
         .iter()
         .find(|h| h.name.eq_ignore_ascii_case(name))
         .map(|h| h.value.clone())
+}
+
+fn body_matches_query(body: &StoredBody, content_type: &str, q_lower: &str) -> bool {
+    if !is_text_content_type(content_type) {
+        return false;
+    }
+    match body {
+        StoredBody::Inline {
+            bytes,
+            content_encoding,
+        } => {
+            let decoded = decompress_bytes(bytes, content_encoding);
+            if let Ok(text) = std::str::from_utf8(&decoded) {
+                text.to_ascii_lowercase().contains(q_lower)
+            } else {
+                String::from_utf8_lossy(&decoded)
+                    .to_ascii_lowercase()
+                    .contains(q_lower)
+            }
+        }
+        _ => false,
+    }
+}
+
+fn exchange_matches_query(entry: &StoredExchange, q_lower: &str) -> bool {
+    let s = &entry.summary;
+    if s.url.to_ascii_lowercase().contains(q_lower)
+        || s.method.to_ascii_lowercase().contains(q_lower)
+        || s.status.to_string().contains(q_lower)
+        || s.client_app.to_ascii_lowercase().contains(q_lower)
+        || s.rewritten_url
+            .as_deref()
+            .map(|u| u.to_ascii_lowercase().contains(q_lower))
+            .unwrap_or(false)
+        || s.matched_rules
+            .iter()
+            .any(|r| r.to_ascii_lowercase().contains(q_lower))
+    {
+        return true;
+    }
+    for h in &entry.req_headers {
+        if h.name.to_ascii_lowercase().contains(q_lower)
+            || h.value.to_ascii_lowercase().contains(q_lower)
+        {
+            return true;
+        }
+    }
+    for h in &entry.res_headers {
+        if h.name.to_ascii_lowercase().contains(q_lower)
+            || h.value.to_ascii_lowercase().contains(q_lower)
+        {
+            return true;
+        }
+    }
+    let req_ct = header_value(&entry.req_headers, "content-type").unwrap_or_default();
+    if body_matches_query(&entry.req_body, &req_ct, q_lower) {
+        return true;
+    }
+    let res_ct = if !s.content_type.is_empty() {
+        s.content_type.as_str()
+    } else {
+        ""
+    };
+    if body_matches_query(&entry.res_body, res_ct, q_lower) {
+        return true;
+    }
+    false
 }
 
 pub fn is_streaming_media_type(content_type: &str) -> bool {

@@ -84,7 +84,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   proxy: {
     port: 8888,
     allowLan: false,
-    decryptHttps: true,
+    decryptHttps: false,
     autoSystemProxy: true,
     maxItems: 2000,
     memoryBodyBudgetMb: 64,
@@ -93,6 +93,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     diskQuotaMb: 200,
     upstreamMode: "auto",
     customUpstream: "",
+    showProcessName: false,
   },
 };
 
@@ -115,6 +116,8 @@ export const useAppStore = defineStore("app", () => {
   const pendingNoteId = ref<string | null>(null);
   const pendingQrUrl = ref<string | null>(null);
   const pendingQrSeq = ref(0);
+  const qrReturnTab = ref<NavTab | null>(null);
+  const proxySelectedId = ref<string | null>(null);
   const proxyRunning = ref(false);
   const settings = ref<AppSettings>(cloneSettings(DEFAULT_SETTINGS));
   const storageInit = ref<StorageInitStatus | null>(null);
@@ -228,6 +231,9 @@ export const useAppStore = defineStore("app", () => {
       if (!loadedSettings.proxy) {
         loadedSettings.proxy = cloneSettings(DEFAULT_SETTINGS).proxy;
       }
+      if (typeof loadedSettings.proxy.showProcessName !== "boolean") {
+        loadedSettings.proxy.showProcessName = false;
+      }
       settings.value = loadedSettings;
       recordingState.value = recState;
       tempOrphans.value = orphans;
@@ -272,6 +278,9 @@ export const useAppStore = defineStore("app", () => {
       }
       if (!updated.proxy) {
         updated.proxy = cloneSettings(DEFAULT_SETTINGS).proxy;
+      }
+      if (typeof updated.proxy.showProcessName !== "boolean") {
+        updated.proxy.showProcessName = false;
       }
       if (!updated.modules.proxy) {
         proxyRunning.value = false;
@@ -370,11 +379,20 @@ export const useAppStore = defineStore("app", () => {
     activeTab.value = "notes";
   }
 
-  function openQrWithUrl(url: string) {
+  function openQrWithUrl(url: string, returnTab: NavTab | null = null) {
     if (!settings.value.modules.qrcode) return;
     pendingQrUrl.value = url;
     pendingQrSeq.value += 1;
+    qrReturnTab.value = returnTab;
     activeTab.value = "qrcode";
+  }
+
+  function returnFromQr() {
+    if (qrReturnTab.value) {
+      const target = qrReturnTab.value;
+      qrReturnTab.value = null;
+      activeTab.value = target;
+    }
   }
 
   return {
@@ -386,6 +404,8 @@ export const useAppStore = defineStore("app", () => {
     pendingNoteId,
     pendingQrUrl,
     pendingQrSeq,
+    qrReturnTab,
+    proxySelectedId,
     proxyRunning,
     settings,
     storageInit,
@@ -398,6 +418,7 @@ export const useAppStore = defineStore("app", () => {
     toggleAlwaysOnTop,
     openNoteById,
     openQrWithUrl,
+    returnFromQr,
     dismissUpdateBadge,
     checkForUpdates,
     installLatestUpdate,

@@ -1101,6 +1101,7 @@ pub fn run() {
             modules::proxy::proxy_emergency_restore_system_proxy,
             modules::proxy::proxy_set_paused,
             modules::proxy::proxy_list_exchanges,
+            modules::proxy::proxy_search_exchanges,
             modules::proxy::proxy_get_exchange_detail,
             modules::proxy::proxy_load_body,
             modules::proxy::proxy_save_body_to_file,

@@ -82,6 +82,7 @@ export interface ProxySettings {
   diskQuotaMb: number;
   upstreamMode: ProxyUpstreamMode;
   customUpstream: string;
+  showProcessName: boolean;
 }
 
 export interface AppSettings {

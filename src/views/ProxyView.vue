@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { api, safeListen } from "@/api/tauri";
 import { useI18n } from "@/i18n";
@@ -9,6 +9,7 @@ import { formatBytes } from "@/utils/format";
 import {
   highlightJsonHtml,
   highlightPlainSearch,
+  tryFormatBody,
   tryFormatJson,
 } from "@/utils/jsonHighlight";
 import type {
@@ -42,6 +43,24 @@ type SubView = "traffic" | "rules" | "filters";
 type TypeFilter = "all" | "api" | "asset" | "image" | "error";
 type DetailTab = "overview" | "reqHeaders" | "reqBody" | "resHeaders" | "resBody" | "diff";
 
+type VirtualRow =
+  | {
+      kind: "group";
+      key: string;
+      host: string;
+      count: number;
+      rewriteCount: number;
+      errorCount: number;
+      latestApp: string;
+      collapsed: boolean;
+    }
+  | {
+      kind: "item";
+      key: string;
+      item: ProxyExchangeSummary;
+      grouped: boolean;
+    };
+
 const subView = ref<SubView>("traffic");
 const status = ref<ProxyStatus>({
   running: false,
@@ -64,7 +83,7 @@ const status = ref<ProxyStatus>({
   hasSysproxyBackup: false,
 });
 
-const portInput = ref<number>(appStore.settings.proxy.port || 8888);
+const portText = ref<string>(String(appStore.settings.proxy.port || 8888));
 const togglingProxy = ref(false);
 const togglingSysProxy = ref(false);
 
@@ -76,12 +95,24 @@ const detailTab = ref<DetailTab>("resBody");
 const loadingDetail = ref(false);
 const loadingBodySide = ref<"request" | "response" | null>(null);
 
-// Filters
+// Filters & Grouping
 const searchQuery = ref("");
+const backendSearchIds = ref<Set<string> | null>(null);
+const searchingBackend = ref(false);
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 const typeFilter = ref<TypeFilter>("all");
-const onlyRewritten = ref(false);
-const bodySearch = ref("");
+const groupByHost = ref(true);
+const collapsedHosts = ref<Set<string>>(new Set());
+
+// Unified Detail Find Bar (Ctrl+F across Overview / Headers / Bodies / Diff)
+const showFindBar = ref(false);
+const detailFindQuery = ref("");
+const findInputRef = ref<HTMLInputElement | null>(null);
+const detailContentRef = ref<HTMLElement | null>(null);
+const findTotal = ref(0);
+const findIndex = ref(0);
 const bodyViewMode = ref<"pretty" | "raw">("pretty");
+const expandNestedJson = ref(true);
 
 // Rules & Filter Config
 const ruleGroups = ref<ProxyRuleGroup[]>([]);
@@ -107,6 +138,7 @@ const replaying = ref(false);
 
 // Context menu
 const ctxMenu = ref<{ x: number; y: number; item: ProxyExchangeSummary } | null>(null);
+const ctxMenuRef = ref<HTMLElement | null>(null);
 
 // Resizable split pane
 const splitRatio = ref(0.46);
@@ -114,15 +146,74 @@ const splitContainerRef = ref<HTMLElement | null>(null);
 let draggingSplit = false;
 
 // Zero-dependency fixed-row-height virtual scrolling
-const ROW_HEIGHT = 50;
-const OVERSCAN = 8;
+const ROW_HEIGHT = 38;
+const OVERSCAN = 10;
 const listScrollRef = ref<HTMLElement | null>(null);
 const scrollTop = ref(0);
 const viewportHeight = ref(500);
 let resizeObserver: ResizeObserver | null = null;
 
+// Four-border flash highlight for newly arriving requests (or their collapsed domain group)
+const flashingIds = ref<Set<string>>(new Set());
+const flashingHosts = ref<Set<string>>(new Set());
+const flashTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+const showProcessName = computed(() => appStore.settings.proxy.showProcessName === true);
+
 let unlistenBatch: (() => void) | null = null;
+let unlistenUpdated: (() => void) | null = null;
 let unlistenStatus: (() => void) | null = null;
+
+function triggerFlashForBatch(batch: ProxyExchangeSummary[]) {
+  const nextIds = new Set(flashingIds.value);
+  const nextHosts = new Set(flashingHosts.value);
+  const newItemKeys: string[] = [];
+  const newHostKeys: string[] = [];
+
+  for (const item of batch) {
+    const host = item.host || "(unknown)";
+    if (groupByHost.value && collapsedHosts.value.has(host)) {
+      nextHosts.add(host);
+      newHostKeys.push(host);
+    } else {
+      nextIds.add(item.id);
+      newItemKeys.push(item.id);
+    }
+  }
+
+  flashingIds.value = nextIds;
+  flashingHosts.value = nextHosts;
+
+  for (const id of newItemKeys) {
+    const tKey = `id:${id}`;
+    const prev = flashTimers.get(tKey);
+    if (prev) clearTimeout(prev);
+    flashTimers.set(
+      tKey,
+      setTimeout(() => {
+        const s = new Set(flashingIds.value);
+        s.delete(id);
+        flashingIds.value = s;
+        flashTimers.delete(tKey);
+      }, 1700)
+    );
+  }
+
+  for (const host of newHostKeys) {
+    const tKey = `host:${host}`;
+    const prev = flashTimers.get(tKey);
+    if (prev) clearTimeout(prev);
+    flashTimers.set(
+      tKey,
+      setTimeout(() => {
+        const s = new Set(flashingHosts.value);
+        s.delete(host);
+        flashingHosts.value = s;
+        flashTimers.delete(tKey);
+      }, 1700)
+    );
+  }
+}
 
 function classifyExchange(item: ProxyExchangeSummary): "api" | "asset" | "image" | "other" {
   const ct = (item.contentType || "").toLowerCase();
@@ -150,11 +241,10 @@ function classifyExchange(item: ProxyExchangeSummary): "api" | "asset" | "image"
 const filteredExchanges = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   const tf = typeFilter.value;
-  const onlyRw = onlyRewritten.value;
+  const fullTextSet = backendSearchIds.value;
   const result: ProxyExchangeSummary[] = [];
   for (let i = 0; i < exchanges.value.length; i++) {
     const item = exchanges.value[i];
-    if (onlyRw && !item.hasRewrite && item.matchedRules.length === 0) continue;
     if (tf === "error") {
       if (!item.error && item.status > 0 && item.status < 400) continue;
     } else if (tf !== "all") {
@@ -162,46 +252,187 @@ const filteredExchanges = computed(() => {
     }
     if (q) {
       const hay = `${item.method} ${item.status} ${item.url} ${item.clientApp} ${item.matchedRules.join(" ")}`.toLowerCase();
-      if (!hay.includes(q)) continue;
+      const summaryMatch = hay.includes(q);
+      const backendMatch = fullTextSet ? fullTextSet.has(item.id) : false;
+      if (!summaryMatch && !backendMatch) continue;
     }
     result.push(item);
   }
   return result;
 });
 
-const totalVirtualHeight = computed(() => filteredExchanges.value.length * ROW_HEIGHT);
-const startIndex = computed(() =>
-  Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN)
+function scheduleBackendSearch(q: string) {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  const trimmed = q.trim();
+  if (!trimmed) {
+    backendSearchIds.value = null;
+    searchingBackend.value = false;
+    return;
+  }
+  searchingBackend.value = true;
+  searchDebounceTimer = setTimeout(async () => {
+    try {
+      const ids = await api.proxySearchExchanges(trimmed);
+      if (searchQuery.value.trim() === trimmed) {
+        backendSearchIds.value = new Set(ids);
+      }
+    } catch {
+      // ignore in browser preview
+    } finally {
+      if (searchQuery.value.trim() === trimmed) {
+        searchingBackend.value = false;
+      }
+    }
+  }, 180);
+}
+
+watch(searchQuery, (q) => {
+  scheduleBackendSearch(q);
+});
+
+const allHostsInView = computed(() => {
+  const seen = new Set<string>();
+  const order: string[] = [];
+  for (const item of filteredExchanges.value) {
+    const h = item.host || "(unknown)";
+    if (!seen.has(h)) {
+      seen.add(h);
+      order.push(h);
+    }
+  }
+  return order;
+});
+
+const allCollapsed = computed(
+  () =>
+    allHostsInView.value.length > 0 &&
+    allHostsInView.value.every((h) => collapsedHosts.value.has(h))
 );
-const endIndex = computed(() =>
-  Math.min(
-    filteredExchanges.value.length,
-    Math.ceil((scrollTop.value + viewportHeight.value) / ROW_HEIGHT) + OVERSCAN
-  )
-);
-const visibleItems = computed(() =>
-  filteredExchanges.value.slice(startIndex.value, endIndex.value)
+
+const virtualRows = computed<VirtualRow[]>(() => {
+  const list = filteredExchanges.value;
+  if (!groupByHost.value) {
+    return list.map((item) => ({
+      kind: "item",
+      key: item.id,
+      item,
+      grouped: false,
+    }));
+  }
+
+  const map = new Map<
+    string,
+    {
+      items: ProxyExchangeSummary[];
+      rewriteCount: number;
+      errorCount: number;
+      latestApp: string;
+    }
+  >();
+
+  for (const item of list) {
+    const host = item.host || "(unknown)";
+    let g = map.get(host);
+    if (!g) {
+      g = { items: [], rewriteCount: 0, errorCount: 0, latestApp: item.clientApp };
+      map.set(host, g);
+    }
+    g.items.push(item);
+    g.latestApp = item.clientApp;
+    if (item.hasRewrite || item.isMocked || item.matchedRules.length > 0) {
+      g.rewriteCount += 1;
+    }
+    if (item.error || item.status === 0 || item.status >= 400) {
+      g.errorCount += 1;
+    }
+  }
+
+  const rows: VirtualRow[] = [];
+  for (const [host, g] of map.entries()) {
+    const collapsed = collapsedHosts.value.has(host);
+    rows.push({
+      kind: "group",
+      key: `grp:${host}`,
+      host,
+      count: g.items.length,
+      rewriteCount: g.rewriteCount,
+      errorCount: g.errorCount,
+      latestApp: g.latestApp,
+      collapsed,
+    });
+    if (!collapsed) {
+      for (const item of g.items) {
+        rows.push({
+          kind: "item",
+          key: item.id,
+          item,
+          grouped: true,
+        });
+      }
+    }
+  }
+  return rows;
+});
+
+const totalVirtualHeight = computed(() => virtualRows.value.length * ROW_HEIGHT);
+const startIndex = computed(() => {
+  const clampedTop = Math.min(
+    scrollTop.value,
+    Math.max(0, totalVirtualHeight.value - viewportHeight.value)
+  );
+  return Math.max(0, Math.floor(clampedTop / ROW_HEIGHT) - OVERSCAN);
+});
+const endIndex = computed(() => {
+  const clampedTop = Math.min(
+    scrollTop.value,
+    Math.max(0, totalVirtualHeight.value - viewportHeight.value)
+  );
+  return Math.min(
+    virtualRows.value.length,
+    Math.ceil((clampedTop + viewportHeight.value) / ROW_HEIGHT) + OVERSCAN
+  );
+});
+const visibleRows = computed(() =>
+  virtualRows.value.slice(startIndex.value, endIndex.value)
 );
 const topOffsetPx = computed(() => startIndex.value * ROW_HEIGHT);
+
+function toggleHostCollapse(host: string) {
+  const next = new Set(collapsedHosts.value);
+  if (next.has(host)) next.delete(host);
+  else next.add(host);
+  collapsedHosts.value = next;
+}
+
+function toggleCollapseAll() {
+  if (allCollapsed.value) {
+    collapsedHosts.value = new Set();
+  } else {
+    collapsedHosts.value = new Set(allHostsInView.value);
+  }
+}
 
 function handleListScroll(e: Event) {
   const el = e.target as HTMLElement;
   scrollTop.value = el.scrollTop;
 }
 
-function isScrolledNearBottom(): boolean {
-  const el = listScrollRef.value;
-  if (!el) return true;
-  return el.scrollHeight - el.scrollTop - el.clientHeight < ROW_HEIGHT * 2;
-}
-
-function scrollToBottom() {
+function clampScrollPosition() {
   const el = listScrollRef.value;
   if (!el) return;
-  requestAnimationFrame(() => {
-    el.scrollTop = el.scrollHeight;
-  });
+  const maxScroll = Math.max(0, totalVirtualHeight.value - viewportHeight.value);
+  if (scrollTop.value > maxScroll) {
+    el.scrollTop = maxScroll;
+    scrollTop.value = maxScroll;
+  }
 }
+
+watch([searchQuery, typeFilter, groupByHost, collapsedHosts], () => {
+  requestAnimationFrame(clampScrollPosition);
+});
 
 function statusBadgeClass(s: number, err: string | null): string {
   if (err || s === 0 || s >= 500) return "bg-[var(--danger)]/15 text-[var(--danger)]";
@@ -224,17 +455,116 @@ function methodColorClass(m: string): string {
   }
 }
 
-function renderBodyHtml(payload: ProxyBodyPayload | undefined): string {
-  if (!payload || !payload.text) return "";
-  if (bodyViewMode.value === "pretty") {
-    const { formatted, isJson } = tryFormatJson(payload.text);
-    if (isJson) return highlightJsonHtml(formatted, bodySearch.value);
-  }
-  return highlightPlainSearch(payload.text, bodySearch.value);
+function rewriteBadgeText(item: ProxyExchangeSummary): string {
+  if (item.isMocked) return "Mock";
+  if (item.rewrittenUrl) return t("proxy.badgeForwarded");
+  return t("proxy.badgeRewritten");
 }
 
-const reqBodyHtml = computed(() => renderBodyHtml(detail.value?.reqBody));
-const resBodyHtml = computed(() => renderBodyHtml(detail.value?.resBody));
+function renderBodyFormatted(payload: ProxyBodyPayload | undefined): {
+  html: string;
+  hasNestedExpanded: boolean;
+  decodedForm: boolean;
+} {
+  if (!payload || !payload.text) {
+    return { html: "", hasNestedExpanded: false, decodedForm: false };
+  }
+  if (bodyViewMode.value === "pretty") {
+    const res = tryFormatBody(
+      payload.text,
+      payload.contentType,
+      expandNestedJson.value
+    );
+    if (res.isJson) {
+      return {
+        html: highlightJsonHtml(res.formatted, detailFindQuery.value),
+        hasNestedExpanded: res.hasNestedExpanded,
+        decodedForm: res.decodedForm,
+      };
+    }
+  }
+  return {
+    html: highlightPlainSearch(payload.text, detailFindQuery.value),
+    hasNestedExpanded: false,
+    decodedForm: false,
+  };
+}
+
+function hl(text: string): string {
+  return highlightPlainSearch(text || "", detailFindQuery.value);
+}
+
+function syncFindHighlights(resetToFirst = false) {
+  void nextTick(() => {
+    const container = detailContentRef.value;
+    if (!container) {
+      findTotal.value = 0;
+      findIndex.value = 0;
+      return;
+    }
+    const marks = Array.from(
+      container.querySelectorAll<HTMLElement>("mark.proxy-find-hit")
+    );
+    findTotal.value = marks.length;
+    if (marks.length === 0) {
+      findIndex.value = 0;
+      return;
+    }
+    let nextIdx = resetToFirst ? 0 : findIndex.value;
+    if (nextIdx >= marks.length) nextIdx = 0;
+    if (nextIdx < 0) nextIdx = marks.length - 1;
+    findIndex.value = nextIdx;
+    marks.forEach((m, i) => {
+      m.classList.toggle("proxy-find-active", i === nextIdx);
+    });
+    marks[nextIdx]?.scrollIntoView({ block: "center", behavior: "smooth" });
+  });
+}
+
+function jumpFind(delta: 1 | -1) {
+  if (findTotal.value === 0) return;
+  findIndex.value = (findIndex.value + delta + findTotal.value) % findTotal.value;
+  syncFindHighlights(false);
+}
+
+function openFindBar() {
+  showFindBar.value = true;
+  void nextTick(() => {
+    findInputRef.value?.focus();
+    findInputRef.value?.select();
+  });
+}
+
+function closeFindBar() {
+  showFindBar.value = false;
+  detailFindQuery.value = "";
+  findTotal.value = 0;
+  findIndex.value = 0;
+}
+
+watch([detailFindQuery, detailTab, bodyViewMode, expandNestedJson, detail], () => {
+  if (detailFindQuery.value.trim()) {
+    syncFindHighlights(true);
+  } else {
+    findTotal.value = 0;
+    findIndex.value = 0;
+  }
+});
+
+function onGlobalKeyDown(ev: KeyboardEvent) {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
+    if (subView.value === "traffic" && detail.value) {
+      ev.preventDefault();
+      openFindBar();
+    }
+  } else if (ev.key === "Escape" && showFindBar.value) {
+    ev.preventDefault();
+    closeFindBar();
+  }
+}
+
+const reqBodyView = computed(() => renderBodyFormatted(detail.value?.reqBody));
+const resBodyView = computed(() => renderBodyFormatted(detail.value?.resBody));
 
 function imageDataUrl(payload: ProxyBodyPayload | undefined): string {
   if (!payload || !payload.isImage || !payload.base64) return "";
@@ -262,7 +592,7 @@ async function refreshAllMeta() {
       api.proxyGetFilterConfig(),
     ]);
     status.value = st;
-    portInput.value = st.port;
+    portText.value = String(st.port);
     exchanges.value = list;
     ruleGroups.value = groups;
     if (!groups.some((g) => g.id === selectedGroupId.value) && groups[0]) {
@@ -270,6 +600,13 @@ async function refreshAllMeta() {
     }
     rules.value = allRules;
     filterConfig.value = fCfg;
+    // Restore previously selected exchange when returning from another tab (e.g. QR Code)
+    if (
+      appStore.proxySelectedId &&
+      list.some((x) => x.id === appStore.proxySelectedId)
+    ) {
+      await selectExchange(appStore.proxySelectedId);
+    }
   } catch {
     // browser preview fallback
   }
@@ -277,8 +614,8 @@ async function refreshAllMeta() {
 
 async function selectExchange(id: string) {
   selectedId.value = id;
+  appStore.proxySelectedId = id;
   loadingDetail.value = true;
-  bodySearch.value = "";
   try {
     detail.value = await api.proxyGetExchangeDetail(id);
   } catch {
@@ -288,6 +625,11 @@ async function selectExchange(id: string) {
   }
 }
 
+function onPortInput(ev: Event) {
+  const digits = (ev.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 5);
+  portText.value = digits;
+}
+
 async function handleToggleProxy() {
   togglingProxy.value = true;
   try {
@@ -295,9 +637,17 @@ async function handleToggleProxy() {
       status.value = await api.proxyStop();
       toast.info(t("proxy.stoppedToast"));
     } else {
-      const p = Math.min(65535, Math.max(1024, Number(portInput.value) || 8888));
+      const parsed = parseInt(portText.value, 10);
+      const p = Number.isFinite(parsed)
+        ? Math.min(65535, Math.max(1024, parsed))
+        : 8888;
+      portText.value = String(p);
       status.value = await api.proxyStart({ port: p });
-      toast.success(t("proxy.startedToast", { port: status.value.port }));
+      if (!status.value.caTrusted) {
+        toast.info(t("proxy.startedNoCaToast", { port: status.value.port }));
+      } else {
+        toast.success(t("proxy.startedToast", { port: status.value.port }));
+      }
     }
   } catch (err) {
     toast.error(String(err));
@@ -366,8 +716,12 @@ async function handleClear() {
   try {
     status.value = await api.proxyClearExchanges();
     exchanges.value = [];
+    collapsedHosts.value = new Set();
     selectedId.value = null;
+    appStore.proxySelectedId = null;
     detail.value = null;
+    scrollTop.value = 0;
+    backendSearchIds.value = null;
   } catch (err) {
     toast.error(String(err));
   }
@@ -423,9 +777,39 @@ async function handleSaveToNote() {
   }
 }
 
+function buildExchangeNoteText(d: ProxyExchangeDetail): string {
+  const s = d.summary;
+  const lines: string[] = [];
+  lines.push(`URL: ${s.url}`);
+  if (s.rewrittenUrl) {
+    lines.push(`Rewritten -> ${s.rewrittenUrl}`);
+  }
+  lines.push(`Status: ${s.status} | Duration: ${s.durationMs}ms | App: ${s.clientApp}`);
+  lines.push("");
+  lines.push("cURL:");
+  lines.push(d.curlCommand);
+  if (d.reqBody.text) {
+    lines.push("");
+    lines.push("Request Body:");
+    lines.push(d.reqBody.text.slice(0, 4000));
+  }
+  if (d.resBody.text) {
+    lines.push("");
+    lines.push("Response Body:");
+    lines.push(d.resBody.text.slice(0, 8000));
+  }
+  return lines.join("\n");
+}
+
+async function handleCopyNoteSummary() {
+  if (!detail.value) return;
+  await handleCopyText(buildExchangeNoteText(detail.value));
+}
+
 function handleSendUrlToQr() {
   if (!detail.value) return;
-  appStore.openQrWithUrl(detail.value.summary.url);
+  appStore.proxySelectedId = detail.value.summary.id;
+  appStore.openQrWithUrl(detail.value.summary.url, "proxy");
 }
 
 async function addFullCaptureForUrl(url: string, host: string) {
@@ -462,11 +846,31 @@ function openReplayFromDetail(forceFull = true) {
   showReplayModal.value = true;
 }
 
+async function openReplayFromExchange(item: ProxyExchangeSummary) {
+  closeContextMenu();
+  try {
+    const d =
+      detail.value?.summary.id === item.id
+        ? detail.value
+        : await api.proxyGetExchangeDetail(item.id);
+    replayDraft.value = {
+      method: d.summary.method,
+      url: d.summary.url,
+      headers: d.reqHeaders.map((h) => ({ ...h })),
+      bodyText: d.reqBody.text || "",
+      forceFullCapture: true,
+      skipTlsVerify: false,
+    };
+    showReplayModal.value = true;
+  } catch (err) {
+    toast.error(String(err));
+  }
+}
+
 async function quickReplayForceCapture() {
   if (!detail.value) return;
   const method = detail.value.summary.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-    // Let user confirm/edit non-idempotent requests in the replay modal
     openReplayFromDetail(true);
     return;
   }
@@ -503,34 +907,43 @@ async function handleSendReplay(req: ProxyReplayRequest) {
   }
 }
 
-function openQuickRuleFromExchange(
+async function openQuickRuleFromExchange(
   item: ProxyExchangeSummary,
-  kind: "map_remote" | "mock" | "header"
+  mode: "remote" | "local"
 ) {
+  closeContextMenu();
   const originAndPath = `${item.scheme}://${item.host}${item.path.split("?")[0]}`;
-  const mockBody =
-    kind === "mock" && detail.value?.summary.id === item.id && detail.value.resBody.text
-      ? detail.value.resBody.text
-      : '{\n  "code": 0,\n  "data": {}\n}';
+  let mockBody = '{\n  "code": 0,\n  "data": {}\n}';
+  if (mode === "local") {
+    try {
+      const d =
+        detail.value?.summary.id === item.id
+          ? detail.value
+          : await api.proxyGetExchangeDetail(item.id);
+      if (d.resBody.text) {
+        const { formatted, isJson } = tryFormatJson(d.resBody.text);
+        mockBody = isJson ? formatted : d.resBody.text;
+      }
+    } catch {
+      // fallback to default template
+    }
+  }
   editingRule.value = {
     id: "",
     groupId: selectedGroupId.value || ruleGroups.value[0]?.id || "default",
-    name: `${kind === "map_remote" ? "Map" : kind === "mock" ? "Mock" : "Header"} ${item.path.split("?")[0]}`,
+    name: `${mode === "remote" ? "Map Remote" : "Map Local"} ${item.path.split("?")[0]}`,
     enabled: true,
     sortOrder: rules.value.length,
-    matchPattern: kind === "map_remote" ? `${originAndPath}*` : originAndPath,
+    matchPattern: mode === "remote" ? `${originAndPath}*` : originAndPath,
     matchType: "wildcard",
     methods: [],
-    ruleKind: kind,
-    mapRemoteUrl: kind === "map_remote" ? "http://127.0.0.1:3000" : "",
+    ruleKind: mode === "remote" ? "map_remote" : "mock",
+    mapRemoteUrl: mode === "remote" ? "http://127.0.0.1:3000" : "",
     rewriteHost: true,
     rewriteCookie: true,
     autoCors: true,
     skipTlsVerify: false,
-    headerOps:
-      kind === "header"
-        ? [{ target: "request", action: "set", name: "X-Custom-Header", value: "1" }]
-        : [],
+    headerOps: [],
     mockStatus: item.status || 200,
     mockContentType: item.contentType || "application/json; charset=utf-8",
     mockBody,
@@ -617,10 +1030,42 @@ async function handleSaveFilterConfig(next: ProxyFilterConfig) {
   }
 }
 
-// Context menu actions (one-click allow/block app or domain)
+// Context menu actions
 function openContextMenu(ev: MouseEvent, item: ProxyExchangeSummary) {
   ev.preventDefault();
-  ctxMenu.value = { x: ev.clientX, y: ev.clientY, item };
+  const estW = 220;
+  const estH = 290;
+  const pad = 10;
+  const initX =
+    ev.clientX + estW > window.innerWidth - pad
+      ? Math.max(pad, window.innerWidth - estW - pad)
+      : ev.clientX;
+  const initY =
+    ev.clientY + estH > window.innerHeight - pad
+      ? Math.max(pad, ev.clientY - estH)
+      : ev.clientY;
+  ctxMenu.value = { x: initX, y: initY, item };
+
+  // Refine with exact rendered menu dimensions so bottom/right clicks never clip
+  const clickX = ev.clientX;
+  const clickY = ev.clientY;
+  void nextTick(() => {
+    const el = ctxMenuRef.value;
+    if (!el || !ctxMenu.value) return;
+    const rect = el.getBoundingClientRect();
+    let x = clickX;
+    let y = clickY;
+    if (x + rect.width > window.innerWidth - pad) {
+      x = Math.max(pad, window.innerWidth - rect.width - pad);
+    }
+    if (y + rect.height > window.innerHeight - pad) {
+      y = Math.max(pad, clickY - rect.height);
+      if (y + rect.height > window.innerHeight - pad) {
+        y = Math.max(pad, window.innerHeight - rect.height - pad);
+      }
+    }
+    ctxMenu.value = { ...ctxMenu.value, x, y };
+  });
 }
 
 function closeContextMenu() {
@@ -691,6 +1136,7 @@ watch(subView, (v) => {
     requestAnimationFrame(() => {
       if (listScrollRef.value) {
         viewportHeight.value = listScrollRef.value.clientHeight || 500;
+        clampScrollPosition();
       }
     });
   }
@@ -703,7 +1149,13 @@ onMounted(async () => {
     "proxy-exchanges-batch",
     (batch) => {
       if (!batch || batch.length === 0) return;
-      const stickBottom = isScrolledNearBottom();
+      // Anchor current visible top row so incoming requests NEVER jump or shift the user's scroll view
+      const el = listScrollRef.value;
+      const prevScrollTop = el ? el.scrollTop : scrollTop.value;
+      const anchorIdx = Math.floor(prevScrollTop / ROW_HEIGHT);
+      const anchorKey = virtualRows.value[anchorIdx]?.key ?? null;
+      const subOffset = prevScrollTop - anchorIdx * ROW_HEIGHT;
+
       const maxCap = Math.max(100, appStore.settings.proxy.maxItems || 2000);
       const merged = exchanges.value.concat(batch);
       if (merged.length > maxCap) {
@@ -712,7 +1164,46 @@ onMounted(async () => {
         exchanges.value = merged;
       }
       status.value.capturedCount = exchanges.value.length;
-      if (stickBottom) scrollToBottom();
+      triggerFlashForBatch(batch);
+
+      if (searchQuery.value.trim()) {
+        scheduleBackendSearch(searchQuery.value);
+      }
+
+      if (el && anchorKey && prevScrollTop > 0) {
+        void nextTick(() => {
+          const newIdx = virtualRows.value.findIndex((r) => r.key === anchorKey);
+          if (newIdx >= 0) {
+            const targetTop = newIdx * ROW_HEIGHT + subOffset;
+            if (Math.abs(el.scrollTop - targetTop) > 1) {
+              el.scrollTop = targetTop;
+              scrollTop.value = targetTop;
+            }
+          }
+        });
+      }
+    }
+  );
+
+  unlistenUpdated = await safeListen<ProxyExchangeSummary>(
+    "proxy-exchange-updated",
+    (updated) => {
+      if (!updated) return;
+      const idx = exchanges.value.findIndex((x) => x.id === updated.id);
+      if (idx >= 0) {
+        exchanges.value[idx] = updated;
+      }
+      // If user is inspecting this streaming (SSE) exchange, refresh detail live
+      if (selectedId.value === updated.id) {
+        api
+          .proxyGetExchangeDetail(updated.id)
+          .then((d) => {
+            if (selectedId.value === updated.id) {
+              detail.value = d;
+            }
+          })
+          .catch(() => {});
+      }
     }
   );
 
@@ -733,56 +1224,65 @@ onMounted(async () => {
   window.addEventListener("mousemove", onWindowMouseMove);
   window.addEventListener("mouseup", onWindowMouseUp);
   window.addEventListener("click", closeContextMenu);
+  window.addEventListener("keydown", onGlobalKeyDown);
 });
 
 onBeforeUnmount(() => {
   unlistenBatch?.();
+  unlistenUpdated?.();
   unlistenStatus?.();
   resizeObserver?.disconnect();
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  for (const timer of flashTimers.values()) clearTimeout(timer);
+  flashTimers.clear();
   window.removeEventListener("mousemove", onWindowMouseMove);
   window.removeEventListener("mouseup", onWindowMouseUp);
   window.removeEventListener("click", closeContextMenu);
+  window.removeEventListener("keydown", onGlobalKeyDown);
 });
 </script>
 
 <template>
-  <div class="h-full flex flex-col gap-2.5 min-h-0">
-    <!-- Top Control Bar -->
-    <div class="panel-card px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-      <div class="flex flex-wrap items-center gap-2">
+  <div class="proxy-view h-full flex flex-col gap-2 min-h-0">
+    <!-- Compact Single-Line Top Control Bar -->
+    <div class="panel-card px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
+      <div class="flex items-center gap-1.5 shrink-0">
         <!-- Start / Stop Proxy -->
         <AppButton
           size="xs"
           :variant="status.running ? 'danger' : 'primary'"
           :disabled="togglingProxy"
+          class="whitespace-nowrap shrink-0"
           @click="handleToggleProxy"
         >
           <AppIcon :name="status.running ? 'stop' : 'play'" :size="12" />
-          {{ status.running ? t("proxy.stop") : t("proxy.start") }}
+          {{ status.running ? t("proxy.stopShort") : t("proxy.startShort") }}
         </AppButton>
 
         <!-- Port input -->
-        <div class="inline-flex items-center gap-1 px-2 h-7 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[12px]">
+        <div class="inline-flex items-center gap-0.5 px-1.5 h-7 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[12px] shrink-0">
           <span
-            class="w-2 h-2 rounded-full"
+            class="w-1.5 h-1.5 rounded-full shrink-0 mr-0.5"
             :class="status.running ? 'bg-[var(--success)]' : 'bg-[var(--text-muted)]'"
           />
           <span class="text-[var(--text-muted)] font-mono">:</span>
           <input
-            v-model.number="portInput"
-            type="number"
-            min="1024"
-            max="65535"
+            :value="portText"
+            type="text"
+            inputmode="numeric"
+            maxlength="5"
             :disabled="status.running"
-            class="w-12 bg-transparent font-mono text-[12px] outline-none disabled:opacity-70"
+            class="bg-transparent font-mono text-[12px] text-[var(--text-primary)] outline-none disabled:opacity-80"
+            :style="{ width: `${Math.max(4, portText.length)}ch` }"
+            @input="onPortInput"
           />
         </div>
 
-        <!-- System Proxy Toggle -->
+        <!-- System Proxy Toggle (compact) -->
         <button
           type="button"
           :disabled="togglingSysProxy || !status.running"
-          class="h-7 px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45"
+          class="h-7 px-2 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45"
           :class="
             status.systemProxyEnabled
               ? 'bg-[var(--success)]/15 border-[var(--success)]/45 text-[var(--success)]'
@@ -791,52 +1291,51 @@ onBeforeUnmount(() => {
           :title="t('proxy.sysProxyTooltip')"
           @click="handleToggleSystemProxy"
         >
-          <AppIcon name="globe" :size="13" />
-          <span>{{
-            status.systemProxyEnabled ? t("proxy.sysProxyOn") : t("proxy.sysProxyOff")
-          }}</span>
+          <span
+            class="w-1.5 h-1.5 rounded-full"
+            :class="status.systemProxyEnabled ? 'bg-[var(--success)]' : 'bg-[var(--text-muted)]'"
+          />
+          <span>{{ t("proxy.sysProxyShort") }}</span>
         </button>
 
-        <!-- Cert & Mobile QR Setup -->
+        <!-- Compact Cert & Mobile QR Trigger -->
         <button
           type="button"
-          class="h-7 px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          class="h-7 px-2 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           :class="
             status.caTrusted
               ? 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
               : 'bg-[var(--warning)]/15 border-[var(--warning)]/45 text-[var(--warning)]'
           "
+          :title="status.caTrusted ? t('proxy.certReady') : t('proxy.certSetup')"
           @click="showCertModal = true"
         >
-          <AppIcon :name="status.caTrusted ? 'shield-check' : 'shield'" :size="13" />
-          <span>{{ status.caTrusted ? t("proxy.certReady") : t("proxy.certSetup") }}</span>
+          <AppIcon
+            :name="status.caTrusted ? 'shield-check' : 'shield'"
+            :size="13"
+            :class="status.caTrusted ? 'text-[var(--success)]' : 'text-[var(--warning)]'"
+          />
+          <span>{{ t("proxy.certShort") }}</span>
         </button>
 
-        <!-- Emergency Restore (only when backup snapshot exists) -->
+        <!-- Emergency Restore -->
         <AppButton
           v-if="status.hasSysproxyBackup && !status.running"
           size="xs"
           variant="danger"
+          class="whitespace-nowrap shrink-0"
           @click="handleEmergencyRestore"
         >
           {{ t("proxy.emergencyRestore") }}
         </AppButton>
-
-        <span
-          v-if="status.upstreamEffective"
-          class="hidden xl:inline-flex items-center px-2 h-6 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono text-[var(--text-muted)]"
-          :title="t('proxy.upstreamTooltip')"
-        >
-          ↑ {{ status.upstreamEffective }}
-        </span>
       </div>
 
       <!-- Right: Sub-view tabs + Quick Actions -->
-      <div class="flex items-center gap-1.5">
-        <div class="inline-flex rounded-lg bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)]">
+      <div class="flex items-center gap-1 shrink-0">
+        <div class="inline-flex rounded-lg bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] shrink-0">
           <button
             type="button"
-            class="px-2.5 py-1 rounded-md text-[12px] font-medium cursor-pointer transition-colors"
+            class="px-2 py-1 rounded-md text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors"
             :class="
               subView === 'traffic'
                 ? 'bg-[var(--accent)] text-white'
@@ -848,7 +1347,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="px-2.5 py-1 rounded-md text-[12px] font-medium cursor-pointer transition-colors"
+            class="px-2 py-1 rounded-md text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors"
             :class="
               subView === 'rules'
                 ? 'bg-[var(--accent)] text-white'
@@ -856,14 +1355,11 @@ onBeforeUnmount(() => {
             "
             @click="subView = 'rules'"
           >
-            {{ t("proxy.tabRules") }}
-            <span v-if="status.activeRuleCount > 0" class="ml-0.5 opacity-85">
-              ({{ status.activeRuleCount }})
-            </span>
+            {{ t("proxy.tabRules") }}<span v-if="status.activeRuleCount > 0" class="ml-0.5 opacity-85">({{ status.activeRuleCount }})</span>
           </button>
           <button
             type="button"
-            class="px-2.5 py-1 rounded-md text-[12px] font-medium cursor-pointer transition-colors"
+            class="px-2 py-1 rounded-md text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors"
             :class="
               subView === 'filters'
                 ? 'bg-[var(--accent)] text-white'
@@ -909,9 +1405,9 @@ onBeforeUnmount(() => {
 
     <!-- ==================== Traffic Sub-View ==================== -->
     <template v-if="subView === 'traffic'">
-      <!-- Filter Bar -->
-      <div class="flex flex-wrap items-center gap-2 shrink-0">
-        <div class="relative flex-1 min-w-[200px]">
+      <!-- Filter Bar (Only Rewritten removed; added Host Grouping & Collapse toggle) -->
+      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div class="relative flex-1 min-w-[180px]">
           <AppIcon
             name="search"
             :size="14"
@@ -920,8 +1416,8 @@ onBeforeUnmount(() => {
           <input
             v-model="searchQuery"
             type="text"
-            :placeholder="t('proxy.searchPlaceholder')"
-            class="w-full h-8 pl-8 pr-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12.5px] outline-none focus:border-[var(--accent)]"
+            :aria-label="t('proxy.searchPlaceholder')"
+            class="w-full h-7.5 pl-8 pr-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12.5px] outline-none focus:border-[var(--accent)]"
           />
         </div>
 
@@ -930,7 +1426,7 @@ onBeforeUnmount(() => {
             v-for="tf in (['all', 'api', 'asset', 'image', 'error'] as const)"
             :key="tf"
             type="button"
-            class="h-7 px-2.5 rounded-lg text-[12px] border cursor-pointer transition-colors"
+            class="h-7 px-2 rounded-lg text-[12px] border whitespace-nowrap cursor-pointer transition-colors"
             :class="
               typeFilter === tf
                 ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)] font-medium'
@@ -942,27 +1438,35 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
+        <!-- Group by Domain Toggle -->
         <button
           type="button"
-          class="h-7 px-2.5 rounded-lg text-[12px] border inline-flex items-center gap-1 cursor-pointer transition-colors"
+          class="h-7 px-2 rounded-lg text-[12px] border inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
           :class="
-            onlyRewritten
-              ? 'bg-[var(--warning)]/15 border-[var(--warning)]/45 text-[var(--warning)] font-medium'
+            groupByHost
+              ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)] font-medium'
               : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
           "
-          @click="onlyRewritten = !onlyRewritten"
+          :title="t('proxy.groupByHostTip')"
+          @click="groupByHost = !groupByHost"
         >
-          <AppIcon name="zap" :size="12" />
-          {{ t("proxy.onlyRewritten") }}
+          <AppIcon name="layers" :size="12" />
+          {{ t("proxy.groupByHost") }}
         </button>
 
-        <span class="text-[11px] font-mono text-[var(--text-muted)] ml-auto">
+        <button
+          v-if="groupByHost && allHostsInView.length > 0"
+          type="button"
+          class="h-7 px-2 rounded-lg text-[11.5px] border bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] whitespace-nowrap cursor-pointer"
+          @click="toggleCollapseAll"
+        >
+          {{ allCollapsed ? t("proxy.expandAll") : t("proxy.collapseAll") }}
+        </button>
+
+        <span class="text-[11px] font-mono text-[var(--text-muted)] ml-auto whitespace-nowrap">
           {{ filteredExchanges.length }}/{{ exchanges.length }}
-          <template v-if="status.memBodyBytes > 0 || status.diskBodyBytes > 0">
-            · RAM {{ formatBytes(status.memBodyBytes) }}
-            <template v-if="status.diskBodyBytes > 0">
-              · Temp {{ formatBytes(status.diskBodyBytes) }}
-            </template>
+          <template v-if="status.memBodyBytes > 0">
+            · {{ formatBytes(status.memBodyBytes) }}
           </template>
         </span>
       </div>
@@ -972,9 +1476,9 @@ onBeforeUnmount(() => {
         ref="splitContainerRef"
         class="flex-1 flex min-h-0 min-w-0 gap-0 overflow-hidden"
       >
-        <!-- Left: Virtualized Request List -->
+        <!-- Left: Virtualized Request List (Grouped by Domain or Flat) -->
         <div
-          class="panel-card flex flex-col min-h-0 min-w-0 overflow-hidden"
+          class="panel-card @container flex flex-col min-h-0 min-w-0 overflow-hidden"
           :style="{ width: `${splitRatio * 100}%` }"
         >
           <div
@@ -983,7 +1487,7 @@ onBeforeUnmount(() => {
             @scroll="handleListScroll"
           >
             <div
-              v-if="filteredExchanges.length === 0"
+              v-if="virtualRows.length === 0"
               class="h-full flex flex-col items-center justify-center text-center px-6 text-[var(--text-muted)] gap-2"
             >
               <AppIcon name="network" :size="28" class="opacity-40" />
@@ -997,71 +1501,114 @@ onBeforeUnmount(() => {
 
             <div v-else :style="{ height: `${totalVirtualHeight}px`, position: 'relative' }">
               <div :style="{ transform: `translateY(${topOffsetPx}px)` }">
-                <div
-                  v-for="item in visibleItems"
-                  :key="item.id"
-                  class="px-2.5 flex items-center gap-2 border-b border-[var(--border-subtle)] cursor-pointer select-none transition-colors"
-                  :style="{ height: `${ROW_HEIGHT}px` }"
-                  :class="
-                    selectedId === item.id
-                      ? 'bg-[var(--accent-soft)]'
-                      : 'hover:bg-[var(--bg-hover)]/70'
-                  "
-                  @click="selectExchange(item.id)"
-                  @contextmenu="openContextMenu($event, item)"
-                >
-                  <!-- Status badge -->
-                  <span
-                    class="w-10 text-center py-0.5 rounded text-[11px] font-mono font-semibold shrink-0"
-                    :class="statusBadgeClass(item.status, item.error)"
+                <template v-for="row in visibleRows" :key="row.key">
+                  <!-- Domain Group Header Row -->
+                  <div
+                    v-if="row.kind === 'group'"
+                    class="px-3 flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/75 hover:bg-[var(--bg-hover)]/80 cursor-pointer select-none transition-colors"
+                    :style="{ height: `${ROW_HEIGHT}px` }"
+                    :class="{ 'proxy-new-flash': flashingHosts.has(row.host) }"
+                    @click="toggleHostCollapse(row.host)"
                   >
-                    {{ item.status || "ERR" }}
-                  </span>
-
-                  <!-- Method -->
-                  <span
-                    class="w-11 text-[11px] font-mono font-bold shrink-0 truncate"
-                    :class="methodColorClass(item.method)"
-                  >
-                    {{ item.method }}
-                  </span>
-
-                  <!-- Path + Host + Badges -->
-                  <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      <span class="text-[12.5px] font-medium text-[var(--text-primary)] truncate font-mono">
-                        {{ item.path }}
-                      </span>
-                      <span
-                        v-if="item.hasRewrite || item.isMocked"
-                        class="px-1 py-0 rounded text-[10px] font-semibold bg-[var(--warning)]/18 text-[var(--warning)] shrink-0"
-                        :title="item.matchedRules.join(', ')"
-                      >
-                        {{ item.isMocked ? "Mock" : "⚡" }}
-                      </span>
-                      <span
-                        v-if="item.resBodyState === 'spilled'"
-                        class="px-1 py-0 rounded text-[10px] bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0"
-                        :title="t('proxy.spilledBadgeHint')"
-                      >
-                        Disk
-                      </span>
-                    </div>
-                    <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] min-w-0">
-                      <span class="truncate">{{ item.host }}</span>
-                      <span class="opacity-50">·</span>
-                      <span class="truncate max-w-[110px] text-[var(--text-secondary)]">
-                        {{ item.clientApp }}
-                      </span>
-                    </div>
+                    <span class="w-3.5 text-center text-[12px] text-[var(--text-muted)] shrink-0">
+                      {{ row.collapsed ? "▸" : "▾" }}
+                    </span>
+                    <AppIcon name="globe" :size="13" class="text-[var(--accent)] shrink-0" />
+                    <span class="text-[13px] font-semibold text-[var(--text-primary)] truncate flex-1 min-w-0">
+                      {{ row.host }}
+                    </span>
+                    <span
+                      v-if="row.rewriteCount > 0"
+                      class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--warning)]/18 text-[var(--warning)] shrink-0"
+                    >
+                      {{ t("proxy.badgeRewritten") }} {{ row.rewriteCount }}
+                    </span>
+                    <span
+                      v-if="row.errorCount > 0"
+                      class="px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums bg-[var(--danger)]/15 text-[var(--danger)] shrink-0"
+                    >
+                      {{ row.errorCount }} ERR
+                    </span>
+                    <span
+                      v-if="showProcessName && row.latestApp"
+                      class="hidden @[360px]:inline text-[11.5px] text-[var(--text-muted)] truncate max-w-[88px] shrink"
+                      :title="row.latestApp"
+                    >
+                      {{ row.latestApp }}
+                    </span>
+                    <span class="px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] font-medium tabular-nums text-[var(--text-secondary)] shrink-0">
+                      {{ row.count }}
+                    </span>
                   </div>
 
-                  <!-- Duration & Size -->
-                  <div class="text-right shrink-0 text-[11px] font-mono text-[var(--text-muted)] leading-tight">
-                    <div>{{ item.durationMs }}ms</div>
-                    <div>{{ formatBytes(item.resSize) }}</div>
+                  <!-- Request Item Row (Compact Single-Line 38px, Crisp Sans Typography, Process on Right) -->
+                  <div
+                    v-else
+                    class="pr-3 flex items-center gap-2 border-b border-[var(--border-subtle)] cursor-pointer select-none transition-colors"
+                    :style="{ height: `${ROW_HEIGHT}px` }"
+                    :class="[
+                      row.grouped ? 'pl-5.5' : 'pl-3',
+                      selectedId === row.item.id
+                        ? 'bg-[var(--accent-soft)] shadow-[inset_2.5px_0_0_var(--accent)]'
+                        : 'hover:bg-[var(--bg-hover)]/70',
+                      { 'proxy-new-flash': flashingIds.has(row.item.id) },
+                    ]"
+                    @click="selectExchange(row.item.id)"
+                    @contextmenu="openContextMenu($event, row.item)"
+                  >
+                    <!-- Status badge -->
+                    <span
+                      class="w-9 text-center py-0.5 rounded-md text-[11.5px] font-semibold tabular-nums shrink-0 leading-none"
+                      :class="statusBadgeClass(row.item.status, row.item.error)"
+                    >
+                      {{ row.item.status || "ERR" }}
+                    </span>
+
+                    <!-- Method -->
+                    <span
+                      class="w-[54px] text-[11.5px] font-semibold tracking-tight shrink-0"
+                      :class="methodColorClass(row.item.method)"
+                    >
+                      {{ row.item.method }}
+                    </span>
+
+                    <!-- Single-line Path (or Host + Path in flat mode) + Badges -->
+                    <span
+                      class="text-[12.5px] font-normal text-[var(--text-primary)] truncate flex-1 min-w-[96px]"
+                      :title="row.item.url"
+                    >
+                      <span v-if="!row.grouped" class="text-[var(--text-muted)]">{{ row.item.host }}</span>{{ row.item.path }}
+                    </span>
+                    <span
+                      v-if="row.item.hasRewrite || row.item.isMocked || row.item.matchedRules.length > 0"
+                      class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--warning)]/18 text-[var(--warning)] shrink-0 leading-none"
+                      :title="row.item.matchedRules.join(', ')"
+                    >
+                      {{ rewriteBadgeText(row.item) }}
+                    </span>
+                    <span
+                      v-if="row.item.resBodyState === 'spilled'"
+                      class="px-1.5 py-0.5 rounded text-[11px] bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0 leading-none"
+                      :title="t('proxy.spilledBadgeHint')"
+                    >
+                      Disk
+                    </span>
+
+                    <!-- Process Name on the Right (toggleable in Settings) -->
+                    <span
+                      v-if="showProcessName && row.item.clientApp"
+                      class="hidden @[360px]:inline text-[11.5px] text-[var(--text-muted)] truncate max-w-[84px] shrink"
+                      :title="row.item.clientApp"
+                    >
+                      {{ row.item.clientApp }}
+                    </span>
+
+                    <!-- Duration Only (Size hidden in compact list) -->
+                    <span class="hidden @[270px]:inline text-right shrink-0 text-[11.5px] tabular-nums text-[var(--text-muted)]">
+                      {{ row.item.durationMs }}ms
+                    </span>
                   </div>
-                </div>
+                </template>
               </div>
             </div>
           </div>
@@ -1076,9 +1623,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- Right: Detail Inspector -->
-        <div
-          class="panel-card flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden"
-        >
+        <div class="panel-card flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden">
           <div
             v-if="!detail"
             class="h-full flex flex-col items-center justify-center text-[var(--text-muted)] text-[13px] gap-1.5"
@@ -1088,151 +1633,254 @@ onBeforeUnmount(() => {
           </div>
 
           <template v-else>
-            <!-- Summary Header + Action Buttons -->
-            <div class="p-3 border-b border-[var(--border-subtle)] space-y-2 shrink-0">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5 flex-wrap">
-                    <span
-                      class="px-1.5 py-0.5 rounded text-[11px] font-mono font-bold"
-                      :class="statusBadgeClass(detail.summary.status, detail.summary.error)"
-                    >
-                      {{ detail.summary.status || "ERR" }}
-                    </span>
-                    <span
-                      class="font-mono font-bold text-[12px]"
-                      :class="methodColorClass(detail.summary.method)"
-                    >
-                      {{ detail.summary.method }}
-                    </span>
-                    <span class="text-[11.5px] font-mono text-[var(--text-muted)]">
-                      {{ detail.summary.durationMs }}ms · {{ formatBytes(detail.summary.resSize) }} · {{ detail.summary.clientApp }}
-                    </span>
-                  </div>
-                  <div class="mt-1 font-mono text-[12px] text-[var(--text-primary)] break-all selectable">
-                    {{ detail.summary.url }}
-                  </div>
-                  <div
-                    v-if="detail.summary.rewrittenUrl"
-                    class="mt-0.5 font-mono text-[11.5px] text-[var(--warning)] break-all selectable"
+            <!-- Polished Summary Header + Single-Row Action Bar -->
+            <div class="px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 space-y-2 shrink-0">
+              <!-- Row 1: Status + Meta + 3 Quick Icon Buttons (QR / Note / Copy Summary) -->
+              <div class="flex items-center justify-between gap-2 min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                  <span
+                    class="px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold shrink-0"
+                    :class="statusBadgeClass(detail.summary.status, detail.summary.error)"
                   >
-                    ⚡ → {{ detail.summary.rewrittenUrl }}
-                  </div>
+                    {{ detail.summary.status || "ERR" }}
+                  </span>
+                  <span
+                    class="font-mono font-bold text-[12px] shrink-0"
+                    :class="methodColorClass(detail.summary.method)"
+                  >
+                    {{ detail.summary.method }}
+                  </span>
+                  <span
+                    v-if="detail.summary.hasRewrite || detail.summary.isMocked || detail.summary.matchedRules.length > 0"
+                    class="px-1.5 py-0.5 rounded-md text-[10.5px] font-semibold bg-[var(--warning)]/18 text-[var(--warning)] shrink-0"
+                    :title="detail.summary.matchedRules.join(', ')"
+                  >
+                    {{ rewriteBadgeText(detail.summary) }}
+                  </span>
+                  <span class="text-[11.5px] font-mono text-[var(--text-muted)] truncate">
+                    {{ detail.summary.durationMs }}ms · {{ formatBytes(detail.summary.resSize) }} · {{ detail.summary.clientApp }}
+                  </span>
+                </div>
+
+                <!-- 3 Compact Utility Icons on Right -->
+                <div class="flex items-center gap-1 shrink-0">
+                  <button
+                    v-if="appStore.settings.modules.qrcode"
+                    type="button"
+                    class="w-6.5 h-6.5 rounded-lg border border-transparent flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-surface)] hover:border-[var(--border-subtle)] transition-colors cursor-pointer"
+                    :title="t('proxy.toQr')"
+                    @click="handleSendUrlToQr"
+                  >
+                    <AppIcon name="qrcode" :size="13" />
+                  </button>
+                  <button
+                    type="button"
+                    class="w-6.5 h-6.5 rounded-lg border border-transparent flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-surface)] hover:border-[var(--border-subtle)] transition-colors cursor-pointer"
+                    :title="t('proxy.toNote')"
+                    @click="handleSaveToNote"
+                  >
+                    <AppIcon name="note" :size="13" />
+                  </button>
+                  <button
+                    type="button"
+                    class="w-6.5 h-6.5 rounded-lg border border-transparent flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-surface)] hover:border-[var(--border-subtle)] transition-colors cursor-pointer"
+                    :title="t('proxy.copyNoteSummary')"
+                    @click="handleCopyNoteSummary"
+                  >
+                    <AppIcon name="copy" :size="13" />
+                  </button>
                 </div>
               </div>
 
-              <div class="flex flex-wrap items-center gap-1.5">
-                <AppButton size="xs" @click="openReplayFromDetail(true)">
+              <!-- Row 2: Framed URL Bar -->
+              <div class="px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] text-[12.5px] break-all selectable leading-relaxed">
+                <span class="text-[var(--text-muted)]">{{ detail.summary.scheme }}://{{ detail.summary.host }}</span><span class="text-[var(--text-primary)] font-medium">{{ detail.summary.path }}</span>
+              </div>
+
+              <div
+                v-if="detail.summary.rewrittenUrl"
+                class="px-2.5 py-1 rounded-lg bg-[var(--warning)]/10 border border-[var(--warning)]/25 font-mono text-[11.5px] text-[var(--warning)] break-all selectable"
+              >
+                ⚡ → {{ detail.summary.rewrittenUrl }}
+              </div>
+
+              <!-- Row 3: Clean Single-Row Primary Actions with Visual Hierarchy -->
+              <div class="flex items-center gap-1.5 overflow-x-auto">
+                <button
+                  type="button"
+                  class="h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/30 hover:bg-[var(--accent)] hover:text-white transition-colors cursor-pointer"
+                  @click="openReplayFromDetail(true)"
+                >
                   <AppIcon name="send" :size="12" /> {{ t("proxy.replay") }}
-                </AppButton>
-                <AppButton size="xs" @click="handleCopyText(detail.curlCommand)">
+                </button>
+                <button
+                  type="button"
+                  class="h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  @click="handleCopyText(detail.curlCommand)"
+                >
                   <AppIcon name="copy" :size="12" /> cURL
-                </AppButton>
-                <AppButton
-                  size="xs"
-                  @click="openQuickRuleFromExchange(detail.summary, 'map_remote')"
+                </button>
+                <button
+                  type="button"
+                  class="h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  @click="openQuickRuleFromExchange(detail.summary, 'remote')"
                 >
-                  <AppIcon name="zap" :size="12" /> {{ t("proxy.toMapRemote") }}
-                </AppButton>
-                <AppButton
-                  size="xs"
-                  @click="openQuickRuleFromExchange(detail.summary, 'mock')"
+                  Map Remote
+                </button>
+                <button
+                  type="button"
+                  class="h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  @click="openQuickRuleFromExchange(detail.summary, 'local')"
                 >
-                  Mock
-                </AppButton>
-                <AppButton size="xs" variant="ghost" @click="handleSaveToNote">
-                  <AppIcon name="note" :size="12" /> {{ t("proxy.toNote") }}
-                </AppButton>
-                <AppButton
-                  v-if="appStore.settings.modules.qrcode"
-                  size="xs"
-                  variant="ghost"
-                  :title="t('proxy.toQr')"
-                  @click="handleSendUrlToQr"
-                >
-                  <AppIcon name="qrcode" :size="12" />
-                </AppButton>
+                  Map Local
+                </button>
               </div>
             </div>
 
             <!-- Detail Tabs -->
-            <div class="px-3 pt-2 border-b border-[var(--border-subtle)] flex items-center gap-1 shrink-0 overflow-x-auto">
+            <div class="px-3 pt-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-1 overflow-x-auto min-w-0">
+                <button
+                  v-for="dt in ([
+                    ['overview', t('proxy.dtOverview')],
+                    ['reqHeaders', `${t('proxy.dtReqHeaders')} (${detail.reqHeaders.length})`],
+                    ['reqBody', t('proxy.dtReqBody')],
+                    ['resHeaders', `${t('proxy.dtResHeaders')} (${detail.resHeaders.length})`],
+                    ['resBody', t('proxy.dtResBody')],
+                    ...(detail.diff ? [['diff', t('proxy.dtDiff')]] : []),
+                  ] as Array<[DetailTab, string]>)"
+                  :key="dt[0]"
+                  type="button"
+                  class="px-2.5 py-1.5 text-[12px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer"
+                  style="font-size: 12.5px"
+                  :class="
+                    detailTab === dt[0]
+                      ? 'border-[var(--accent)] text-[var(--accent)]'
+                      : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  "
+                  @click="detailTab = dt[0]"
+                >
+                  {{ dt[1] }}
+                </button>
+              </div>
               <button
-                v-for="dt in ([
-                  ['overview', t('proxy.dtOverview')],
-                  ['reqHeaders', `${t('proxy.dtReqHeaders')} (${detail.reqHeaders.length})`],
-                  ['reqBody', t('proxy.dtReqBody')],
-                  ['resHeaders', `${t('proxy.dtResHeaders')} (${detail.resHeaders.length})`],
-                  ['resBody', t('proxy.dtResBody')],
-                  ...(detail.diff ? [['diff', t('proxy.dtDiff')]] : []),
-                ] as Array<[DetailTab, string]>)"
-                :key="dt[0]"
                 type="button"
-                class="px-2.5 py-1.5 text-[12px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer"
+                class="mb-1 w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                 :class="
-                  detailTab === dt[0]
-                    ? 'border-[var(--accent)] text-[var(--accent)]'
-                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  showFindBar
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 "
-                @click="detailTab = dt[0]"
+                :title="t('proxy.findInDetailTip')"
+                @click="showFindBar ? closeFindBar() : openFindBar()"
               >
-                {{ dt[1] }}
+                <AppIcon name="search" :size="13" />
+              </button>
+            </div>
+
+            <!-- Unified Find Bar (Ctrl+F, works across all detail tabs with Prev/Next navigation) -->
+            <div
+              v-if="showFindBar"
+              class="px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 flex items-center gap-1.5 shrink-0"
+            >
+              <AppIcon name="search" :size="13" class="text-[var(--text-muted)] shrink-0" />
+              <input
+                ref="findInputRef"
+                v-model="detailFindQuery"
+                type="text"
+                :aria-label="t('proxy.findInDetailPlaceholder')"
+                class="flex-1 min-w-0 h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12px] outline-none focus:border-[var(--accent)]"
+                @keydown.enter.exact.prevent="jumpFind(1)"
+                @keydown.shift.enter.prevent="jumpFind(-1)"
+                @keydown.esc.prevent="closeFindBar"
+              />
+              <span
+                v-if="detailFindQuery.trim()"
+                class="text-[11px] font-mono text-[var(--text-muted)] px-1 shrink-0"
+              >
+                {{ findTotal > 0 ? `${findIndex + 1}/${findTotal}` : "0/0" }}
+              </span>
+              <button
+                type="button"
+                :disabled="findTotal === 0"
+                class="w-6 h-6 rounded-md flex items-center justify-center text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer shrink-0"
+                :title="t('proxy.findPrev')"
+                @click="jumpFind(-1)"
+              >
+                ▲
+              </button>
+              <button
+                type="button"
+                :disabled="findTotal === 0"
+                class="w-6 h-6 rounded-md flex items-center justify-center text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer shrink-0"
+                :title="t('proxy.findNext')"
+                @click="jumpFind(1)"
+              >
+                ▼
+              </button>
+              <button
+                type="button"
+                class="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                :title="t('common.close')"
+                @click="closeFindBar"
+              >
+                <AppIcon name="close" :size="12" />
               </button>
             </div>
 
             <!-- Detail Tab Content -->
-            <div class="flex-1 overflow-y-auto p-3 min-h-0 text-[12.5px]">
+            <div ref="detailContentRef" class="flex-1 overflow-y-auto p-3 min-h-0 text-[12.5px]">
               <!-- Overview -->
               <div v-if="detailTab === 'overview'" class="space-y-2 selectable">
                 <div class="grid grid-cols-[110px_1fr] gap-y-1.5 gap-x-2 text-[12px]">
                   <span class="text-[var(--text-muted)]">URL</span>
-                  <span class="font-mono break-all">{{ detail.summary.url }}</span>
+                  <span class="font-mono break-all" v-html="hl(detail.summary.url)" />
                   <template v-if="detail.summary.rewrittenUrl">
                     <span class="text-[var(--text-muted)]">{{ t("proxy.rewrittenTo") }}</span>
-                    <span class="font-mono text-[var(--warning)] break-all">{{ detail.summary.rewrittenUrl }}</span>
+                    <span class="font-mono text-[var(--warning)] break-all" v-html="hl(detail.summary.rewrittenUrl)" />
                   </template>
                   <span class="text-[var(--text-muted)]">Method / Status</span>
                   <span class="font-mono">{{ detail.summary.method }} · {{ detail.summary.status }}</span>
                   <span class="text-[var(--text-muted)]">Content-Type</span>
-                  <span class="font-mono">{{ detail.summary.contentType || "-" }}</span>
+                  <span class="font-mono" v-html="hl(detail.summary.contentType || '-')" />
                   <span class="text-[var(--text-muted)]">{{ t("proxy.clientApp") }}</span>
-                  <span class="font-mono">{{ detail.summary.clientApp }} ({{ detail.summary.clientIp }})</span>
+                  <span class="font-mono" v-html="hl(`${detail.summary.clientApp} (${detail.summary.clientIp})`)" />
                   <span class="text-[var(--text-muted)]">{{ t("proxy.sizeAndTime") }}</span>
                   <span class="font-mono">
                     Req {{ formatBytes(detail.summary.reqSize) }} / Res {{ formatBytes(detail.summary.resSize) }} · {{ detail.summary.durationMs }}ms
                   </span>
                   <template v-if="detail.summary.matchedRules.length > 0">
                     <span class="text-[var(--text-muted)]">{{ t("proxy.matchedRules") }}</span>
-                    <span class="text-[var(--warning)]">{{ detail.summary.matchedRules.join(", ") }}</span>
+                    <span class="text-[var(--warning)]" v-html="hl(detail.summary.matchedRules.join(', '))" />
                   </template>
                   <template v-if="detail.summary.error">
                     <span class="text-[var(--text-muted)]">Error</span>
-                    <span class="text-[var(--danger)] font-mono break-all">{{ detail.summary.error }}</span>
+                    <span class="text-[var(--danger)] font-mono break-all" v-html="hl(detail.summary.error)" />
                   </template>
                 </div>
               </div>
 
               <!-- Request Headers -->
-              <div v-else-if="detailTab === 'reqHeaders'" class="space-y-1 font-mono text-[12px] selectable">
+              <div v-else-if="detailTab === 'reqHeaders'" class="space-y-1 text-[12.5px] leading-relaxed selectable">
                 <div
                   v-for="(h, i) in detail.reqHeaders"
                   :key="i"
                   class="grid grid-cols-[160px_1fr] gap-2 py-1 border-b border-[var(--border-subtle)]/60"
                 >
-                  <span class="text-[var(--accent)] break-all">{{ h.name }}</span>
-                  <span class="text-[var(--text-primary)] break-all">{{ h.value }}</span>
+                  <span class="text-[var(--accent)] font-medium break-all" v-html="hl(h.name)" />
+                  <span class="text-[var(--text-primary)] font-mono text-[12.5px] break-all" v-html="hl(h.value)" />
                 </div>
               </div>
 
               <!-- Response Headers -->
-              <div v-else-if="detailTab === 'resHeaders'" class="space-y-1 font-mono text-[12px] selectable">
+              <div v-else-if="detailTab === 'resHeaders'" class="space-y-1 text-[12.5px] leading-relaxed selectable">
                 <div
                   v-for="(h, i) in detail.resHeaders"
                   :key="i"
                   class="grid grid-cols-[160px_1fr] gap-2 py-1 border-b border-[var(--border-subtle)]/60"
                 >
-                  <span class="text-[var(--accent)] break-all">{{ h.name }}</span>
-                  <span class="text-[var(--text-primary)] break-all">{{ h.value }}</span>
+                  <span class="text-[var(--accent)] font-medium break-all" v-html="hl(h.name)" />
+                  <span class="text-[var(--text-primary)] font-mono text-[12.5px] break-all" v-html="hl(h.value)" />
                 </div>
               </div>
 
@@ -1244,8 +1892,8 @@ onBeforeUnmount(() => {
                 <template
                   v-for="bundle in [
                     detailTab === 'reqBody'
-                      ? { side: 'request' as const, body: detail.reqBody, html: reqBodyHtml }
-                      : { side: 'response' as const, body: detail.resBody, html: resBodyHtml },
+                      ? { side: 'request' as const, body: detail.reqBody, view: reqBodyView }
+                      : { side: 'response' as const, body: detail.resBody, view: resBodyView },
                   ]"
                   :key="bundle.side"
                 >
@@ -1373,7 +2021,7 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
 
-                  <!-- Text / JSON Body Viewer -->
+                  <!-- Text / JSON / Decoded Form Body Viewer -->
                   <template v-else-if="bundle.body.text !== null">
                     <div class="flex flex-wrap items-center gap-1.5 shrink-0">
                       <div class="inline-flex rounded-lg bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)]">
@@ -1402,12 +2050,24 @@ onBeforeUnmount(() => {
                           Raw
                         </button>
                       </div>
-                      <input
-                        v-model="bodySearch"
-                        type="text"
-                        :placeholder="t('proxy.searchInBody')"
-                        class="flex-1 min-w-[120px] h-7 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11.5px] outline-none"
-                      />
+
+                      <!-- Nested JSON / Form Secondary Expand Toggle -->
+                      <button
+                        v-if="bodyViewMode === 'pretty'"
+                        type="button"
+                        class="h-6.5 px-2 rounded-lg text-[11px] border whitespace-nowrap cursor-pointer transition-colors"
+                        :class="
+                          expandNestedJson
+                            ? 'bg-[var(--accent-soft)] border-[var(--accent)]/60 text-[var(--accent)] font-medium'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-muted)]'
+                        "
+                        :title="t('proxy.nestedJsonTip')"
+                        @click="expandNestedJson = !expandNestedJson"
+                      >
+                        {{ t("proxy.nestedJsonToggle") }}
+                      </button>
+
+                      <div class="flex-1" />
                       <AppButton
                         size="xs"
                         variant="ghost"
@@ -1442,8 +2102,8 @@ onBeforeUnmount(() => {
                     </div>
 
                     <pre
-                      class="flex-1 overflow-auto p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all selectable m-0"
-                      v-html="bundle.html"
+                      class="flex-1 overflow-auto p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[12.5px] leading-[1.6] whitespace-pre-wrap break-all selectable m-0"
+                      v-html="bundle.view.html"
                     />
                   </template>
 
@@ -1500,7 +2160,7 @@ onBeforeUnmount(() => {
                       :key="i"
                       class="font-mono text-[11px] py-0.5 break-all text-[var(--text-secondary)]"
                     >
-                      <span class="text-[var(--text-muted)]">{{ h.name }}:</span> {{ h.value }}
+                      <span class="text-[var(--text-muted)]" v-html="hl(`${h.name}:`)" /> <span v-html="hl(h.value)" />
                     </div>
                   </div>
                   <div class="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
@@ -1512,7 +2172,7 @@ onBeforeUnmount(() => {
                       :key="i"
                       class="font-mono text-[11px] py-0.5 break-all"
                     >
-                      <span class="text-[var(--accent)]">{{ h.name }}:</span> {{ h.value }}
+                      <span class="text-[var(--accent)]" v-html="hl(`${h.name}:`)" /> <span v-html="hl(h.value)" />
                     </div>
                   </div>
                 </div>
@@ -1559,11 +2219,12 @@ onBeforeUnmount(() => {
       @save="handleSaveFilterConfig"
     />
 
-    <!-- Context Menu -->
+    <!-- Context Menu (includes Edit & Replay) -->
     <Teleport to="body">
       <div
         v-if="ctxMenu"
-        class="fixed z-50 min-w-[190px] py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[12.5px]"
+        ref="ctxMenuRef"
+        class="fixed z-50 min-w-[200px] max-h-[85vh] overflow-y-auto py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[12.5px]"
         style="box-shadow: var(--shadow-popover)"
         :style="{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }"
         @click.stop
@@ -1571,22 +2232,23 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
-          @click="
-            openQuickRuleFromExchange(ctxMenu.item, 'map_remote');
-            closeContextMenu();
-          "
+          @click="openReplayFromExchange(ctxMenu.item)"
+        >
+          {{ t("proxy.ctxReplay") }}
+        </button>
+        <button
+          type="button"
+          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="openQuickRuleFromExchange(ctxMenu.item, 'remote')"
         >
           {{ t("proxy.ctxMapRemote") }}
         </button>
         <button
           type="button"
           class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
-          @click="
-            openQuickRuleFromExchange(ctxMenu.item, 'mock');
-            closeContextMenu();
-          "
+          @click="openQuickRuleFromExchange(ctxMenu.item, 'local')"
         >
-          {{ t("proxy.ctxMock") }}
+          {{ t("proxy.ctxMapLocal") }}
         </button>
         <button
           type="button"

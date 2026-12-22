@@ -351,6 +351,7 @@ pub async fn start_proxy_internal(
 
     // Lazy-create Root CA in config/proxy/
     let ca = CertificateAuthority::load_or_create(&config_dir)?;
+    let ca_trusted_now = platform::is_root_ca_trusted(&ca.fingerprint);
 
     // Read existing system proxy BEFORE taking over so we can chain it as upstream!
     let orig_snapshot = platform::read_system_proxy().ok();
@@ -378,6 +379,7 @@ pub async fn start_proxy_internal(
         filter: RwLock::new(filter_cfg),
         store: Mutex::new(store),
         paused: AtomicBool::new(was_paused),
+        ca_trusted: AtomicBool::new(ca_trusted_now),
         upstream_url: RwLock::new(effective_upstream),
         clients: RwLock::new(clients),
         pending_emit: Mutex::new(Vec::new()),
@@ -567,6 +569,19 @@ pub fn proxy_list_exchanges(state: tauri::State<'_, AppState>) -> Vec<ProxyExcha
 }
 
 #[tauri::command]
+pub fn proxy_search_exchanges(
+    state: tauri::State<'_, AppState>,
+    query: String,
+) -> Vec<String> {
+    let guard = state.proxy.lock();
+    let Some(rt) = guard.as_ref() else {
+        return Vec::new();
+    };
+    let res = rt.ctx.store.lock().search_exchange_ids(&query);
+    res
+}
+
+#[tauri::command]
 pub fn proxy_get_exchange_detail(
     state: tauri::State<'_, AppState>,
     id: String,
@@ -648,6 +663,7 @@ pub async fn proxy_replay_request(
                 (st.proxy_config_dir(), st.proxy_temp_dir())
             };
             let ca = CertificateAuthority::load_or_create(&config_dir)?;
+            let ca_trusted_now = platform::is_root_ca_trusted(&ca.fingerprint);
             let orig_snap = platform::read_system_proxy().ok();
             let eff = resolve_effective_upstream(&proxy_cfg, orig_snap.as_ref(), proxy_cfg.port);
             let clients = ProxySharedContext::build_clients(eff.as_deref())?;
@@ -665,6 +681,7 @@ pub async fn proxy_replay_request(
                 filter: RwLock::new(filter_cfg),
                 store: Mutex::new(ExchangeStore::new(temp_dir, &proxy_cfg)),
                 paused: AtomicBool::new(false),
+                ca_trusted: AtomicBool::new(ca_trusted_now),
                 upstream_url: RwLock::new(eff),
                 clients: RwLock::new(clients),
                 pending_emit: Mutex::new(Vec::new()),
@@ -755,6 +772,22 @@ pub fn proxy_install_ca(
     let config_dir = state.storage.read().proxy_config_dir();
     let ca = CertificateAuthority::load_or_create(&config_dir)?;
     platform::install_root_ca(&ca.cert_path)?;
+    let trusted = platform::is_root_ca_trusted(&ca.fingerprint);
+    if trusted {
+        // Auto-enable HTTPS decryption once Root CA is installed & trusted
+        let updated_settings = {
+            let mut all = state.settings.write();
+            all.proxy.decrypt_https = true;
+            let path = state.storage.read().settings_path();
+            let _ = crate::modules::settings::write_settings_to_disk(&path, &all);
+            all.clone()
+        };
+        if let Some(rt) = state.proxy.lock().as_ref() {
+            rt.ctx.ca_trusted.store(true, Ordering::Relaxed);
+            rt.ctx.settings.write().decrypt_https = true;
+        }
+        let _ = app.emit("settings-changed", &updated_settings);
+    }
     let status = build_status(&state);
     let _ = app.emit("proxy-status-changed", &status);
     Ok(status)
@@ -768,7 +801,18 @@ pub fn proxy_reset_ca(
     let _ = platform::uninstall_root_ca();
     let config_dir = state.storage.read().proxy_config_dir();
     let _ = CertificateAuthority::regenerate(&config_dir)?;
-    // If proxy is currently running, user should restart listener to pick up the new CA
+    let updated_settings = {
+        let mut all = state.settings.write();
+        all.proxy.decrypt_https = false;
+        let path = state.storage.read().settings_path();
+        let _ = crate::modules::settings::write_settings_to_disk(&path, &all);
+        all.clone()
+    };
+    if let Some(rt) = state.proxy.lock().as_ref() {
+        rt.ctx.ca_trusted.store(false, Ordering::Relaxed);
+        rt.ctx.settings.write().decrypt_https = false;
+    }
+    let _ = app.emit("settings-changed", &updated_settings);
     let status = build_status(&state);
     let _ = app.emit("proxy-status-changed", &status);
     Ok(status)
