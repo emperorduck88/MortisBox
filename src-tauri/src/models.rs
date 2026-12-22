@@ -207,13 +207,13 @@ fn default_proxy_mem_budget_mb() -> u64 {
     64
 }
 fn default_proxy_inline_kb() -> u64 {
-    1024
+    3072
 }
 fn default_proxy_disk_limit_mb() -> u64 {
-    20
+    30
 }
 fn default_proxy_disk_quota_mb() -> u64 {
-    200
+    500
 }
 fn default_upstream_mode() -> String {
     "auto".into()

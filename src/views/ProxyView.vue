@@ -829,21 +829,51 @@ async function addFullCaptureForUrl(url: string, host: string) {
   toast.success(t("proxy.addedFullCaptureToast", { pattern: pathPart }));
 }
 
-function openReplayFromDetail(forceFull = true) {
+async function resolveReplayBodyText(d: ProxyExchangeDetail): Promise<string> {
+  const rb = d.reqBody;
+  if (rb.state === "empty") return "";
+  if (rb.text !== null && !rb.truncated) return rb.text;
+
+  if ((rb.state === "spilled" && !rb.spillExpired) || (rb.state === "inline" && rb.truncated)) {
+    const loaded = await api.proxyLoadBody(d.summary.id, "request", true);
+    if (loaded.text !== null) return loaded.text;
+    toast.warning(
+      loaded.isBinary
+        ? t("proxy.replayBinaryBodyWarning")
+        : t("proxy.replayBodyUnavailable")
+    );
+    return "";
+  }
+
+  if (rb.isBinary) {
+    toast.warning(t("proxy.replayBinaryBodyWarning"));
+  } else {
+    toast.warning(t("proxy.replayBodyUnavailable"));
+  }
+  return "";
+}
+
+async function openReplayFromDetail(forceFull = true) {
   if (!detail.value) {
     replayDraft.value = null;
     showReplayModal.value = true;
     return;
   }
-  replayDraft.value = {
-    method: detail.value.summary.method,
-    url: detail.value.summary.url,
-    headers: detail.value.reqHeaders.map((h) => ({ ...h })),
-    bodyText: detail.value.reqBody.text || "",
-    forceFullCapture: forceFull,
-    skipTlsVerify: false,
-  };
-  showReplayModal.value = true;
+  try {
+    const d = detail.value;
+    const bodyText = await resolveReplayBodyText(d);
+    replayDraft.value = {
+      method: d.summary.method,
+      url: d.summary.url,
+      headers: d.reqHeaders.map((h) => ({ ...h })),
+      bodyText,
+      forceFullCapture: forceFull,
+      skipTlsVerify: false,
+    };
+    showReplayModal.value = true;
+  } catch (err) {
+    toast.error(String(err));
+  }
 }
 
 async function openReplayFromExchange(item: ProxyExchangeSummary) {
@@ -853,11 +883,12 @@ async function openReplayFromExchange(item: ProxyExchangeSummary) {
       detail.value?.summary.id === item.id
         ? detail.value
         : await api.proxyGetExchangeDetail(item.id);
+    const bodyText = await resolveReplayBodyText(d);
     replayDraft.value = {
       method: d.summary.method,
       url: d.summary.url,
       headers: d.reqHeaders.map((h) => ({ ...h })),
-      bodyText: d.reqBody.text || "",
+      bodyText,
       forceFullCapture: true,
       skipTlsVerify: false,
     };
@@ -871,7 +902,7 @@ async function quickReplayForceCapture() {
   if (!detail.value) return;
   const method = detail.value.summary.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-    openReplayFromDetail(true);
+    await openReplayFromDetail(true);
     return;
   }
   replaying.value = true;
@@ -1708,7 +1739,7 @@ onBeforeUnmount(() => {
               <div class="flex items-center gap-1.5 overflow-x-auto">
                 <button
                   type="button"
-                  class="h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/30 hover:bg-[var(--accent)] hover:text-white transition-colors cursor-pointer"
+                  class="h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                   @click="openReplayFromDetail(true)"
                 >
                   <AppIcon name="send" :size="12" /> {{ t("proxy.replay") }}
@@ -2224,35 +2255,35 @@ onBeforeUnmount(() => {
       <div
         v-if="ctxMenu"
         ref="ctxMenuRef"
-        class="fixed z-50 min-w-[200px] max-h-[85vh] overflow-y-auto py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[12.5px]"
+        class="fixed z-50 w-max min-w-[160px] max-w-[calc(100vw-20px)] max-h-[85vh] overflow-y-auto py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[12.5px]"
         style="box-shadow: var(--shadow-popover)"
         :style="{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }"
         @click.stop
       >
         <button
           type="button"
-          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="openReplayFromExchange(ctxMenu.item)"
         >
           {{ t("proxy.ctxReplay") }}
         </button>
         <button
           type="button"
-          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="openQuickRuleFromExchange(ctxMenu.item, 'remote')"
         >
           {{ t("proxy.ctxMapRemote") }}
         </button>
         <button
           type="button"
-          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="openQuickRuleFromExchange(ctxMenu.item, 'local')"
         >
           {{ t("proxy.ctxMapLocal") }}
         </button>
         <button
           type="button"
-          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="quickCopyCurlFromCtx(ctxMenu.item)"
         >
           {{ t("proxy.ctxCopyCurl") }}
@@ -2260,28 +2291,28 @@ onBeforeUnmount(() => {
         <div class="my-1 border-t border-[var(--border-subtle)]" />
         <button
           type="button"
-          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="quickFilterApp(ctxMenu.item.clientApp, 'whitelist')"
         >
           {{ t("proxy.ctxOnlyApp", { app: ctxMenu.item.clientApp }) }}
         </button>
         <button
           type="button"
-          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="quickFilterApp(ctxMenu.item.clientApp, 'blacklist')"
         >
           {{ t("proxy.ctxIgnoreApp", { app: ctxMenu.item.clientApp }) }}
         </button>
         <button
           type="button"
-          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="quickFilterHost(ctxMenu.item.host, 'whitelist')"
         >
           {{ t("proxy.ctxOnlyHost", { host: ctxMenu.item.host }) }}
         </button>
         <button
           type="button"
-          class="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="quickFilterHost(ctxMenu.item.host, 'blacklist')"
         >
           {{ t("proxy.ctxIgnoreHost", { host: ctxMenu.item.host }) }}

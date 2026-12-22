@@ -362,9 +362,10 @@ impl ExchangeStore {
             header_value(&entry.res_headers, "content-type").unwrap_or_default()
         };
 
-        // By default, do NOT auto-load spilled large bodies (>1MB) until user clicks "Load preview"
-        let req_body = build_body_payload(&entry.req_body, &req_ct, false, 512 * 1024);
-        let res_body = build_body_payload(&entry.res_body, &res_ct, false, 512 * 1024);
+        // By default, do NOT auto-load spilled large bodies (> inline limit) until user clicks "Load preview"
+        let preview_limit = self.inline_limit_bytes as usize;
+        let req_body = build_body_payload(&entry.req_body, &req_ct, false, preview_limit);
+        let res_body = build_body_payload(&entry.res_body, &res_ct, false, preview_limit);
         let curl_command = build_curl_command(entry);
 
         Some(ProxyExchangeDetail {

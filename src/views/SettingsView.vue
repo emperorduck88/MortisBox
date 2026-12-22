@@ -868,6 +868,28 @@ async function openReleasePage() {
           />
         </div>
         <div class="flex items-center justify-between gap-2">
+          <span>{{ t("settings.proxyInlineLimit") }}</span>
+          <input
+            v-model.number="appStore.settings.proxy.inlineBodyLimitKb"
+            type="number"
+            min="64"
+            max="16384"
+            class="w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
+            @change="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span>{{ t("settings.proxyDiskBodyLimit") }}</span>
+          <input
+            v-model.number="appStore.settings.proxy.diskBodyLimitMb"
+            type="number"
+            min="1"
+            max="200"
+            class="w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
+            @change="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2">
           <span>{{ t("settings.proxyDiskQuota") }}</span>
           <input
             v-model.number="appStore.settings.proxy.diskQuotaMb"
