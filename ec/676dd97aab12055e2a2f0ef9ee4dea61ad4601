@@ -1,0 +1,23 @@
+src-tauri/tauri.conf.json
+  s_1e4aba74c38217::t_399d04280fc597 4
+package.json
+  s_1e4aba74c38217::t_399d04280fc597 4
+src-tauri/Cargo.toml
+  s_1e4aba74c38217::t_399d04280fc597 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ec676dd97aab12055e2a2f0ef9ee4dea61ad4601",
+  "prompts": {},
+  "sessions": {
+    "s_1e4aba74c38217": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-043b816c-c23b-46c9-895b-9aa28dfebf34",
+        "model": "unknown"
+      },
+      "human_author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
