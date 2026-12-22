@@ -1,0 +1,19 @@
+src/views/ClipboardView.vue
+  s_1e4aba74c38217::t_2821a601a2a659 244-248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dd365b0f7b88f9c6e273a05be4aa10e45cf761d5",
+  "prompts": {},
+  "sessions": {
+    "s_1e4aba74c38217": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-043b816c-c23b-46c9-895b-9aa28dfebf34",
+        "model": "unknown"
+      },
+      "human_author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
