@@ -178,7 +178,7 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
         "screenshot" => {
             let app_clone = app.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = crate::modules::capture::trigger_screenshot_flow(&app_clone);
+                let _ = crate::modules::capture::toggle_screenshot_flow(&app_clone);
             });
         }
         "toggleMainWindow" => {
@@ -199,9 +199,10 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
                     if let Ok(draft) = crate::modules::recorder::stop_recording_internal(&app_clone)
                     {
                         let _ = crate::modules::recorder::open_media_editor_window(&app_clone, draft);
+                        crate::modules::recorder::close_recorder_bar_window(&app_clone);
                     }
                 } else {
-                    let _ = crate::modules::recorder::open_recorder_bar_window(&app_clone, "screen");
+                    let _ = crate::modules::recorder::toggle_recorder_bar_window(&app_clone, "screen");
                 }
             });
         }
@@ -214,9 +215,10 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
                     if let Ok(draft) = crate::modules::recorder::stop_recording_internal(&app_clone)
                     {
                         let _ = crate::modules::recorder::open_media_editor_window(&app_clone, draft);
+                        crate::modules::recorder::close_recorder_bar_window(&app_clone);
                     }
                 } else {
-                    let _ = crate::modules::recorder::open_recorder_bar_window(&app_clone, "audio");
+                    let _ = crate::modules::recorder::toggle_recorder_bar_window(&app_clone, "audio");
                 }
             });
         }

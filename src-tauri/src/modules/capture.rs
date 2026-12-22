@@ -155,6 +155,28 @@ pub fn trigger_screenshot_flow(app: &AppHandle) -> Result<CaptureSessionPayload,
     open_capture_overlay_flow(app, "screenshot", None)
 }
 
+/// Cancel & hide the capture overlay if it is currently visible (returns true if it was visible).
+pub fn cancel_capture_overlay(app: &AppHandle) -> bool {
+    let was_visible = app
+        .get_webview_window(CAPTURE_WINDOW_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if was_visible {
+        let state = app.state::<AppState>();
+        close_capture_session_internal(app, &state, "");
+        return true;
+    }
+    false
+}
+
+/// Toggle screenshot overlay via hotkey: cancel/hide if already visible, otherwise start a new capture.
+pub fn toggle_screenshot_flow(app: &AppHandle) -> Result<(), String> {
+    if cancel_capture_overlay(app) {
+        return Ok(());
+    }
+    trigger_screenshot_flow(app).map(|_| ())
+}
+
 #[tauri::command]
 pub async fn start_screenshot_capture(app: AppHandle) -> Result<CaptureSessionPayload, String> {
     trigger_screenshot_flow(&app)

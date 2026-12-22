@@ -155,6 +155,41 @@ pub fn open_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), Strin
     Ok(())
 }
 
+pub fn close_recorder_bar_window(app: &AppHandle) {
+    close_region_frame_window(app);
+    if let Some(existing) = app.get_webview_window("recorder-bar") {
+        let _ = existing.destroy();
+    }
+}
+
+/// Toggle the floating recorder bar via hotkey: close/cancel if already open, otherwise open it.
+pub fn toggle_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), String> {
+    let in_region_pick = app
+        .get_webview_window("capture-overlay")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+        && app
+            .state::<AppState>()
+            .capture_sessions
+            .lock()
+            .values()
+            .any(|s| s.mode == "region");
+
+    if in_region_pick {
+        // Destroy the hidden recorder bar first so closing the region overlay never flashes it back.
+        close_recorder_bar_window(app);
+        crate::modules::capture::cancel_capture_overlay(app);
+        return Ok(());
+    }
+
+    if app.get_webview_window("recorder-bar").is_some() {
+        close_recorder_bar_window(app);
+        return Ok(());
+    }
+
+    open_recorder_bar_window(app, mode)
+}
+
 pub fn open_media_editor_window(app: &AppHandle, draft: RecordingDraft) -> Result<(), String> {
     let state = app.state::<AppState>();
     let sid = draft.session_id.clone();
