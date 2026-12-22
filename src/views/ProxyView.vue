@@ -1692,14 +1692,14 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- Row 2: Framed URL Bar -->
-              <div class="px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] text-[12.5px] break-all selectable leading-relaxed">
+              <!-- Row 2: Framed URL Bar (max 4 lines, scroll on overflow) -->
+              <div class="px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] text-[12.5px] leading-[20px] max-h-[94px] overflow-y-auto break-all selectable">
                 <span class="text-[var(--text-muted)]">{{ detail.summary.scheme }}://{{ detail.summary.host }}</span><span class="text-[var(--text-primary)] font-medium">{{ detail.summary.path }}</span>
               </div>
 
               <div
                 v-if="detail.summary.rewrittenUrl"
-                class="px-2.5 py-1 rounded-lg bg-[var(--warning)]/10 border border-[var(--warning)]/25 font-mono text-[11.5px] text-[var(--warning)] break-all selectable"
+                class="px-2.5 py-1 rounded-lg bg-[var(--warning)]/10 border border-[var(--warning)]/25 font-mono text-[11.5px] leading-[18px] max-h-[82px] overflow-y-auto text-[var(--warning)] break-all selectable"
               >
                 ⚡ → {{ detail.summary.rewrittenUrl }}
               </div>
