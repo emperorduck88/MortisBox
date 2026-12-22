@@ -2,6 +2,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod deskpin;
 pub mod ocr;
+pub mod proxy;
 pub mod recorder;
 
 use crate::models::{DisplayInfo, PermissionItem, PlatformPermissions};

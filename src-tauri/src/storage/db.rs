@@ -1,6 +1,6 @@
 use crate::models::{
     ClipboardItem, MediaRecord, NoteAttachment, NoteItem, ReminderItem, UpsertNotePayload,
-    UpsertReminderPayload,
+    UpsertReminderPayload, ProxyFilterConfig, ProxyHeaderOp, ProxyRule, ProxyRuleGroup,
 };
 use chrono::Utc;
 use parking_lot::Mutex;
@@ -87,6 +87,45 @@ impl Database {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_media_created ON media_records(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS proxy_rule_groups (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS proxy_rules (
+                id TEXT PRIMARY KEY,
+                group_id TEXT NOT NULL REFERENCES proxy_rule_groups(id) ON DELETE CASCADE,
+                name TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                match_pattern TEXT NOT NULL DEFAULT '',
+                match_type TEXT NOT NULL DEFAULT 'wildcard',
+                methods_json TEXT NOT NULL DEFAULT '[]',
+                rule_kind TEXT NOT NULL DEFAULT 'map_remote',
+                map_remote_url TEXT NOT NULL DEFAULT '',
+                rewrite_host INTEGER NOT NULL DEFAULT 1,
+                rewrite_cookie INTEGER NOT NULL DEFAULT 1,
+                auto_cors INTEGER NOT NULL DEFAULT 0,
+                skip_tls_verify INTEGER NOT NULL DEFAULT 0,
+                header_ops_json TEXT NOT NULL DEFAULT '[]',
+                mock_status INTEGER NOT NULL DEFAULT 200,
+                mock_content_type TEXT NOT NULL DEFAULT 'application/json; charset=utf-8',
+                mock_body TEXT NOT NULL DEFAULT '',
+                map_local_path TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_proxy_rules_group ON proxy_rules(group_id, sort_order);
+
+            CREATE TABLE IF NOT EXISTS proxy_kv (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
             "#,
         )
         .map_err(|e| e.to_string())?;
@@ -814,6 +853,256 @@ impl Database {
             transcript_text: r.get(10)?,
             created_at: r.get(11)?,
         })
+    }
+
+    // ==================== Network Proxy Rules & Filters ====================
+
+    pub fn list_proxy_rule_groups(&self) -> Result<Vec<ProxyRuleGroup>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, enabled, sort_order, created_at, updated_at
+                 FROM proxy_rule_groups ORDER BY sort_order ASC, created_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ProxyRuleGroup {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    enabled: r.get::<_, i32>(2)? != 0,
+                    sort_order: r.get(3)?,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn ensure_default_proxy_group(&self) -> Result<Vec<ProxyRuleGroup>, String> {
+        let groups = self.list_proxy_rule_groups()?;
+        if !groups.is_empty() {
+            return Ok(groups);
+        }
+        let now = Utc::now().timestamp_millis();
+        let default_group = ProxyRuleGroup {
+            id: "default".into(),
+            name: crate::state::tr("默认规则组", "Default Profile").into(),
+            enabled: true,
+            sort_order: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        self.upsert_proxy_rule_group(default_group)?;
+        self.list_proxy_rule_groups()
+    }
+
+    pub fn upsert_proxy_rule_group(
+        &self,
+        mut group: ProxyRuleGroup,
+    ) -> Result<ProxyRuleGroup, String> {
+        let conn = self.conn.lock();
+        let now = Utc::now().timestamp_millis();
+        if group.id.trim().is_empty() {
+            group.id = Uuid::new_v4().to_string();
+        }
+        if group.created_at <= 0 {
+            group.created_at = now;
+        }
+        group.updated_at = now;
+        conn.execute(
+            "INSERT INTO proxy_rule_groups (id, name, enabled, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               enabled = excluded.enabled,
+               sort_order = excluded.sort_order,
+               updated_at = excluded.updated_at",
+            params![
+                group.id,
+                group.name,
+                group.enabled as i32,
+                group.sort_order,
+                group.created_at,
+                group.updated_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(group)
+    }
+
+    pub fn delete_proxy_rule_group(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM proxy_rule_groups WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_proxy_rules(&self, group_id: Option<&str>) -> Result<Vec<ProxyRule>, String> {
+        let conn = self.conn.lock();
+        let sql = if group_id.is_some() {
+            "SELECT id, group_id, name, enabled, sort_order, match_pattern, match_type, methods_json,
+                    rule_kind, map_remote_url, rewrite_host, rewrite_cookie, auto_cors, skip_tls_verify,
+                    header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at
+             FROM proxy_rules WHERE group_id = ?1 ORDER BY sort_order ASC, created_at ASC"
+        } else {
+            "SELECT id, group_id, name, enabled, sort_order, match_pattern, match_type, methods_json,
+                    rule_kind, map_remote_url, rewrite_host, rewrite_cookie, auto_cors, skip_tls_verify,
+                    header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at
+             FROM proxy_rules ORDER BY sort_order ASC, created_at ASC"
+        };
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ProxyRule> {
+            let methods_raw: String = r.get(7)?;
+            let header_ops_raw: String = r.get(14)?;
+            let methods: Vec<String> = serde_json::from_str(&methods_raw).unwrap_or_default();
+            let header_ops: Vec<ProxyHeaderOp> =
+                serde_json::from_str(&header_ops_raw).unwrap_or_default();
+            Ok(ProxyRule {
+                id: r.get(0)?,
+                group_id: r.get(1)?,
+                name: r.get(2)?,
+                enabled: r.get::<_, i32>(3)? != 0,
+                sort_order: r.get(4)?,
+                match_pattern: r.get(5)?,
+                match_type: r.get(6)?,
+                methods,
+                rule_kind: r.get(8)?,
+                map_remote_url: r.get(9)?,
+                rewrite_host: r.get::<_, i32>(10)? != 0,
+                rewrite_cookie: r.get::<_, i32>(11)? != 0,
+                auto_cors: r.get::<_, i32>(12)? != 0,
+                skip_tls_verify: r.get::<_, i32>(13)? != 0,
+                header_ops,
+                mock_status: r.get::<_, i64>(15)?.clamp(100, 599) as u16,
+                mock_content_type: r.get(16)?,
+                mock_body: r.get(17)?,
+                map_local_path: r.get(18)?,
+                created_at: r.get(19)?,
+                updated_at: r.get(20)?,
+            })
+        };
+        let mut out = Vec::new();
+        if let Some(gid) = group_id {
+            let rows = stmt
+                .query_map(params![gid], map_row)
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                out.push(row.map_err(|e| e.to_string())?);
+            }
+        } else {
+            let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
+            for row in rows {
+                out.push(row.map_err(|e| e.to_string())?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_proxy_rule(&self, mut rule: ProxyRule) -> Result<ProxyRule, String> {
+        let conn = self.conn.lock();
+        let now = Utc::now().timestamp_millis();
+        if rule.id.trim().is_empty() {
+            rule.id = Uuid::new_v4().to_string();
+        }
+        if rule.created_at <= 0 {
+            rule.created_at = now;
+        }
+        rule.updated_at = now;
+        let methods_json = serde_json::to_string(&rule.methods).unwrap_or_else(|_| "[]".into());
+        let header_ops_json =
+            serde_json::to_string(&rule.header_ops).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT INTO proxy_rules (
+                id, group_id, name, enabled, sort_order, match_pattern, match_type, methods_json,
+                rule_kind, map_remote_url, rewrite_host, rewrite_cookie, auto_cors, skip_tls_verify,
+                header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+             ON CONFLICT(id) DO UPDATE SET
+               group_id = excluded.group_id,
+               name = excluded.name,
+               enabled = excluded.enabled,
+               sort_order = excluded.sort_order,
+               match_pattern = excluded.match_pattern,
+               match_type = excluded.match_type,
+               methods_json = excluded.methods_json,
+               rule_kind = excluded.rule_kind,
+               map_remote_url = excluded.map_remote_url,
+               rewrite_host = excluded.rewrite_host,
+               rewrite_cookie = excluded.rewrite_cookie,
+               auto_cors = excluded.auto_cors,
+               skip_tls_verify = excluded.skip_tls_verify,
+               header_ops_json = excluded.header_ops_json,
+               mock_status = excluded.mock_status,
+               mock_content_type = excluded.mock_content_type,
+               mock_body = excluded.mock_body,
+               map_local_path = excluded.map_local_path,
+               updated_at = excluded.updated_at",
+            params![
+                rule.id,
+                rule.group_id,
+                rule.name,
+                rule.enabled as i32,
+                rule.sort_order,
+                rule.match_pattern,
+                rule.match_type,
+                methods_json,
+                rule.rule_kind,
+                rule.map_remote_url,
+                rule.rewrite_host as i32,
+                rule.rewrite_cookie as i32,
+                rule.auto_cors as i32,
+                rule.skip_tls_verify as i32,
+                header_ops_json,
+                rule.mock_status as i64,
+                rule.mock_content_type,
+                rule.mock_body,
+                rule.map_local_path,
+                rule.created_at,
+                rule.updated_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(rule)
+    }
+
+    pub fn delete_proxy_rule(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM proxy_rules WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_proxy_filter_config(&self) -> Result<ProxyFilterConfig, String> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM proxy_kv WHERE key = 'filter_config'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str::<ProxyFilterConfig>(&s).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn save_proxy_filter_config(&self, cfg: &ProxyFilterConfig) -> Result<(), String> {
+        let conn = self.conn.lock();
+        let json = serde_json::to_string(cfg).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO proxy_kv (key, value_json) VALUES ('filter_config', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 

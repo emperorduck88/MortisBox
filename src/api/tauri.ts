@@ -15,12 +15,21 @@ import type {
   OcrResult,
   PlatformPermissions,
   ProbedMediaInfo,
+  ProxyBodyPayload,
+  ProxyExchangeDetail,
+  ProxyExchangeSummary,
+  ProxyFilterConfig,
+  ProxyReplayRequest,
+  ProxyRule,
+  ProxyRuleGroup,
+  ProxyStatus,
   QrDecodeResult,
   RecorderSettings,
   RecordingDraft,
   RecordingRegion,
   RecordingState,
   ReminderItem,
+  RunningAppInfo,
   StartRecordingRequest,
   StorageInitStatus,
   StorageSummary,
@@ -345,4 +354,60 @@ export const api = {
   dismissUpdateBadge: () => safeInvoke<UpdateStatus>("dismiss_update_badge"),
   checkForUpdates: () => safeInvoke<UpdateStatus>("check_for_updates"),
   installLatestUpdate: () => safeInvoke<void>("install_latest_update"),
+
+  // Network Proxy & MITM
+  proxyGetStatus: () => safeInvoke<ProxyStatus>("proxy_get_status"),
+  proxyStart: (opts?: {
+    port?: number;
+    allowLan?: boolean;
+    enableSystemProxy?: boolean;
+  }) =>
+    safeInvoke<ProxyStatus>("proxy_start", {
+      port: opts?.port ?? null,
+      allowLan: opts?.allowLan ?? null,
+      enableSystemProxy: opts?.enableSystemProxy ?? null,
+    }),
+  proxyStop: () => safeInvoke<ProxyStatus>("proxy_stop"),
+  proxyToggleSystemProxy: (enabled: boolean) =>
+    safeInvoke<ProxyStatus>("proxy_toggle_system_proxy", { enabled }),
+  proxyEmergencyRestoreSystemProxy: () =>
+    safeInvoke<ProxyStatus>("proxy_emergency_restore_system_proxy"),
+  proxySetPaused: (paused: boolean) =>
+    safeInvoke<ProxyStatus>("proxy_set_paused", { paused }),
+  proxyListExchanges: () =>
+    safeInvoke<ProxyExchangeSummary[]>("proxy_list_exchanges"),
+  proxyGetExchangeDetail: (id: string) =>
+    safeInvoke<ProxyExchangeDetail>("proxy_get_exchange_detail", { id }),
+  proxyLoadBody: (id: string, side: "request" | "response", full = false) =>
+    safeInvoke<ProxyBodyPayload>("proxy_load_body", { id, side, full }),
+  proxySaveBodyToFile: (
+    id: string,
+    side: "request" | "response",
+    targetPath: string
+  ) => safeInvoke<number>("proxy_save_body_to_file", { id, side, targetPath }),
+  proxyClearExchanges: () => safeInvoke<ProxyStatus>("proxy_clear_exchanges"),
+  proxyReplayRequest: (request: ProxyReplayRequest) =>
+    safeInvoke<ProxyExchangeSummary>("proxy_replay_request", { request }),
+  proxyExchangeToNote: (id: string) =>
+    safeInvoke<NoteItem>("proxy_exchange_to_note", { id }),
+  proxyInstallCa: () => safeInvoke<ProxyStatus>("proxy_install_ca"),
+  proxyResetCa: () => safeInvoke<ProxyStatus>("proxy_reset_ca"),
+  proxyListRuleGroups: () =>
+    safeInvoke<ProxyRuleGroup[]>("proxy_list_rule_groups"),
+  proxyUpsertRuleGroup: (group: ProxyRuleGroup) =>
+    safeInvoke<ProxyRuleGroup>("proxy_upsert_rule_group", { group }),
+  proxyDeleteRuleGroup: (id: string) =>
+    safeInvoke<void>("proxy_delete_rule_group", { id }),
+  proxyListRules: (groupId?: string) =>
+    safeInvoke<ProxyRule[]>("proxy_list_rules", { groupId: groupId ?? null }),
+  proxyUpsertRule: (rule: ProxyRule) =>
+    safeInvoke<ProxyRule>("proxy_upsert_rule", { rule }),
+  proxyDeleteRule: (id: string) =>
+    safeInvoke<void>("proxy_delete_rule", { id }),
+  proxyGetFilterConfig: () =>
+    safeInvoke<ProxyFilterConfig>("proxy_get_filter_config"),
+  proxySaveFilterConfig: (config: ProxyFilterConfig) =>
+    safeInvoke<ProxyFilterConfig>("proxy_save_filter_config", { config }),
+  proxyListRunningApps: () =>
+    safeInvoke<RunningAppInfo[]>("proxy_list_running_apps"),
 };

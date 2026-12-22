@@ -411,3 +411,174 @@ pub fn configure_background_command(cmd: &mut std::process::Command) -> &mut std
     }
     cmd
 }
+
+// ==================== Network Proxy Platform Helpers ====================
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MacOsServiceProxyState {
+    pub service: String,
+    pub http_enabled: bool,
+    pub http_server: String,
+    pub http_port: u16,
+    pub https_enabled: bool,
+    pub https_server: String,
+    pub https_port: u16,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemProxySnapshot {
+    pub platform: String,
+    pub enabled: bool,
+    pub server: String,
+    pub override_list: String,
+    #[serde(default)]
+    pub macos_services: Vec<MacOsServiceProxyState>,
+}
+
+pub fn read_system_proxy() -> Result<SystemProxySnapshot, String> {
+    #[cfg(windows)]
+    {
+        windows::proxy::read_system_proxy()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::proxy::read_system_proxy()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Ok(SystemProxySnapshot::default())
+    }
+}
+
+pub fn set_system_proxy(port: u16) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::proxy::set_system_proxy(port)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::proxy::set_system_proxy(port)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = port;
+        Err("System proxy is not supported on this platform".into())
+    }
+}
+
+pub fn restore_system_proxy(snapshot: &SystemProxySnapshot) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::proxy::restore_system_proxy(snapshot)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::proxy::restore_system_proxy(snapshot)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = snapshot;
+        Ok(())
+    }
+}
+
+pub fn is_root_ca_trusted(fingerprint_hex: &str) -> bool {
+    #[cfg(windows)]
+    {
+        windows::proxy::is_root_ca_trusted(fingerprint_hex)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::proxy::is_root_ca_trusted(fingerprint_hex)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = fingerprint_hex;
+        false
+    }
+}
+
+pub fn install_root_ca(cert_path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::proxy::install_root_ca(cert_path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::proxy::install_root_ca(cert_path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = cert_path;
+        Err("CA installation is not supported on this platform".into())
+    }
+}
+
+pub fn uninstall_root_ca() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::proxy::uninstall_root_ca()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::proxy::uninstall_root_ca()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Ok(())
+    }
+}
+
+pub fn lookup_client_app_by_peer(peer: std::net::SocketAddr, proxy_port: u16) -> String {
+    #[cfg(windows)]
+    {
+        windows::proxy::lookup_client_app_by_peer(peer, proxy_port)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::proxy::lookup_client_app_by_peer(peer, proxy_port)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = proxy_port;
+        if peer.ip().is_loopback() {
+            "Local".into()
+        } else {
+            format!("LAN ({})", peer.ip())
+        }
+    }
+}
+
+pub fn list_running_app_names() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        windows::proxy::list_running_app_names()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::proxy::list_running_app_names()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
+/// Zero-packet kernel route probe to find the primary LAN IPv4 address for mobile QR certificate setup.
+pub fn detect_lan_ipv4() -> Option<String> {
+    for probe in ["8.8.8.8:80", "1.1.1.1:80", "192.168.1.1:80", "10.0.0.1:80"] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(probe).is_ok() {
+                if let Ok(std::net::SocketAddr::V4(v4)) = sock.local_addr() {
+                    let ip = *v4.ip();
+                    if !ip.is_loopback() && !ip.is_unspecified() {
+                        return Some(ip.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}

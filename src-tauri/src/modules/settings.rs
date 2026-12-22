@@ -61,6 +61,9 @@ pub fn apply_runtime_settings(app: &AppHandle, settings: &AppSettings) -> Result
         &settings.clipboard,
     );
 
+    // 4.5 Sync proxy runtime (shuts down & frees all RAM/temp files immediately if module disabled)
+    crate::modules::proxy::sync_settings(app, &state, settings.modules.proxy, &settings.proxy);
+
     // 5. Refresh system tray labels & checkmarks (syncs language, screenshot hotkey, and toggles)
     crate::refresh_system_tray(app, settings);
 

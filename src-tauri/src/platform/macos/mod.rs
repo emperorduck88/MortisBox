@@ -1,3 +1,5 @@
+pub mod proxy;
+
 use crate::models::{
     CaptureWindowRect, DisplayInfo, OcrResult, PlatformPermissions, StartRecordingRequest,
 };

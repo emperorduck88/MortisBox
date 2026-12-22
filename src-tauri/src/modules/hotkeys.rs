@@ -84,6 +84,12 @@ pub fn sync_hotkeys(
             hotkeys.open_clipboard.as_str(),
             modules.clipboard,
         ),
+        (
+            "toggleProxy",
+            tr("开启/停止网络代理", "Toggle Network Proxy"),
+            hotkeys.toggle_proxy.as_str(),
+            modules.proxy,
+        ),
     ];
 
     #[cfg(windows)]
@@ -265,6 +271,12 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
             tauri::async_runtime::spawn_blocking(move || {
                 let url = crate::modules::clipboard::get_latest_clipboard_url(&app_clone);
                 crate::open_qrcode_in_main_window(&app_clone, url);
+            });
+        }
+        "toggleProxy" => {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::modules::proxy::toggle_proxy_quick(&app_clone).await;
             });
         }
         _ => {}

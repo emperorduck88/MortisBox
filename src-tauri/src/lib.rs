@@ -233,7 +233,11 @@ async fn clean_folder(app: AppHandle, folder_key: String) -> Result<u64, String>
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
         match folder_key.as_str() {
-            "temp" => state.storage.read().clean_temp_dir(),
+            "temp" => {
+                let res = state.storage.read().clean_temp_dir();
+                modules::proxy::on_temp_dir_cleaned(&state);
+                res
+            }
             "thumbs" => state.storage.read().clean_thumbs_dir(),
             "clipboard" => {
                 let files = state.db().clear_unpinned_clipboard()?;
@@ -656,6 +660,40 @@ fn build_tray_menu(
         settings.hotkeys.paused,
         None::<&str>,
     )?;
+    let proxy_running = modules::proxy::is_proxy_running(&state);
+    let proxy_label = if is_en {
+        if proxy_running {
+            "Network Proxy (Running)"
+        } else {
+            "Network Proxy"
+        }
+    } else if proxy_running {
+        "网络代理（运行中）"
+    } else {
+        "网络代理"
+    };
+    let proxy_item = CheckMenuItem::with_id(
+        app,
+        "tray_toggle_proxy",
+        proxy_label,
+        true,
+        proxy_running,
+        None::<&str>,
+    )?;
+    let restore_net_label = if is_en {
+        "Emergency Restore System Proxy"
+    } else {
+        "紧急恢复系统网络代理"
+    };
+    let restore_net_item = MenuItem::with_id(
+        app,
+        "tray_restore_sysproxy",
+        restore_net_label,
+        true,
+        None::<&str>,
+    )?;
+    let show_restore_net = modules::proxy::is_system_proxy_active(&state)
+        || state.storage.read().proxy_sysproxy_backup_path().exists();
     #[cfg(target_os = "macos")]
     {
         *state.tray_scroll_item.lock() = Some(scroll_item.clone());
@@ -667,58 +705,32 @@ fn build_tray_menu(
         MenuItem::with_id(app, "tray_settings", settings_label, true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "tray_quit", quit_label, true, None::<&str>)?;
 
-    #[cfg(target_os = "macos")]
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open_item,
-            &PredefinedMenuItem::separator(app)?,
-            &shot_item,
-            &rec_item,
-            &PredefinedMenuItem::separator(app)?,
-            &scroll_item,
-            &pause_hk_item,
-            &PredefinedMenuItem::separator(app)?,
-            &open_dir_item,
-            &settings_item,
-            &quit_item,
-        ],
-    )?;
-
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = Vec::new();
+    items.push(&open_item);
+    items.push(&sep1);
+    items.push(&shot_item);
+    items.push(&rec_item);
     #[cfg(windows)]
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open_item,
-            &PredefinedMenuItem::separator(app)?,
-            &shot_item,
-            &rec_item,
-            &deskpin_item,
-            &PredefinedMenuItem::separator(app)?,
-            &pause_hk_item,
-            &PredefinedMenuItem::separator(app)?,
-            &open_dir_item,
-            &settings_item,
-            &quit_item,
-        ],
-    )?;
+    items.push(&deskpin_item);
+    items.push(&sep2);
+    #[cfg(target_os = "macos")]
+    items.push(&scroll_item);
+    if settings.modules.proxy {
+        items.push(&proxy_item);
+        if show_restore_net {
+            items.push(&restore_net_item);
+        }
+    }
+    items.push(&pause_hk_item);
+    items.push(&sep3);
+    items.push(&open_dir_item);
+    items.push(&settings_item);
+    items.push(&quit_item);
 
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open_item,
-            &PredefinedMenuItem::separator(app)?,
-            &shot_item,
-            &rec_item,
-            &PredefinedMenuItem::separator(app)?,
-            &pause_hk_item,
-            &PredefinedMenuItem::separator(app)?,
-            &open_dir_item,
-            &settings_item,
-            &quit_item,
-        ],
-    )?;
+    let menu = Menu::with_items(app, &items)?;
 
     Ok(menu)
 }
@@ -764,6 +776,13 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
             }
             "tray_scroll_reverse" => {
                 modules::hotkeys::dispatch_hotkey_action(app, "toggleScrollReverse");
+            }
+            "tray_toggle_proxy" => {
+                modules::hotkeys::dispatch_hotkey_action(app, "toggleProxy");
+            }
+            "tray_restore_sysproxy" => {
+                let st = app.state::<AppState>();
+                let _ = modules::proxy::proxy_emergency_restore_system_proxy(app.clone(), st);
             }
             "tray_pause_hotkeys" => {
                 let st = app.state::<AppState>();
@@ -816,6 +835,9 @@ fn cleanup_on_exit(app: &AppHandle) {
     platform::shutdown_deskpin();
     platform::stop_system_wake_listener();
     platform::stop_clipboard_listener();
+    if let Some(st) = app.try_state::<AppState>() {
+        modules::proxy::shutdown_proxy_runtime(&st);
+    }
     let (scroll_handle, active_rec) = {
         let st = app.state::<AppState>();
         let s = st.scroll_reverser.lock().take();
@@ -868,6 +890,8 @@ pub fn run() {
             setup_system_tray(handle)?;
 
             let state = app.state::<AppState>();
+            // Fast single-stat check: if a previous crash left system proxy modified, restore it cleanly
+            modules::proxy::recover_crashed_system_proxy_if_needed(&state);
             let settings = state.settings.read().clone();
 
             // Silent autostart: skip creating the main WebView window entirely when launched with --silent
@@ -1069,6 +1093,31 @@ pub fn run() {
             modules::updater::dismiss_update_badge,
             modules::updater::check_for_updates,
             modules::updater::install_latest_update,
+            // Network Proxy & MITM
+            modules::proxy::proxy_get_status,
+            modules::proxy::proxy_start,
+            modules::proxy::proxy_stop,
+            modules::proxy::proxy_toggle_system_proxy,
+            modules::proxy::proxy_emergency_restore_system_proxy,
+            modules::proxy::proxy_set_paused,
+            modules::proxy::proxy_list_exchanges,
+            modules::proxy::proxy_get_exchange_detail,
+            modules::proxy::proxy_load_body,
+            modules::proxy::proxy_save_body_to_file,
+            modules::proxy::proxy_clear_exchanges,
+            modules::proxy::proxy_replay_request,
+            modules::proxy::proxy_exchange_to_note,
+            modules::proxy::proxy_install_ca,
+            modules::proxy::proxy_reset_ca,
+            modules::proxy::proxy_list_rule_groups,
+            modules::proxy::proxy_upsert_rule_group,
+            modules::proxy::proxy_delete_rule_group,
+            modules::proxy::proxy_list_rules,
+            modules::proxy::proxy_upsert_rule,
+            modules::proxy::proxy_delete_rule,
+            modules::proxy::proxy_get_filter_config,
+            modules::proxy::proxy_save_filter_config,
+            modules::proxy::proxy_list_running_apps,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MortisBox")

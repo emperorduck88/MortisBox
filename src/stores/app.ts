@@ -4,6 +4,7 @@ import { api, isTauriEnv, safeListen } from "@/api/tauri";
 import { setLocale } from "@/i18n";
 import type {
   AppSettings,
+  ProxyStatus,
   RecordingState,
   StorageInitStatus,
   TempOrphanItem,
@@ -16,6 +17,7 @@ export type NavTab =
   | "reminders"
   | "media"
   | "qrcode"
+  | "proxy"
   | "storage"
   | "settings";
 
@@ -36,6 +38,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     reminders: true,
     qrcode: true,
     scrollReverse: true,
+    proxy: true,
   },
   hotkeys: {
     screenshot: "F1",
@@ -49,6 +52,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     openClipboard: "",
     openClipboardUrl: "Ctrl+O",
     openQrcode: "Ctrl+Q",
+    toggleProxy: "",
     paused: false,
   },
   clipboard: {
@@ -77,6 +81,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
     customRingtonePath: "",
     soundEnabled: true,
   },
+  proxy: {
+    port: 8888,
+    allowLan: false,
+    decryptHttps: true,
+    autoSystemProxy: true,
+    maxItems: 2000,
+    memoryBodyBudgetMb: 64,
+    inlineBodyLimitKb: 1024,
+    diskBodyLimitMb: 20,
+    diskQuotaMb: 200,
+    upstreamMode: "auto",
+    customUpstream: "",
+  },
 };
 
 export function cloneSettings(source: AppSettings): AppSettings {
@@ -98,6 +115,7 @@ export const useAppStore = defineStore("app", () => {
   const pendingNoteId = ref<string | null>(null);
   const pendingQrUrl = ref<string | null>(null);
   const pendingQrSeq = ref(0);
+  const proxyRunning = ref(false);
   const settings = ref<AppSettings>(cloneSettings(DEFAULT_SETTINGS));
   const storageInit = ref<StorageInitStatus | null>(null);
   const tempOrphans = ref<TempOrphanItem[]>([]);
@@ -201,12 +219,26 @@ export const useAppStore = defineStore("app", () => {
       if (typeof loadedSettings.modules.qrcode !== "boolean") {
         loadedSettings.modules.qrcode = true;
       }
+      if (typeof loadedSettings.modules.proxy !== "boolean") {
+        loadedSettings.modules.proxy = true;
+      }
+      if (typeof loadedSettings.hotkeys.toggleProxy !== "string") {
+        loadedSettings.hotkeys.toggleProxy = "";
+      }
+      if (!loadedSettings.proxy) {
+        loadedSettings.proxy = cloneSettings(DEFAULT_SETTINGS).proxy;
+      }
       settings.value = loadedSettings;
       recordingState.value = recState;
       tempOrphans.value = orphans;
       updateStatus.value = updStatus;
       applyTheme(loadedSettings.theme);
       setLocale(loadedSettings.language);
+      if (loadedSettings.modules.proxy) {
+        api.proxyGetStatus().then((st) => {
+          proxyRunning.value = st.running;
+        }).catch(() => {});
+      }
     } catch {
       // Allow browser preview mode without crashing
       applyTheme(settings.value.theme);
@@ -232,7 +264,25 @@ export const useAppStore = defineStore("app", () => {
       if (typeof updated.modules.qrcode !== "boolean") {
         updated.modules.qrcode = true;
       }
+      if (typeof updated.modules.proxy !== "boolean") {
+        updated.modules.proxy = true;
+      }
+      if (typeof updated.hotkeys.toggleProxy !== "string") {
+        updated.hotkeys.toggleProxy = "";
+      }
+      if (!updated.proxy) {
+        updated.proxy = cloneSettings(DEFAULT_SETTINGS).proxy;
+      }
+      if (!updated.modules.proxy) {
+        proxyRunning.value = false;
+        if (activeTab.value === "proxy") {
+          activeTab.value = "clipboard";
+        }
+      }
       settings.value = updated;
+    });
+    await safeListen<ProxyStatus>("proxy-status-changed", (st) => {
+      proxyRunning.value = st.running;
     });
     await safeListen<RecordingState>("recording-state", (state) => {
       recordingState.value = state;
@@ -320,6 +370,13 @@ export const useAppStore = defineStore("app", () => {
     activeTab.value = "notes";
   }
 
+  function openQrWithUrl(url: string) {
+    if (!settings.value.modules.qrcode) return;
+    pendingQrUrl.value = url;
+    pendingQrSeq.value += 1;
+    activeTab.value = "qrcode";
+  }
+
   return {
     isMacOS,
     isWindows,
@@ -329,6 +386,7 @@ export const useAppStore = defineStore("app", () => {
     pendingNoteId,
     pendingQrUrl,
     pendingQrSeq,
+    proxyRunning,
     settings,
     storageInit,
     tempOrphans,
@@ -339,6 +397,7 @@ export const useAppStore = defineStore("app", () => {
     toggleScrollReverse,
     toggleAlwaysOnTop,
     openNoteById,
+    openQrWithUrl,
     dismissUpdateBadge,
     checkForUpdates,
     installLatestUpdate,

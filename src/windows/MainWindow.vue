@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { api, isTauriEnv } from "@/api/tauri";
@@ -21,6 +21,9 @@ import MediaLibraryView from "@/views/MediaLibraryView.vue";
 import QrCodeView from "@/views/QrCodeView.vue";
 import StorageView from "@/views/StorageView.vue";
 import SettingsView from "@/views/SettingsView.vue";
+
+// Lazy-loaded so disabling the Network Proxy module incurs zero JS/DOM overhead
+const ProxyView = defineAsyncComponent(() => import("@/views/ProxyView.vue"));
 
 const appStore = useAppStore();
 const toast = useToastStore();
@@ -51,6 +54,7 @@ const navItems = computed(() => {
   if (m.reminders) list.push({ key: "reminders", label: t("nav.reminders"), icon: "bell" });
   list.push({ key: "media", label: t("nav.media"), icon: "media" });
   if (m.qrcode) list.push({ key: "qrcode", label: t("nav.qrcode"), icon: "qrcode" });
+  if (m.proxy) list.push({ key: "proxy", label: t("nav.proxy"), icon: "network" });
   return list;
 });
 
@@ -428,7 +432,11 @@ async function copyOcrResult() {
             @click="appStore.activeTab = item.key"
           >
             <AppIcon :name="item.icon" :size="17" />
-            <span>{{ item.label }}</span>
+            <span class="flex-1 text-left truncate">{{ item.label }}</span>
+            <span
+              v-if="item.key === 'proxy' && appStore.proxyRunning"
+              class="w-2 h-2 rounded-full bg-[var(--success)] shrink-0 shadow-[0_0_0_2px_var(--bg-sidebar)]"
+            />
           </button>
         </div>
       </div>
@@ -556,6 +564,10 @@ async function copyOcrResult() {
           @ocr="handleLightboxOcr"
         />
         <QrCodeView v-else-if="appStore.activeTab === 'qrcode'" />
+        <ProxyView
+          v-else-if="appStore.activeTab === 'proxy' && appStore.settings.modules.proxy"
+          @preview="previewMedia = $event"
+        />
         <StorageView v-else-if="appStore.activeTab === 'storage'" />
         <SettingsView v-else-if="appStore.activeTab === 'settings'" />
       </main>

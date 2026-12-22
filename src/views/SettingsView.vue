@@ -147,6 +147,7 @@ async function resetHotkeys() {
       openClipboard: "",
       openClipboardUrl: "Ctrl+O",
       openQrcode: "Ctrl+Q",
+      toggleProxy: "",
       paused: false,
     };
   }
@@ -591,6 +592,13 @@ async function openReleasePage() {
             @update:model-value="commitSettings"
           />
         </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkToggleProxy") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.toggleProxy"
+            @update:model-value="commitSettings"
+          />
+        </div>
       </div>
     </section>
 
@@ -785,6 +793,118 @@ async function openReleasePage() {
           <span>{{ t("settings.modQrcode") }}</span>
           <AppSwitch v-model="appStore.settings.modules.qrcode" @update:model-value="commitSettings" />
         </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modProxy") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.proxy" @update:model-value="commitSettings" />
+        </label>
+      </div>
+    </section>
+
+    <!-- Network Proxy Settings (only rendered when module is enabled) -->
+    <section
+      v-if="appStore.settings.modules.proxy"
+      class="panel-card p-4.5 space-y-3.5"
+    >
+      <div>
+        <h3 class="text-[15px] font-semibold">{{ t("settings.proxySection") }}</h3>
+        <p class="text-[12.5px] text-[var(--text-muted)] mt-0.5">
+          {{ t("settings.proxySectionDesc") }}
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13.5px]">
+        <div class="flex items-center justify-between gap-2">
+          <span>{{ t("settings.proxyPort") }}</span>
+          <input
+            v-model.number="appStore.settings.proxy.port"
+            type="number"
+            min="1024"
+            max="65535"
+            class="w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
+            @change="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span>{{ t("settings.proxyMaxItems") }}</span>
+          <input
+            v-model.number="appStore.settings.proxy.maxItems"
+            type="number"
+            min="100"
+            max="10000"
+            class="w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
+            @change="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span>{{ t("settings.proxyMemBudget") }}</span>
+          <input
+            v-model.number="appStore.settings.proxy.memoryBodyBudgetMb"
+            type="number"
+            min="8"
+            max="512"
+            class="w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
+            @change="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span>{{ t("settings.proxyDiskQuota") }}</span>
+          <input
+            v-model.number="appStore.settings.proxy.diskQuotaMb"
+            type="number"
+            min="20"
+            max="2048"
+            class="w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
+            @change="commitSettings"
+          />
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-4 pt-2 border-t border-[var(--border-subtle)]">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.proxyDecryptHttps") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.proxyDecryptHttpsDesc") }}</div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.proxy.decryptHttps"
+          @update:model-value="commitSettings"
+        />
+      </div>
+
+      <div class="flex items-center justify-between gap-4 pt-2 border-t border-[var(--border-subtle)]">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.proxyAutoSysProxy") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.proxyAutoSysProxyDesc") }}</div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.proxy.autoSystemProxy"
+          @update:model-value="commitSettings"
+        />
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.proxyUpstream") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.proxyUpstreamDesc") }}</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <select
+            v-model="appStore.settings.proxy.upstreamMode"
+            class="h-8.5 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px]"
+            @change="commitSettings"
+          >
+            <option value="auto">{{ t("settings.proxyUpstreamAuto") }}</option>
+            <option value="direct">{{ t("settings.proxyUpstreamDirect") }}</option>
+            <option value="custom">{{ t("settings.proxyUpstreamCustom") }}</option>
+          </select>
+          <input
+            v-if="appStore.settings.proxy.upstreamMode === 'custom'"
+            v-model="appStore.settings.proxy.customUpstream"
+            type="text"
+            placeholder="http://127.0.0.1:7890"
+            class="w-48 h-8.5 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[12.5px] outline-none"
+            @change="commitSettings"
+          />
+        </div>
       </div>
     </section>
 

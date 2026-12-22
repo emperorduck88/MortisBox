@@ -62,6 +62,8 @@ pub struct AppState {
     pub update_status: Mutex<UpdateStatus>,
     /// Release tag whose sidebar red-dot badge has already been dismissed in this session
     pub update_badge_dismissed_tag: Mutex<Option<String>>,
+    /// Lazy-initialized network proxy & MITM runtime (`None` until first started; zero overhead when off)
+    pub proxy: Mutex<Option<crate::modules::proxy::ProxyRuntime>>,
 }
 
 impl AppState {
@@ -95,6 +97,7 @@ impl AppState {
             url_popup_state: Mutex::new(None),
             update_status: Mutex::new(crate::modules::updater::default_update_status()),
             update_badge_dismissed_tag: Mutex::new(None),
+            proxy: Mutex::new(None),
         })
     }
 

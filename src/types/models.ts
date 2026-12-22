@@ -11,6 +11,7 @@ export interface ModuleSwitches {
   reminders: boolean;
   qrcode: boolean;
   scrollReverse: boolean;
+  proxy: boolean;
 }
 
 export interface HotkeySettings {
@@ -26,6 +27,7 @@ export interface HotkeySettings {
   openClipboard: string;
   openClipboardUrl: string;
   openQrcode: string;
+  toggleProxy: string;
   paused: boolean;
 }
 
@@ -66,6 +68,22 @@ export interface ReminderSettings {
   soundEnabled: boolean;
 }
 
+export type ProxyUpstreamMode = "auto" | "direct" | "custom";
+
+export interface ProxySettings {
+  port: number;
+  allowLan: boolean;
+  decryptHttps: boolean;
+  autoSystemProxy: boolean;
+  maxItems: number;
+  memoryBodyBudgetMb: number;
+  inlineBodyLimitKb: number;
+  diskBodyLimitMb: number;
+  diskQuotaMb: number;
+  upstreamMode: ProxyUpstreamMode;
+  customUpstream: string;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   language: LanguageMode;
@@ -80,6 +98,7 @@ export interface AppSettings {
   recorder: RecorderSettings;
   scrollReverse: ScrollReverseSettings;
   reminders: ReminderSettings;
+  proxy: ProxySettings;
 }
 
 export interface StorageInitStatus {
@@ -427,4 +446,163 @@ export interface UpdateStatus {
   downloadUrl: string | null;
   installKind: "windows_portable" | "windows_installer" | "macos_app" | "unsupported";
   lastCheckedAt: number | null;
+}
+
+// ==================== Network Proxy & MITM ====================
+
+export type ProxyBodyState = "empty" | "inline" | "spilled" | "omitted" | "evicted";
+
+export interface ProxyStatus {
+  running: boolean;
+  paused: boolean;
+  port: number;
+  allowLan: boolean;
+  decryptHttps: boolean;
+  lanIp: string | null;
+  certDownloadUrl: string | null;
+  systemProxyEnabled: boolean;
+  caExists: boolean;
+  caTrusted: boolean;
+  caFingerprint: string;
+  caCertPath: string;
+  upstreamEffective: string | null;
+  capturedCount: number;
+  memBodyBytes: number;
+  diskBodyBytes: number;
+  activeRuleCount: number;
+  hasSysproxyBackup: boolean;
+}
+
+export interface ProxyHeaderEntry {
+  name: string;
+  value: string;
+}
+
+export interface ProxyExchangeSummary {
+  id: string;
+  seq: number;
+  startedAt: number;
+  durationMs: number;
+  method: string;
+  scheme: string;
+  host: string;
+  path: string;
+  url: string;
+  status: number;
+  contentType: string;
+  reqSize: number;
+  resSize: number;
+  clientApp: string;
+  clientIp: string;
+  isHttps: boolean;
+  matchedRules: string[];
+  rewrittenUrl: string | null;
+  hasRewrite: boolean;
+  isMocked: boolean;
+  error: string | null;
+  reqBodyState: ProxyBodyState;
+  resBodyState: ProxyBodyState;
+}
+
+export interface ProxyRewriteDiff {
+  originalUrl: string;
+  rewrittenUrl: string;
+  originalReqHeaders: ProxyHeaderEntry[];
+  rewrittenReqHeaders: ProxyHeaderEntry[];
+  originalResHeaders: ProxyHeaderEntry[];
+  rewrittenResHeaders: ProxyHeaderEntry[];
+  matchedRules: string[];
+  isMocked: boolean;
+}
+
+export interface ProxyBodyPayload {
+  state: ProxyBodyState;
+  totalBytes: number;
+  loadedBytes: number;
+  truncated: boolean;
+  isBinary: boolean;
+  isImage: boolean;
+  contentType: string;
+  text: string | null;
+  base64: string | null;
+  spillExpired: boolean;
+}
+
+export interface ProxyExchangeDetail {
+  summary: ProxyExchangeSummary;
+  reqHeaders: ProxyHeaderEntry[];
+  resHeaders: ProxyHeaderEntry[];
+  reqBody: ProxyBodyPayload;
+  resBody: ProxyBodyPayload;
+  diff: ProxyRewriteDiff | null;
+  curlCommand: string;
+}
+
+export interface ProxyRuleGroup {
+  id: string;
+  name: string;
+  enabled: boolean;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProxyHeaderOp {
+  target: "request" | "response";
+  action: "set" | "append" | "remove";
+  name: string;
+  value: string;
+}
+
+export type ProxyRuleKind = "map_remote" | "header" | "mock" | "map_local";
+export type ProxyMatchType = "wildcard" | "regex" | "contains";
+
+export interface ProxyRule {
+  id: string;
+  groupId: string;
+  name: string;
+  enabled: boolean;
+  sortOrder: number;
+  matchPattern: string;
+  matchType: ProxyMatchType;
+  methods: string[];
+  ruleKind: ProxyRuleKind;
+  mapRemoteUrl: string;
+  rewriteHost: boolean;
+  rewriteCookie: boolean;
+  autoCors: boolean;
+  skipTlsVerify: boolean;
+  headerOps: ProxyHeaderOp[];
+  mockStatus: number;
+  mockContentType: string;
+  mockBody: string;
+  mapLocalPath: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ProxyListMode = "all" | "whitelist" | "blacklist";
+
+export interface ProxyFilterConfig {
+  appMode: ProxyListMode;
+  appList: string[];
+  urlMode: ProxyListMode;
+  urlList: string[];
+  builtinPassthroughEnabled: boolean;
+  rulesOverrideFilter: boolean;
+  fullCapturePatterns: string[];
+}
+
+export interface ProxyReplayRequest {
+  method: string;
+  url: string;
+  headers: ProxyHeaderEntry[];
+  bodyText: string | null;
+  forceFullCapture: boolean;
+  skipTlsVerify: boolean;
+}
+
+export interface RunningAppInfo {
+  name: string;
+  seenInProxy: boolean;
 }

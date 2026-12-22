@@ -12,6 +12,8 @@ pub struct ModuleSwitches {
     #[serde(default = "default_true")]
     pub qrcode: bool,
     pub scroll_reverse: bool,
+    #[serde(default = "default_true")]
+    pub proxy: bool,
 }
 
 impl Default for ModuleSwitches {
@@ -25,6 +27,7 @@ impl Default for ModuleSwitches {
             reminders: true,
             qrcode: true,
             scroll_reverse: true,
+            proxy: true,
         }
     }
 }
@@ -73,6 +76,8 @@ pub struct HotkeySettings {
     pub open_clipboard_url: String,
     #[serde(default = "default_open_qrcode_hotkey")]
     pub open_qrcode: String,
+    #[serde(default)]
+    pub toggle_proxy: String,
     pub paused: bool,
 }
 
@@ -90,6 +95,7 @@ impl Default for HotkeySettings {
             open_clipboard: String::new(),
             open_clipboard_url: default_open_clipboard_url_hotkey(),
             open_qrcode: default_open_qrcode_hotkey(),
+            toggle_proxy: String::new(),
             paused: false,
         }
     }
@@ -191,6 +197,74 @@ impl Default for ReminderSettings {
     }
 }
 
+fn default_proxy_port() -> u16 {
+    8888
+}
+fn default_proxy_max_items() -> usize {
+    2000
+}
+fn default_proxy_mem_budget_mb() -> u64 {
+    64
+}
+fn default_proxy_inline_kb() -> u64 {
+    1024
+}
+fn default_proxy_disk_limit_mb() -> u64 {
+    20
+}
+fn default_proxy_disk_quota_mb() -> u64 {
+    200
+}
+fn default_upstream_mode() -> String {
+    "auto".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxySettings {
+    #[serde(default = "default_proxy_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub allow_lan: bool,
+    #[serde(default = "default_true")]
+    pub decrypt_https: bool,
+    #[serde(default = "default_true")]
+    pub auto_system_proxy: bool,
+    #[serde(default = "default_proxy_max_items")]
+    pub max_items: usize,
+    #[serde(default = "default_proxy_mem_budget_mb")]
+    pub memory_body_budget_mb: u64,
+    #[serde(default = "default_proxy_inline_kb")]
+    pub inline_body_limit_kb: u64,
+    #[serde(default = "default_proxy_disk_limit_mb")]
+    pub disk_body_limit_mb: u64,
+    #[serde(default = "default_proxy_disk_quota_mb")]
+    pub disk_quota_mb: u64,
+    /// "auto" (chain original system proxy) | "direct" | "custom"
+    #[serde(default = "default_upstream_mode")]
+    pub upstream_mode: String,
+    #[serde(default)]
+    pub custom_upstream: String,
+}
+
+impl Default for ProxySettings {
+    fn default() -> Self {
+        Self {
+            port: default_proxy_port(),
+            allow_lan: false,
+            decrypt_https: true,
+            auto_system_proxy: true,
+            max_items: default_proxy_max_items(),
+            memory_body_budget_mb: default_proxy_mem_budget_mb(),
+            inline_body_limit_kb: default_proxy_inline_kb(),
+            disk_body_limit_mb: default_proxy_disk_limit_mb(),
+            disk_quota_mb: default_proxy_disk_quota_mb(),
+            upstream_mode: default_upstream_mode(),
+            custom_upstream: String::new(),
+        }
+    }
+}
+
 fn default_language() -> String {
     "zh".into()
 }
@@ -213,6 +287,8 @@ pub struct AppSettings {
     pub recorder: RecorderSettings,
     pub scroll_reverse: ScrollReverseSettings,
     pub reminders: ReminderSettings,
+    #[serde(default)]
+    pub proxy: ProxySettings,
 }
 
 impl Default for AppSettings {
@@ -231,6 +307,7 @@ impl Default for AppSettings {
             recorder: RecorderSettings::default(),
             scroll_reverse: ScrollReverseSettings::default(),
             reminders: ReminderSettings::default(),
+            proxy: ProxySettings::default(),
         }
     }
 }
@@ -703,4 +780,205 @@ pub struct UpdateStatus {
     pub download_url: Option<String>,
     pub install_kind: String,
     pub last_checked_at: Option<i64>,
+}
+
+// ==================== Network Proxy & MITM ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyStatus {
+    pub running: bool,
+    pub paused: bool,
+    pub port: u16,
+    pub allow_lan: bool,
+    pub decrypt_https: bool,
+    pub lan_ip: Option<String>,
+    pub cert_download_url: Option<String>,
+    pub system_proxy_enabled: bool,
+    pub ca_exists: bool,
+    pub ca_trusted: bool,
+    pub ca_fingerprint: String,
+    pub ca_cert_path: String,
+    pub upstream_effective: Option<String>,
+    pub captured_count: usize,
+    pub mem_body_bytes: u64,
+    pub disk_body_bytes: u64,
+    pub active_rule_count: usize,
+    pub has_sysproxy_backup: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyHeaderEntry {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyExchangeSummary {
+    pub id: String,
+    pub seq: u64,
+    pub started_at: i64,
+    pub duration_ms: u64,
+    pub method: String,
+    pub scheme: String,
+    pub host: String,
+    pub path: String,
+    pub url: String,
+    pub status: u16,
+    pub content_type: String,
+    pub req_size: u64,
+    pub res_size: u64,
+    pub client_app: String,
+    pub client_ip: String,
+    pub is_https: bool,
+    pub matched_rules: Vec<String>,
+    pub rewritten_url: Option<String>,
+    pub has_rewrite: bool,
+    pub is_mocked: bool,
+    pub error: Option<String>,
+    /// "empty" | "inline" | "spilled" | "omitted" | "evicted"
+    pub req_body_state: String,
+    pub res_body_state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyRewriteDiff {
+    pub original_url: String,
+    pub rewritten_url: String,
+    pub original_req_headers: Vec<ProxyHeaderEntry>,
+    pub rewritten_req_headers: Vec<ProxyHeaderEntry>,
+    pub original_res_headers: Vec<ProxyHeaderEntry>,
+    pub rewritten_res_headers: Vec<ProxyHeaderEntry>,
+    pub matched_rules: Vec<String>,
+    pub is_mocked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyBodyPayload {
+    /// "empty" | "inline" | "spilled" | "omitted" | "evicted"
+    pub state: String,
+    pub total_bytes: u64,
+    pub loaded_bytes: u64,
+    pub truncated: bool,
+    pub is_binary: bool,
+    pub is_image: bool,
+    pub content_type: String,
+    pub text: Option<String>,
+    pub base64: Option<String>,
+    pub spill_expired: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyExchangeDetail {
+    pub summary: ProxyExchangeSummary,
+    pub req_headers: Vec<ProxyHeaderEntry>,
+    pub res_headers: Vec<ProxyHeaderEntry>,
+    pub req_body: ProxyBodyPayload,
+    pub res_body: ProxyBodyPayload,
+    pub diff: Option<ProxyRewriteDiff>,
+    pub curl_command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyRuleGroup {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub sort_order: i32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyHeaderOp {
+    /// "request" | "response"
+    pub target: String,
+    /// "set" | "append" | "remove"
+    pub action: String,
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyRule {
+    pub id: String,
+    pub group_id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub sort_order: i32,
+    pub match_pattern: String,
+    /// "wildcard" | "regex" | "contains"
+    pub match_type: String,
+    pub methods: Vec<String>,
+    /// "map_remote" | "header" | "mock" | "map_local"
+    pub rule_kind: String,
+    pub map_remote_url: String,
+    pub rewrite_host: bool,
+    pub rewrite_cookie: bool,
+    pub auto_cors: bool,
+    pub skip_tls_verify: bool,
+    pub header_ops: Vec<ProxyHeaderOp>,
+    pub mock_status: u16,
+    pub mock_content_type: String,
+    pub mock_body: String,
+    pub map_local_path: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyFilterConfig {
+    /// "all" | "whitelist" | "blacklist"
+    pub app_mode: String,
+    pub app_list: Vec<String>,
+    /// "all" | "whitelist" | "blacklist"
+    pub url_mode: String,
+    pub url_list: Vec<String>,
+    pub builtin_passthrough_enabled: bool,
+    pub rules_override_filter: bool,
+    pub full_capture_patterns: Vec<String>,
+}
+
+impl Default for ProxyFilterConfig {
+    fn default() -> Self {
+        Self {
+            app_mode: "all".into(),
+            app_list: Vec::new(),
+            url_mode: "all".into(),
+            url_list: Vec::new(),
+            builtin_passthrough_enabled: true,
+            rules_override_filter: true,
+            full_capture_patterns: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyReplayRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<ProxyHeaderEntry>,
+    pub body_text: Option<String>,
+    #[serde(default)]
+    pub force_full_capture: bool,
+    #[serde(default)]
+    pub skip_tls_verify: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningAppInfo {
+    pub name: String,
+    pub seen_in_proxy: bool,
 }

@@ -252,6 +252,18 @@ impl StorageManager {
         self.dir("config").join("settings.json")
     }
 
+    pub fn proxy_config_dir(&self) -> PathBuf {
+        self.dir("config").join("proxy")
+    }
+
+    pub fn proxy_temp_dir(&self) -> PathBuf {
+        self.dir("temp").join("proxy")
+    }
+
+    pub fn proxy_sysproxy_backup_path(&self) -> PathBuf {
+        self.proxy_config_dir().join("sysproxy-backup.json")
+    }
+
     pub fn resolve_media_path(&self, rel: &str) -> Result<PathBuf, String> {
         let trimmed = rel.trim_start_matches('/');
         if let Some(abs_part) = trimmed.strip_prefix("abs:") {
