@@ -1,7 +1,7 @@
 {
   "name": "mortisbox",
   "private": true,
-  "version": "0.6.0-beta.2",
+  "version": "0.6.0",
   "author": "emperorduck",
   "license": "MIT",
   "packageManager": "pnpm@10.18.3",
