@@ -590,10 +590,12 @@ pub fn proxy_load_body(
     let rt = guard
         .as_ref()
         .ok_or_else(|| tr("代理未初始化", "Proxy runtime is not active").to_string())?;
-    rt.ctx
+    let res = rt
+        .ctx
         .store
         .lock()
-        .load_body_on_demand(&id, &side, full.unwrap_or(false))
+        .load_body_on_demand(&id, &side, full.unwrap_or(false));
+    res
 }
 
 #[tauri::command]
@@ -607,10 +609,12 @@ pub fn proxy_save_body_to_file(
     let rt = guard
         .as_ref()
         .ok_or_else(|| tr("代理未初始化", "Proxy runtime is not active").to_string())?;
-    rt.ctx
+    let res = rt
+        .ctx
         .store
         .lock()
-        .save_body_to_path(&id, &side, Path::new(&target_path))
+        .save_body_to_path(&id, &side, Path::new(&target_path));
+    res
 }
 
 #[tauri::command]
@@ -732,7 +736,7 @@ pub fn proxy_exchange_to_note(
         }
     }
 
-    let note = state.db().upsert_note(UpsertNotePayload {
+    let note = state.db().upsert_note(&UpsertNotePayload {
         id: None,
         title,
         content: lines.join("\n"),

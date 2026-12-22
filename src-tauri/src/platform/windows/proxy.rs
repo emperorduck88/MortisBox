@@ -306,7 +306,7 @@ fn find_pid_by_local_port_v4(src_port: u16, dst_port: u16) -> Option<u32> {
         let ret = GetExtendedTcpTable(
             None,
             &mut size,
-            false.into(),
+            false,
             AF_INET.0 as u32,
             TCP_TABLE_OWNER_PID_CONNECTIONS,
             0,
@@ -322,7 +322,7 @@ fn find_pid_by_local_port_v4(src_port: u16, dst_port: u16) -> Option<u32> {
         let ret2 = GetExtendedTcpTable(
             Some(buf.as_mut_ptr() as *mut _),
             &mut size,
-            false.into(),
+            false,
             AF_INET.0 as u32,
             TCP_TABLE_OWNER_PID_CONNECTIONS,
             0,
@@ -358,7 +358,7 @@ fn find_pid_by_local_port_v6(src_port: u16, dst_port: u16) -> Option<u32> {
         let ret = GetExtendedTcpTable(
             None,
             &mut size,
-            false.into(),
+            false,
             AF_INET6.0 as u32,
             TCP_TABLE_OWNER_PID_CONNECTIONS,
             0,
@@ -374,7 +374,7 @@ fn find_pid_by_local_port_v6(src_port: u16, dst_port: u16) -> Option<u32> {
         let ret2 = GetExtendedTcpTable(
             Some(buf.as_mut_ptr() as *mut _),
             &mut size,
-            false.into(),
+            false,
             AF_INET6.0 as u32,
             TCP_TABLE_OWNER_PID_CONNECTIONS,
             0,
