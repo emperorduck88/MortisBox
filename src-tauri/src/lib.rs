@@ -870,16 +870,10 @@ pub fn run() {
             let state = app.state::<AppState>();
             let settings = state.settings.read().clone();
 
-            // Silent autostart: destroy initial main WebView window immediately if launched with --silent
+            // Silent autostart: skip creating the main WebView window entirely when launched with --silent
             let launched_silent = std::env::args().any(|a| a == "--silent");
-            if launched_silent && settings.silent_startup {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.destroy();
-                }
-            } else if let Some(win) = app.get_webview_window("main") {
-                let _ = win.set_always_on_top(settings.always_on_top);
-                let _ = win.show();
-                let _ = win.set_focus();
+            if !(launched_silent && settings.silent_startup) {
+                let _ = build_main_window(handle);
             }
 
             // Apply initial runtime hooks (scroll reverse, F1 screenshot hotkey, autostart)

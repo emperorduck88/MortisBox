@@ -11,24 +11,7 @@
   },
   "app": {
     "macOSPrivateApi": true,
-    "windows": [
-      {
-        "label": "main",
-        "title": "MortisBox",
-        "width": 980,
-        "height": 640,
-        "minWidth": 800,
-        "minHeight": 520,
-        "decorations": false,
-        "shadow": true,
-        "resizable": true,
-        "center": true,
-        "visible": true,
-        "browserAcceleratorKeys": false,
-        "zoomHotkeysEnabled": false,
-        "devtools": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }
