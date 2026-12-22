@@ -248,7 +248,7 @@ async function togglePaused() {
                   </span>
                 </div>
                 <div class="text-[12.5px] text-[var(--text-muted)]">
-                  {{ formatBytes(item.byteSize) }} · {{ t("clipboard.imageHint") }}
+                  {{ formatBytes(item.byteSize) }}
                 </div>
               </div>
             </div>
