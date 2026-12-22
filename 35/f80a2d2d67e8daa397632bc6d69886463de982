@@ -1,0 +1,23 @@
+src-tauri/src/modules/proxy/ca.rs
+  s_1e4aba74c38217::t_6ea7f7a07c6d04 67
+src-tauri/src/platform/windows/proxy.rs
+  s_1e4aba74c38217::t_6ea7f7a07c6d04 309,325,361,377
+src-tauri/src/modules/proxy/mod.rs
+  s_1e4aba74c38217::t_6ea7f7a07c6d04 593-594,597-598,612-613,616-617,739
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "35f80a2d2d67e8daa397632bc6d69886463de982",
+  "prompts": {},
+  "sessions": {
+    "s_1e4aba74c38217": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-043b816c-c23b-46c9-895b-9aa28dfebf34",
+        "model": "unknown"
+      },
+      "human_author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
