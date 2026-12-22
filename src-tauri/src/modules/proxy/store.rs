@@ -542,7 +542,7 @@ pub fn decompress_bytes(raw: &[u8], content_encoding: &str) -> Vec<u8> {
             return out;
         }
     } else if enc.contains("br") {
-        let mut decoder = brotli::Decompressor::new(raw, 4096);
+        let mut decoder = brotli_decompressor::Decompressor::new(raw, 4096);
         let mut out = Vec::new();
         if decoder.read_to_end(&mut out).is_ok() {
             return out;

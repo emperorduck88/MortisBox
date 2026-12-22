@@ -231,9 +231,87 @@ jobs:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           releaseDraft: ${{ needs.create-release.outputs.release_id != '' }}
           uploadUpdaterJson: false
-          uploadWorkflowArtifacts: ${{ needs.create-release.outputs.release_id == '' }}
+          uploadWorkflowArtifacts: ${{ !matrix.is_macos && needs.create-release.outputs.release_id == '' }}
           retryAttempts: 2
           args: ${{ matrix.tauri_args }}
+
+      - name: Recompress macOS DMG with LZFSE (ULFO)
+        if: matrix.is_macos
+        id: macos_dmg
+        shell: bash
+        run: |
+          shopt -s nullglob
+          dmgs=(src-tauri/target/${{ matrix.rust_target }}/release/bundle/dmg/*.dmg)
+          if [ ${#dmgs[@]} -eq 0 ]; then
+            echo "::warning::No DMG found to recompress"
+            exit 0
+          fi
+          dmg="${dmgs[0]}"
+          orig_sz=$(stat -f%z "$dmg")
+          tmp="${RUNNER_TEMP}/recompressed.dmg"
+          rm -f "$tmp"
+          hdiutil convert "$dmg" -format ULFO -ov -o "$tmp"
+          new_sz=$(stat -f%z "$tmp")
+          echo "DMG size: ${orig_sz} -> ${new_sz} bytes"
+          if [ "$new_sz" -lt "$orig_sz" ]; then
+            mv -f "$tmp" "$dmg"
+            echo "replaced=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -f "$tmp"
+            echo "replaced=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "dmg_name=$(basename "$dmg")" >> "$GITHUB_OUTPUT"
+          echo "dmg_path=$dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Replace macOS DMG release asset with ULFO build
+        if: matrix.is_macos && steps.macos_dmg.outputs.replaced == 'true' && needs.create-release.outputs.release_id != ''
+        uses: actions/github-script@v8
+        env:
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          DMG_NAME: ${{ steps.macos_dmg.outputs.dmg_name }}
+          DMG_PATH: ${{ steps.macos_dmg.outputs.dmg_path }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const { owner, repo } = context.repo;
+            const release_id = Number(process.env.RELEASE_ID);
+            const name = process.env.DMG_NAME;
+            const data = fs.readFileSync(process.env.DMG_PATH);
+
+            const { data: assets } = await github.rest.repos.listReleaseAssets({
+              owner,
+              repo,
+              release_id,
+              per_page: 100,
+            });
+            const existing = assets.find((a) => a.name === name);
+            if (existing) {
+              await github.rest.repos.deleteReleaseAsset({
+                owner,
+                repo,
+                asset_id: existing.id,
+              });
+            }
+
+            await github.rest.repos.uploadReleaseAsset({
+              owner,
+              repo,
+              release_id,
+              name,
+              data,
+              headers: {
+                'content-type': 'application/octet-stream',
+                'content-length': data.length,
+              },
+            });
+            core.info(`Replaced ${name} with ULFO DMG on release #${release_id}`);
+
+      - name: Upload macOS DMG workflow artifact
+        if: matrix.is_macos && steps.macos_dmg.outputs.dmg_path != '' && needs.create-release.outputs.release_id == ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-${{ matrix.rust_target }}-dmg
+          path: ${{ steps.macos_dmg.outputs.dmg_path }}
 
       - name: Package Windows portable zip
         if: matrix.is_windows
@@ -258,7 +336,14 @@ jobs:
           $zipName = "MortisBox_${version}_x64-portable.zip"
           $zipPath = Join-Path $env:RUNNER_TEMP $zipName
           if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-          Compress-Archive -Path $portableExe -DestinationPath $zipPath -CompressionLevel Optimal
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            7z a -tzip -mx=9 $zipPath $portableExe | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              throw "7z failed with exit code $LASTEXITCODE"
+            }
+          } else {
+            Compress-Archive -Path $portableExe -DestinationPath $zipPath -CompressionLevel Optimal
+          }
 
           "exe_path=$portableExe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
