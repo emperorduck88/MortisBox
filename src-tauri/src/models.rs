@@ -808,6 +808,12 @@ pub struct UpdateStatus {
     pub checking: bool,
     pub updating: bool,
     pub download_percent: f32,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub download_speed_bps: u64,
     pub stage: String,
     pub error_message: Option<String>,
     pub release_url: String,

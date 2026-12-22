@@ -229,6 +229,22 @@ async function handleInstallUpdate() {
   }
 }
 
+function formatUpdateDownloadDetail(): string {
+  const dl = appStore.updateStatus.downloadedBytes ?? 0;
+  const total = appStore.updateStatus.totalBytes ?? 0;
+  const speed = appStore.updateStatus.downloadSpeedBps ?? 0;
+  const parts: string[] = [];
+  if (total > 0) {
+    parts.push(`${formatBytes(dl)} / ${formatBytes(total)}`);
+  } else if (dl > 0) {
+    parts.push(formatBytes(dl));
+  }
+  if (speed > 0) {
+    parts.push(`${formatBytes(speed)}/s`);
+  }
+  return parts.join(" · ");
+}
+
 async function openReleasePage() {
   try {
     await api.openUrlInBrowser(appStore.updateStatus.releaseUrl);
@@ -287,9 +303,14 @@ async function openReleasePage() {
             </template>
             <template v-else-if="appStore.updateStatus.stage === 'downloading'">
               {{
-                t("settings.updateDownloading", {
-                  pct: Math.round(appStore.updateStatus.downloadPercent),
-                })
+                formatUpdateDownloadDetail()
+                  ? t("settings.updateDownloadingDetail", {
+                      pct: Math.round(appStore.updateStatus.downloadPercent),
+                      detail: formatUpdateDownloadDetail(),
+                    })
+                  : t("settings.updateDownloading", {
+                      pct: Math.round(appStore.updateStatus.downloadPercent),
+                    })
               }}
             </template>
             <template v-else-if="appStore.updateStatus.stage === 'extracting'">

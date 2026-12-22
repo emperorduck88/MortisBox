@@ -449,6 +449,9 @@ export interface UpdateStatus {
   checking: boolean;
   updating: boolean;
   downloadPercent: number;
+  downloadedBytes?: number;
+  totalBytes?: number | null;
+  downloadSpeedBps?: number;
   stage: UpdateStage;
   errorMessage: string | null;
   releaseUrl: string;

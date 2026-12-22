@@ -1,11 +1,14 @@
 use crate::models::UpdateStatus;
 use crate::state::{tr, AppState};
 use chrono::Utc;
+use parking_lot::Mutex;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
@@ -13,6 +16,105 @@ use uuid::Uuid;
 const REPO_SLUG: &str = "emperorduck88/MortisBox";
 const LATEST_RELEASE_PAGE: &str = "https://github.com/emperorduck88/MortisBox/releases/latest";
 const RELEASES_ATOM_FEED: &str = "https://github.com/emperorduck88/MortisBox/releases.atom";
+const PARALLEL_DOWNLOAD_MIN_BYTES: u64 = 512 * 1024;
+const PARALLEL_DOWNLOAD_CHUNKS: usize = 4;
+const DOWNLOAD_RETRY_ATTEMPTS: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SelfProxyBypass {
+    UseSystemProxy,
+    BypassToDirect,
+    BypassToUpstream(String),
+}
+
+struct CachedUpdaterClients {
+    bypass: SelfProxyBypass,
+    no_redirect: reqwest::Client,
+    follow_redirect: reqwest::Client,
+}
+
+static UPDATER_CLIENTS: OnceLock<Mutex<Option<CachedUpdaterClients>>> = OnceLock::new();
+
+fn resolve_self_proxy_bypass(app: &AppHandle) -> SelfProxyBypass {
+    let state = app.state::<AppState>();
+    let guard = state.proxy.lock();
+    if let Some(rt) = guard.as_ref() {
+        // Avoid routing self-update traffic through MortisBox's own local MITM capture proxy
+        if rt.system_proxy_enabled && rt.server.is_some() {
+            return match rt.ctx.upstream_url.read().clone() {
+                Some(upstream) if !upstream.trim().is_empty() => {
+                    SelfProxyBypass::BypassToUpstream(upstream)
+                }
+                _ => SelfProxyBypass::BypassToDirect,
+            };
+        }
+    }
+    SelfProxyBypass::UseSystemProxy
+}
+
+fn build_reqwest_client(
+    bypass: &SelfProxyBypass,
+    redirect: reqwest::redirect::Policy,
+    connect_timeout: Duration,
+    timeout: Duration,
+    pool_max_idle: usize,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(redirect)
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(pool_max_idle)
+        .connect_timeout(connect_timeout)
+        .timeout(timeout)
+        .user_agent(format!("MortisBox/{}", current_app_version()));
+
+    match bypass {
+        SelfProxyBypass::UseSystemProxy => {}
+        SelfProxyBypass::BypassToDirect => {
+            builder = builder.no_proxy();
+        }
+        SelfProxyBypass::BypassToUpstream(upstream) => {
+            builder = builder.no_proxy();
+            if let Ok(proxy) = reqwest::Proxy::all(upstream) {
+                builder = builder.proxy(proxy);
+            }
+        }
+    }
+
+    builder.build().map_err(|e| e.to_string())
+}
+
+fn get_updater_clients(app: &AppHandle) -> Result<(reqwest::Client, reqwest::Client), String> {
+    let bypass = resolve_self_proxy_bypass(app);
+    let cache = UPDATER_CLIENTS.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock();
+    if let Some(existing) = guard.as_ref() {
+        if existing.bypass == bypass {
+            return Ok((existing.no_redirect.clone(), existing.follow_redirect.clone()));
+        }
+    }
+
+    let no_redirect = build_reqwest_client(
+        &bypass,
+        reqwest::redirect::Policy::none(),
+        Duration::from_secs(8),
+        Duration::from_secs(12),
+        2,
+    )?;
+    let follow_redirect = build_reqwest_client(
+        &bypass,
+        reqwest::redirect::Policy::limited(10),
+        Duration::from_secs(12),
+        Duration::from_secs(300),
+        6,
+    )?;
+
+    *guard = Some(CachedUpdaterClients {
+        bypass,
+        no_redirect: no_redirect.clone(),
+        follow_redirect: follow_redirect.clone(),
+    });
+    Ok((no_redirect, follow_redirect))
+}
 
 pub fn current_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -28,6 +130,9 @@ pub fn default_update_status() -> UpdateStatus {
         checking: false,
         updating: false,
         download_percent: 0.0,
+        downloaded_bytes: 0,
+        total_bytes: None,
+        download_speed_bps: 0,
         stage: "idle".to_string(),
         error_message: None,
         release_url: LATEST_RELEASE_PAGE.to_string(),
@@ -221,15 +326,7 @@ fn parse_highest_tag_from_atom(xml: &str) -> Option<String> {
 }
 
 /// Resolve the latest release tag via GitHub's web 302 redirect (zero API calls, no 60/hr rate limit).
-async fn fetch_latest_release_tag() -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(12))
-        .user_agent(format!("MortisBox/{}", current_app_version()))
-        .build()
-        .map_err(|e| e.to_string())?;
-
+async fn fetch_latest_release_tag(client: &reqwest::Client) -> Result<String, String> {
     // Try lightweight HEAD first; fall back to GET (still no redirect) if a proxy blocks HEAD
     let resp = match client.head(LATEST_RELEASE_PAGE).send().await {
         Ok(r) if r.headers().contains_key(reqwest::header::LOCATION) => r,
@@ -259,16 +356,13 @@ async fn fetch_latest_release_tag() -> Result<String, String> {
 
 /// Resolve the highest published release tag including pre-releases/betas via GitHub's public Atom feed
 /// (zero REST API calls, no 60/hr anonymous rate limit).
-async fn fetch_latest_prerelease_tag() -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(12))
-        .user_agent(format!("MortisBox/{}", current_app_version()))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let resp = client
+async fn fetch_latest_prerelease_tag(
+    follow_client: &reqwest::Client,
+    no_redirect_client: &reqwest::Client,
+) -> Result<String, String> {
+    let resp = follow_client
         .get(RELEASES_ATOM_FEED)
+        .timeout(Duration::from_secs(12))
         .send()
         .await
         .map_err(|e| format!("{}: {e}", tr("无法连接 GitHub 检查更新", "Failed to reach GitHub")))?;
@@ -282,7 +376,7 @@ async fn fetch_latest_prerelease_tag() -> Result<String, String> {
     }
 
     // Fallback to stable latest redirect if Atom feed is unavailable
-    fetch_latest_release_tag().await
+    fetch_latest_release_tag(no_redirect_client).await
 }
 
 enum AssetAvailability {
@@ -292,7 +386,12 @@ enum AssetAvailability {
 }
 
 async fn probe_asset_url(client: &reqwest::Client, url: &str) -> Option<bool> {
-    let resp = client.head(url).send().await.ok()?;
+    let resp = client
+        .head(url)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
     let status = resp.status();
     if status.is_success() || status.is_redirection() {
         return Some(true);
@@ -304,27 +403,21 @@ async fn probe_asset_url(client: &reqwest::Client, url: &str) -> Option<bool> {
     None
 }
 
-async fn resolve_available_download_url(tag: &str, install_kind: &str) -> AssetAvailability {
+async fn resolve_available_download_url(
+    client: &reqwest::Client,
+    tag: &str,
+    install_kind: &str,
+) -> AssetAvailability {
     let Some(primary) = build_download_url(tag, install_kind) else {
         return AssetAvailability::Unsupported;
     };
     let fallback = build_fallback_download_url(tag, install_kind);
 
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(6))
-        .timeout(Duration::from_secs(8))
-        .user_agent(format!("MortisBox/{}", current_app_version()))
-        .build()
-    else {
-        return AssetAvailability::Ready(primary);
-    };
-
-    match probe_asset_url(&client, &primary).await {
+    match probe_asset_url(client, &primary).await {
         Some(true) => AssetAvailability::Ready(primary),
         Some(false) => {
             if let Some(fb) = fallback {
-                match probe_asset_url(&client, &fb).await {
+                match probe_asset_url(client, &fb).await {
                     Some(true) => AssetAvailability::Ready(fb),
                     Some(false) => AssetAvailability::Building,
                     None => AssetAvailability::Ready(primary),
@@ -364,11 +457,12 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
         emit_update_status(app, &snapshot);
     }
 
+    let (no_redirect_client, follow_redirect_client) = get_updater_clients(app)?;
     let include_prerelease = state.settings.read().include_prerelease;
     let result = if include_prerelease {
-        fetch_latest_prerelease_tag().await
+        fetch_latest_prerelease_tag(&follow_redirect_client, &no_redirect_client).await
     } else {
-        fetch_latest_release_tag().await
+        fetch_latest_release_tag(&no_redirect_client).await
     };
 
     let install_kind = detect_install_kind().to_string();
@@ -377,7 +471,7 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
         Ok(tag) => {
             let latest_ver = tag.trim_start_matches(['v', 'V']);
             if is_newer_version(&current_ver, latest_ver) {
-                Some(resolve_available_download_url(tag, &install_kind).await)
+                Some(resolve_available_download_url(&no_redirect_client, tag, &install_kind).await)
             } else {
                 None
             }
@@ -467,64 +561,388 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
     }
 }
 
+fn compute_byte_ranges(total_len: u64, chunks: usize) -> Vec<(u64, u64)> {
+    if total_len == 0 || chunks <= 1 {
+        return if total_len == 0 {
+            Vec::new()
+        } else {
+            vec![(0, total_len - 1)]
+        };
+    }
+    let chunk_count = chunks.min(total_len as usize);
+    let base = total_len / chunk_count as u64;
+    let rem = total_len % chunk_count as u64;
+    let mut ranges = Vec::with_capacity(chunk_count);
+    let mut start = 0u64;
+    for i in 0..chunk_count {
+        let len = base + if (i as u64) < rem { 1 } else { 0 };
+        let end = start + len - 1;
+        ranges.push((start, end));
+        start = end + 1;
+    }
+    ranges
+}
+
+fn emit_download_progress(
+    app: &AppHandle,
+    downloaded: u64,
+    total: Option<u64>,
+    started_at: Instant,
+    force: bool,
+    last_emit: &mut Instant,
+    last_pct: &mut f32,
+) {
+    let pct = match total {
+        Some(t) if t > 0 => ((downloaded as f64 / t as f64) * 100.0).min(100.0) as f32,
+        _ => 0.0,
+    };
+    if !force && last_emit.elapsed() < Duration::from_millis(120) && (pct - *last_pct).abs() < 1.5 {
+        return;
+    }
+    *last_emit = Instant::now();
+    *last_pct = pct;
+    let elapsed_secs = started_at.elapsed().as_secs_f64();
+    let speed_bps = if elapsed_secs >= 0.15 {
+        (downloaded as f64 / elapsed_secs).round().max(0.0) as u64
+    } else {
+        0
+    };
+    let state = app.state::<AppState>();
+    let snapshot = {
+        let mut st = state.update_status.lock();
+        st.download_percent = pct;
+        st.downloaded_bytes = downloaded;
+        st.total_bytes = total;
+        st.download_speed_bps = speed_bps;
+        st.clone()
+    };
+    emit_update_status(app, &snapshot);
+}
+
+struct CdnProbe {
+    final_url: String,
+    total_bytes: Option<u64>,
+    supports_range: bool,
+}
+
+async fn probe_cdn_download_target(client: &reqwest::Client, url: &str) -> Option<CdnProbe> {
+    let resp = client
+        .head(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let final_url = resp.url().to_string();
+    let total_bytes = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| n > 0);
+    let supports_range = resp
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("bytes"))
+        .unwrap_or(false);
+    Some(CdnProbe {
+        final_url,
+        total_bytes,
+        supports_range,
+    })
+}
+
+struct ParallelDownloadCtx {
+    app: AppHandle,
+    client: reqwest::Client,
+    url: String,
+    total: u64,
+    started_at: Instant,
+    progress_counter: AtomicU64,
+    progress_state: Mutex<(Instant, f32)>,
+}
+
+async fn download_range_part(
+    ctx: &ParallelDownloadCtx,
+    part_path: &Path,
+    start: u64,
+    end: u64,
+) -> Result<(), String> {
+    let expected_len = end - start + 1;
+    let range_header = format!("bytes={start}-{end}");
+    let mut last_err = String::new();
+
+    for attempt in 0..DOWNLOAD_RETRY_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(350 * attempt as u64)).await;
+        }
+        let mut added: u64 = 0;
+        let res: Result<(), String> = async {
+            let mut resp = ctx
+                .client
+                .get(&ctx.url)
+                .header(reqwest::header::RANGE, &range_header)
+                .send()
+                .await
+                .map_err(|e| format!("{}: {e}", tr("下载更新包失败", "Failed to download update")))?;
+
+            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                return Err(format!("range_unsupported: HTTP {}", resp.status().as_u16()));
+            }
+
+            let mut file = File::create(part_path).map_err(|e| e.to_string())?;
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("{}: {e}", tr("下载中断", "Download interrupted")))?
+            {
+                file.write_all(&chunk).map_err(|e| e.to_string())?;
+                let len = chunk.len() as u64;
+                added += len;
+                let total_dl = ctx.progress_counter.fetch_add(len, Ordering::Relaxed) + len;
+                let (mut last_emit, mut last_pct) = *ctx.progress_state.lock();
+                if last_emit.elapsed() >= Duration::from_millis(120) {
+                    emit_download_progress(
+                        &ctx.app,
+                        total_dl,
+                        Some(ctx.total),
+                        ctx.started_at,
+                        false,
+                        &mut last_emit,
+                        &mut last_pct,
+                    );
+                    *ctx.progress_state.lock() = (last_emit, last_pct);
+                }
+            }
+            file.flush().map_err(|e| e.to_string())?;
+            if added != expected_len {
+                return Err(format!(
+                    "{} ({added}/{expected_len})",
+                    tr("分片大小不匹配", "Range chunk size mismatch")
+                ));
+            }
+            Ok(())
+        }
+        .await;
+
+        match res {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if added > 0 {
+                    ctx.progress_counter.fetch_sub(added, Ordering::Relaxed);
+                }
+                let _ = fs::remove_file(part_path);
+                if err.starts_with("range_unsupported:") {
+                    return Err(err);
+                }
+                last_err = err;
+            }
+        }
+    }
+
+    Err(last_err)
+}
+
+async fn download_parallel_ranges(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    total: u64,
+    started_at: Instant,
+) -> Result<u64, String> {
+    let ranges = compute_byte_ranges(total, PARALLEL_DOWNLOAD_CHUNKS);
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let part_paths: Vec<std::path::PathBuf> = (0..ranges.len())
+        .map(|i| parent.join(format!("update.part.{i}")))
+        .collect();
+
+    let ctx = Arc::new(ParallelDownloadCtx {
+        app: app.clone(),
+        client: client.clone(),
+        url: url.to_string(),
+        total,
+        started_at,
+        progress_counter: AtomicU64::new(0),
+        progress_state: Mutex::new((Instant::now(), -1.0f32)),
+    });
+
+    let mut handles = Vec::with_capacity(ranges.len());
+    for (idx, (start, end)) in ranges.into_iter().enumerate() {
+        let ctx_c = Arc::clone(&ctx);
+        let part_c = part_paths[idx].clone();
+        handles.push(tauri::async_runtime::spawn(async move {
+            download_range_part(&ctx_c, &part_c, start, end).await
+        }));
+    }
+
+    let mut first_err: Option<String> = None;
+    for handle in handles {
+        match handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    if let Some(err) = first_err {
+        for p in &part_paths {
+            let _ = fs::remove_file(p);
+        }
+        return Err(err);
+    }
+
+    let mut out = File::create(dest).map_err(|e| e.to_string())?;
+    let mut assembled = 0u64;
+    for p in &part_paths {
+        let mut part = File::open(p).map_err(|e| e.to_string())?;
+        assembled += std::io::copy(&mut part, &mut out).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(p);
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    if assembled != total {
+        return Err(tr(
+            "下载的更新包不完整或无效",
+            "Downloaded update package appears incomplete or invalid",
+        )
+        .to_string());
+    }
+    Ok(assembled)
+}
+
+async fn download_single_stream(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    started_at: Instant,
+) -> Result<(u64, Option<u64>), String> {
+    let mut last_err = String::new();
+
+    for attempt in 0..DOWNLOAD_RETRY_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
+        }
+
+        let res: Result<(u64, Option<u64>), String> = async {
+            let mut resp = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("{}: {e}", tr("下载更新包失败", "Failed to download update")))?;
+
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "{} (HTTP {})",
+                    tr("下载更新包失败", "Failed to download update"),
+                    resp.status().as_u16()
+                ));
+            }
+
+            let total = resp.content_length().filter(|&n| n > 0);
+            let mut file = File::create(dest).map_err(|e| e.to_string())?;
+            let mut downloaded: u64 = 0;
+            let mut last_emit = Instant::now();
+            let mut last_pct: f32 = -1.0;
+
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("{}: {e}", tr("下载中断", "Download interrupted")))?
+            {
+                file.write_all(&chunk).map_err(|e| e.to_string())?;
+                downloaded += chunk.len() as u64;
+                emit_download_progress(
+                    app,
+                    downloaded,
+                    total,
+                    started_at,
+                    false,
+                    &mut last_emit,
+                    &mut last_pct,
+                );
+            }
+
+            file.flush().map_err(|e| e.to_string())?;
+            if let Some(t) = total {
+                if downloaded != t {
+                    return Err(tr(
+                        "下载的更新包不完整或无效",
+                        "Downloaded update package appears incomplete or invalid",
+                    )
+                    .to_string());
+                }
+            }
+            Ok((downloaded, total))
+        }
+        .await;
+
+        match res {
+            Ok(ok) => return Ok(ok),
+            Err(err) => {
+                let _ = fs::remove_file(dest);
+                if err.contains("HTTP 404") {
+                    return Err(err);
+                }
+                last_err = err;
+            }
+        }
+    }
+
+    Err(last_err)
+}
+
 async fn download_to_file_with_progress(
     app: &AppHandle,
     url: &str,
     dest: &Path,
 ) -> Result<u64, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(300))
-        .user_agent(format!("MortisBox/{}", current_app_version()))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let (_, client) = get_updater_clients(app)?;
+    let started_at = Instant::now();
 
-    let mut resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("{}: {e}", tr("下载更新包失败", "Failed to download update")))?;
-
-    if !resp.status().is_success() {
-        return Err(format!(
-            "{} (HTTP {})",
-            tr("下载更新包失败", "Failed to download update"),
-            resp.status().as_u16()
-        ));
-    }
-
-    let total = resp.content_length();
-    let mut file = File::create(dest).map_err(|e| e.to_string())?;
-    let mut downloaded: u64 = 0;
-    let mut last_emit = Instant::now();
-    let mut last_pct: f32 = -1.0;
-
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("{}: {e}", tr("下载中断", "Download interrupted")))?
-    {
-        file.write_all(&chunk).map_err(|e| e.to_string())?;
-        downloaded += chunk.len() as u64;
-
-        let pct = match total {
-            Some(t) if t > 0 => ((downloaded as f64 / t as f64) * 100.0).min(100.0) as f32,
-            _ => 0.0,
-        };
-        if last_emit.elapsed() >= Duration::from_millis(120) || (pct - last_pct).abs() >= 1.5 {
-            last_emit = Instant::now();
-            last_pct = pct;
-            let state = app.state::<AppState>();
-            let snapshot = {
-                let mut st = state.update_status.lock();
-                st.download_percent = pct;
-                st.clone()
-            };
-            emit_update_status(app, &snapshot);
+    let (downloaded, total) = if let Some(probe) = probe_cdn_download_target(&client, url).await {
+        if probe.supports_range {
+            if let Some(total_bytes) = probe
+                .total_bytes
+                .filter(|&n| n >= PARALLEL_DOWNLOAD_MIN_BYTES)
+            {
+                match download_parallel_ranges(
+                    app,
+                    &client,
+                    &probe.final_url,
+                    dest,
+                    total_bytes,
+                    started_at,
+                )
+                .await
+                {
+                    Ok(bytes) => (bytes, Some(total_bytes)),
+                    Err(_) => {
+                        download_single_stream(app, &client, &probe.final_url, dest, started_at)
+                            .await?
+                    }
+                }
+            } else {
+                download_single_stream(app, &client, &probe.final_url, dest, started_at).await?
+            }
+        } else {
+            download_single_stream(app, &client, &probe.final_url, dest, started_at).await?
         }
-    }
+    } else {
+        download_single_stream(app, &client, url, dest, started_at).await?
+    };
 
-    file.flush().map_err(|e| e.to_string())?;
     if downloaded < 100 * 1024 {
         return Err(tr(
             "下载的更新包不完整或无效",
@@ -533,13 +951,17 @@ async fn download_to_file_with_progress(
         .to_string());
     }
 
-    let state = app.state::<AppState>();
-    let snapshot = {
-        let mut st = state.update_status.lock();
-        st.download_percent = 100.0;
-        st.clone()
-    };
-    emit_update_status(app, &snapshot);
+    let mut last_emit = Instant::now();
+    let mut last_pct = 0.0;
+    emit_download_progress(
+        app,
+        downloaded,
+        total.or(Some(downloaded)),
+        started_at,
+        true,
+        &mut last_emit,
+        &mut last_pct,
+    );
 
     Ok(downloaded)
 }
@@ -854,6 +1276,9 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
         let mut st = state.update_status.lock();
         st.updating = true;
         st.download_percent = 0.0;
+        st.downloaded_bytes = 0;
+        st.total_bytes = None;
+        st.download_speed_bps = 0;
         st.stage = "downloading".to_string();
         st.error_message = None;
         let snapshot = st.clone();
@@ -970,6 +1395,9 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
             let mut st = state.update_status.lock();
             st.updating = false;
             st.download_percent = 0.0;
+            st.downloaded_bytes = 0;
+            st.total_bytes = None;
+            st.download_speed_bps = 0;
             st.stage = "error".to_string();
             st.error_message = Some(err.clone());
             let snapshot = st.clone();
@@ -983,7 +1411,7 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_download_url, build_fallback_download_url, is_newer_version,
+        build_download_url, build_fallback_download_url, compute_byte_ranges, is_newer_version,
         parse_highest_tag_from_atom, parse_tag_from_location,
     };
 
@@ -1052,5 +1480,16 @@ mod tests {
             parse_highest_tag_from_atom(sample),
             Some("v0.5.7-beta.2".into())
         );
+    }
+
+    #[test]
+    fn computes_contiguous_byte_ranges_covering_full_payload() {
+        assert_eq!(
+            compute_byte_ranges(10, 4),
+            vec![(0, 2), (3, 5), (6, 7), (8, 9)]
+        );
+        assert_eq!(compute_byte_ranges(100, 1), vec![(0, 99)]);
+        assert_eq!(compute_byte_ranges(3, 4), vec![(0, 0), (1, 1), (2, 2)]);
+        assert!(compute_byte_ranges(0, 4).is_empty());
     }
 }
