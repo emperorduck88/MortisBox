@@ -1,0 +1,34 @@
+src-tauri/src/models.rs
+  s_748eac0569c069::t_69b20e1d4178d9 275-302,316-317,338,1019-1045
+src/stores/app.ts
+  s_748eac0569c069::t_008055611b22c9 12,15-45,66,261-263,312,376,384-405,468
+src/styles/main.css
+  s_748eac0569c069::t_008055611b22c9 169-174
+src/api/tauri.ts
+  s_748eac0569c069::t_008055611b22c9 38,137-138
+src-tauri/src/lib.rs
+  s_748eac0569c069::t_69b20e1d4178d9 1012
+src-tauri/src/modules/settings.rs
+  s_748eac0569c069::t_69b20e1d4178d9 11,14-16,113,175-191
+src/types/models.ts
+  s_748eac0569c069::t_008055611b22c9 4-10,104
+src/windows/MainWindow.vue
+  s_748eac0569c069::t_c6170c3499c73b 2-10,15-19,22,61-67,69-86,89-490,524-528,856-859,861,863,865-867,869-874,884-886,888-898,902,908-911,913-935
+  s_748eac0569c069::t_a97514e1177ec4 868,875-883,912
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "83f9b16d21cf06542a2023a326fe15c73d6b0785",
+  "prompts": {},
+  "sessions": {
+    "s_748eac0569c069": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-a6020671-9658-4c62-a2ff-8d9a1df3c30f",
+        "model": "unknown"
+      },
+      "human_author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
