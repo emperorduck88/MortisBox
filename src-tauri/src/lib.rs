@@ -1009,6 +1009,7 @@ pub fn run() {
             modules::settings::get_settings,
             modules::settings::save_settings,
             modules::settings::save_recorder_settings,
+            modules::settings::save_workspace_order,
             modules::settings::reset_default_hotkeys,
             modules::settings::toggle_scroll_reverse,
             modules::hotkeys::set_hotkeys_suspended,

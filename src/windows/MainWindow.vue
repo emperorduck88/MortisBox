@@ -1,13 +1,25 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { api, isTauriEnv } from "@/api/tauri";
 import { useI18n } from "@/i18n";
-import { cloneSettings, useAppStore, type NavTab } from "@/stores/app";
+import {
+  cloneSettings,
+  normalizeWorkspaceOrder,
+  useAppStore,
+} from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { formatBytes, formatDuration } from "@/utils/format";
-import type { NoteItem, TempOrphanItem } from "@/types/models";
+import type { NoteItem, TempOrphanItem, WorkspaceNavTab } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppModal from "@/components/ui/AppModal.vue";
@@ -46,17 +58,435 @@ const recordHotkeyLabel = computed(
     ""
 );
 
-const navItems = computed(() => {
+interface WorkspaceNavEntry {
+  key: WorkspaceNavTab;
+  label: string;
+  icon: string;
+}
+
+const navItems = computed<WorkspaceNavEntry[]>(() => {
   const m = appStore.settings.modules;
-  const list: Array<{ key: NavTab; label: string; icon: string }> = [];
-  if (m.clipboard) list.push({ key: "clipboard", label: t("nav.clipboard"), icon: "clipboard" });
-  if (m.notes) list.push({ key: "notes", label: t("nav.notes"), icon: "note" });
-  if (m.reminders) list.push({ key: "reminders", label: t("nav.reminders"), icon: "bell" });
-  list.push({ key: "media", label: t("nav.media"), icon: "media" });
-  if (m.qrcode) list.push({ key: "qrcode", label: t("nav.qrcode"), icon: "qrcode" });
-  if (m.proxy) list.push({ key: "proxy", label: t("nav.proxy"), icon: "network" });
-  return list;
+  const defs: Record<
+    WorkspaceNavTab,
+    { label: string; icon: string; enabled: boolean }
+  > = {
+    clipboard: { label: t("nav.clipboard"), icon: "clipboard", enabled: m.clipboard },
+    notes: { label: t("nav.notes"), icon: "note", enabled: m.notes },
+    reminders: { label: t("nav.reminders"), icon: "bell", enabled: m.reminders },
+    media: { label: t("nav.media"), icon: "media", enabled: true },
+    qrcode: { label: t("nav.qrcode"), icon: "qrcode", enabled: m.qrcode },
+    proxy: { label: t("nav.proxy"), icon: "network", enabled: m.proxy },
+  };
+  return normalizeWorkspaceOrder(appStore.settings.workspaceOrder)
+    .filter((key) => defs[key].enabled)
+    .map((key) => ({
+      key,
+      label: defs[key].label,
+      icon: defs[key].icon,
+    }));
 });
+
+interface NavDragState {
+  key: WorkspaceNavTab;
+  label: string;
+  icon: string;
+  isActive: boolean;
+  fromIndex: number;
+  targetIndex: number;
+  rowPitch: number;
+  floatLeft: number;
+  floatTop: number;
+  floatWidth: number;
+  floatHeight: number;
+  canceledOutside: boolean;
+}
+
+interface PendingNavDrag {
+  item: WorkspaceNavEntry;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  fromIndex: number;
+  visibleKeys: WorkspaceNavTab[];
+  itemMidYs: number[];
+  rowPitch: number;
+  itemTop: number;
+  itemLeft: number;
+  itemWidth: number;
+  itemHeight: number;
+  listTop: number;
+  listBottom: number;
+  listLeft: number;
+  listRight: number;
+  lastClientX: number;
+  lastClientY: number;
+  measured: boolean;
+}
+
+const DRAG_THRESHOLD_PX = 5;
+const DRAG_CANCEL_MARGIN_X = 120;
+const DRAG_AUTOSCROLL_EDGE_PX = 24;
+
+const navListEl = ref<HTMLElement | null>(null);
+const navButtonEls = new Map<WorkspaceNavTab, HTMLButtonElement>();
+const navDrag = ref<NavDragState | null>(null);
+let pendingNavDrag: PendingNavDrag | null = null;
+let navAutoScrollRaf: number | null = null;
+let suppressNextNavClick = false;
+let suppressClickTimer: number | null = null;
+
+function setNavButtonRef(key: WorkspaceNavTab, el: unknown) {
+  if (el instanceof HTMLButtonElement) {
+    navButtonEls.set(key, el);
+  } else {
+    navButtonEls.delete(key);
+  }
+}
+
+function buildNextWorkspaceOrder(
+  visibleKeys: readonly WorkspaceNavTab[],
+  fromIndex: number,
+  toIndex: number
+): WorkspaceNavTab[] {
+  const fullOrder = normalizeWorkspaceOrder(appStore.settings.workspaceOrder);
+  const movedKey = visibleKeys[fromIndex];
+  if (!movedKey || fromIndex === toIndex) return fullOrder;
+
+  const withoutMoved = fullOrder.filter((k) => k !== movedKey);
+  const visibleWithoutMoved = visibleKeys.filter((k) => k !== movedKey);
+
+  if (toIndex >= visibleWithoutMoved.length) {
+    const lastVisible = visibleWithoutMoved[visibleWithoutMoved.length - 1];
+    const insertAt = lastVisible
+      ? withoutMoved.indexOf(lastVisible) + 1
+      : withoutMoved.length;
+    withoutMoved.splice(insertAt, 0, movedKey);
+  } else {
+    const anchorKey = visibleWithoutMoved[toIndex];
+    const insertAt = withoutMoved.indexOf(anchorKey);
+    withoutMoved.splice(insertAt >= 0 ? insertAt : withoutMoved.length, 0, movedKey);
+  }
+  return withoutMoved;
+}
+
+async function commitWorkspaceReorder(nextOrder: WorkspaceNavTab[]) {
+  try {
+    await appStore.reorderWorkspaceTabs(nextOrder);
+  } catch (err) {
+    toast.error(t("settings.saveFailed", { err: String(err) }));
+  }
+}
+
+function stopNavAutoScroll() {
+  if (navAutoScrollRaf !== null) {
+    cancelAnimationFrame(navAutoScrollRaf);
+    navAutoScrollRaf = null;
+  }
+}
+
+function updateNavDragFromPointer(clientX: number, clientY: number) {
+  const pending = pendingNavDrag;
+  const drag = navDrag.value;
+  const listEl = navListEl.value;
+  if (!pending || !drag || !listEl) return;
+
+  pending.lastClientX = clientX;
+  pending.lastClientY = clientY;
+
+  const canceledOutside =
+    clientX < pending.listLeft - DRAG_CANCEL_MARGIN_X ||
+    clientX > pending.listRight + DRAG_CANCEL_MARGIN_X;
+
+  const pointerContentY = clientY - pending.listTop + listEl.scrollTop;
+  let target = pending.fromIndex;
+  if (!canceledOutside) {
+    for (let i = 0; i < pending.itemMidYs.length; i++) {
+      if (i < pending.fromIndex && pointerContentY < pending.itemMidYs[i]) {
+        target = i;
+        break;
+      }
+      if (i > pending.fromIndex && pointerContentY > pending.itemMidYs[i]) {
+        target = i;
+      }
+    }
+  }
+
+  const rawTop = pending.itemTop + (clientY - pending.startY);
+  const minTop = pending.listTop - 4;
+  const maxTop = pending.listBottom - pending.itemHeight + 4;
+  drag.floatTop = Math.max(minTop, Math.min(maxTop, rawTop));
+  drag.targetIndex = target;
+  drag.canceledOutside = canceledOutside;
+}
+
+function stepNavAutoScroll() {
+  navAutoScrollRaf = null;
+  const pending = pendingNavDrag;
+  const drag = navDrag.value;
+  const listEl = navListEl.value;
+  if (!pending || !drag || !listEl) return;
+  if (listEl.scrollHeight <= listEl.clientHeight) return;
+
+  let delta = 0;
+  if (pending.lastClientY < pending.listTop + DRAG_AUTOSCROLL_EDGE_PX) {
+    const ratio =
+      (pending.listTop + DRAG_AUTOSCROLL_EDGE_PX - pending.lastClientY) /
+      DRAG_AUTOSCROLL_EDGE_PX;
+    delta = -Math.max(2, Math.min(10, Math.round(ratio * 8)));
+  } else if (pending.lastClientY > pending.listBottom - DRAG_AUTOSCROLL_EDGE_PX) {
+    const ratio =
+      (pending.lastClientY - (pending.listBottom - DRAG_AUTOSCROLL_EDGE_PX)) /
+      DRAG_AUTOSCROLL_EDGE_PX;
+    delta = Math.max(2, Math.min(10, Math.round(ratio * 8)));
+  }
+
+  if (delta !== 0) {
+    const prevScroll = listEl.scrollTop;
+    listEl.scrollTop += delta;
+    if (listEl.scrollTop !== prevScroll) {
+      updateNavDragFromPointer(pending.lastClientX, pending.lastClientY);
+    }
+    navAutoScrollRaf = requestAnimationFrame(stepNavAutoScroll);
+  }
+}
+
+function cleanupNavDrag() {
+  stopNavAutoScroll();
+  pendingNavDrag = null;
+  navDrag.value = null;
+  document.documentElement.classList.remove("nav-dragging");
+  window.removeEventListener("pointermove", onNavPointerMove);
+  window.removeEventListener("pointerup", onNavPointerUp);
+  window.removeEventListener("pointercancel", onNavPointerCancel);
+  window.removeEventListener("keydown", onNavDragKeyDown);
+  window.removeEventListener("blur", onNavPointerCancel);
+}
+
+function activateNavDrag(e: PointerEvent) {
+  const pending = pendingNavDrag;
+  const listEl = navListEl.value;
+  if (!pending || !listEl) return false;
+
+  const listRect = listEl.getBoundingClientRect();
+  const rects: DOMRect[] = [];
+  for (const key of pending.visibleKeys) {
+    const btn = navButtonEls.get(key);
+    if (!btn) return false;
+    rects.push(btn.getBoundingClientRect());
+  }
+  const sourceRect = rects[pending.fromIndex];
+  if (!sourceRect) return false;
+
+  pending.itemMidYs = rects.map(
+    (r) => r.top - listRect.top + listEl.scrollTop + r.height / 2
+  );
+  pending.rowPitch =
+    rects.length >= 2 ? rects[1].top - rects[0].top : sourceRect.height + 4;
+  pending.itemTop = sourceRect.top;
+  pending.itemLeft = sourceRect.left;
+  pending.itemWidth = sourceRect.width;
+  pending.itemHeight = sourceRect.height;
+  pending.listTop = listRect.top;
+  pending.listBottom = listRect.bottom;
+  pending.listLeft = listRect.left;
+  pending.listRight = listRect.right;
+  pending.measured = true;
+
+  document.documentElement.classList.add("nav-dragging");
+  navDrag.value = {
+    key: pending.item.key,
+    label: pending.item.label,
+    icon: pending.item.icon,
+    isActive: appStore.activeTab === pending.item.key,
+    fromIndex: pending.fromIndex,
+    targetIndex: pending.fromIndex,
+    rowPitch: pending.rowPitch,
+    floatLeft: sourceRect.left,
+    floatTop: sourceRect.top,
+    floatWidth: sourceRect.width,
+    floatHeight: sourceRect.height,
+    canceledOutside: false,
+  };
+  updateNavDragFromPointer(e.clientX, e.clientY);
+  return true;
+}
+
+function onNavPointerDown(
+  e: PointerEvent,
+  item: WorkspaceNavEntry,
+  index: number
+) {
+  if (e.button !== 0 || navItems.value.length <= 1) return;
+  cleanupNavDrag();
+  pendingNavDrag = {
+    item,
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    fromIndex: index,
+    visibleKeys: navItems.value.map((x) => x.key),
+    itemMidYs: [],
+    rowPitch: 40,
+    itemTop: 0,
+    itemLeft: 0,
+    itemWidth: 0,
+    itemHeight: 0,
+    listTop: 0,
+    listBottom: 0,
+    listLeft: 0,
+    listRight: 0,
+    lastClientX: e.clientX,
+    lastClientY: e.clientY,
+    measured: false,
+  };
+  window.addEventListener("pointermove", onNavPointerMove);
+  window.addEventListener("pointerup", onNavPointerUp);
+  window.addEventListener("pointercancel", onNavPointerCancel);
+  window.addEventListener("keydown", onNavDragKeyDown);
+  window.addEventListener("blur", onNavPointerCancel);
+}
+
+function onNavPointerMove(e: PointerEvent) {
+  const pending = pendingNavDrag;
+  if (!pending || e.pointerId !== pending.pointerId) return;
+
+  if (!pending.measured) {
+    if (Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY) < DRAG_THRESHOLD_PX) {
+      return;
+    }
+    if (!activateNavDrag(e)) {
+      cleanupNavDrag();
+      return;
+    }
+  } else {
+    updateNavDragFromPointer(e.clientX, e.clientY);
+  }
+
+  const listEl = navListEl.value;
+  if (
+    listEl &&
+    listEl.scrollHeight > listEl.clientHeight &&
+    (e.clientY < pending.listTop + DRAG_AUTOSCROLL_EDGE_PX ||
+      e.clientY > pending.listBottom - DRAG_AUTOSCROLL_EDGE_PX)
+  ) {
+    if (navAutoScrollRaf === null) {
+      navAutoScrollRaf = requestAnimationFrame(stepNavAutoScroll);
+    }
+  } else {
+    stopNavAutoScroll();
+  }
+}
+
+function onNavPointerUp(e: PointerEvent) {
+  const pending = pendingNavDrag;
+  if (!pending || e.pointerId !== pending.pointerId) return;
+  const drag = navDrag.value;
+  if (drag) {
+    suppressNextNavClick = true;
+    if (suppressClickTimer !== null) window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = window.setTimeout(() => {
+      suppressNextNavClick = false;
+      suppressClickTimer = null;
+    }, 0);
+    const { fromIndex, targetIndex, canceledOutside } = drag;
+    const visibleKeys = pending.visibleKeys;
+    cleanupNavDrag();
+    if (!canceledOutside && targetIndex !== fromIndex) {
+      const nextOrder = buildNextWorkspaceOrder(visibleKeys, fromIndex, targetIndex);
+      void commitWorkspaceReorder(nextOrder);
+    }
+    return;
+  }
+  cleanupNavDrag();
+}
+
+function onNavPointerCancel() {
+  if (navDrag.value) {
+    suppressNextNavClick = true;
+    if (suppressClickTimer !== null) window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = window.setTimeout(() => {
+      suppressNextNavClick = false;
+      suppressClickTimer = null;
+    }, 0);
+  }
+  cleanupNavDrag();
+}
+
+function onNavDragKeyDown(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    onNavPointerCancel();
+  }
+}
+
+function onNavItemClick(key: WorkspaceNavTab) {
+  if (suppressNextNavClick) {
+    suppressNextNavClick = false;
+    return;
+  }
+  appStore.activeTab = key;
+}
+
+function onNavItemKeyDown(e: KeyboardEvent, key: WorkspaceNavTab, index: number) {
+  if (
+    !e.altKey ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.shiftKey ||
+    (e.key !== "ArrowUp" && e.key !== "ArrowDown")
+  ) {
+    return;
+  }
+  const delta = e.key === "ArrowUp" ? -1 : 1;
+  const targetIndex = index + delta;
+  if (targetIndex < 0 || targetIndex >= navItems.value.length) return;
+  e.preventDefault();
+  const visibleKeys = navItems.value.map((x) => x.key);
+  const nextOrder = buildNextWorkspaceOrder(visibleKeys, index, targetIndex);
+  void commitWorkspaceReorder(nextOrder);
+  void nextTick(() => {
+    navButtonEls.get(key)?.focus();
+  });
+}
+
+function getNavItemStyle(index: number): Record<string, string> | undefined {
+  const drag = navDrag.value;
+  if (!drag) return undefined;
+  if (index === drag.fromIndex) {
+    const offset = (drag.targetIndex - drag.fromIndex) * drag.rowPitch;
+    return {
+      transform: `translate3d(0, ${offset}px, 0)`,
+      transition: "transform 160ms cubic-bezier(0.2, 0, 0, 1)",
+    };
+  }
+  let offset = 0;
+  if (
+    drag.fromIndex < drag.targetIndex &&
+    index > drag.fromIndex &&
+    index <= drag.targetIndex
+  ) {
+    offset = -drag.rowPitch;
+  } else if (
+    drag.fromIndex > drag.targetIndex &&
+    index >= drag.targetIndex &&
+    index < drag.fromIndex
+  ) {
+    offset = drag.rowPitch;
+  }
+  return {
+    transform: `translate3d(0, ${offset}px, 0)`,
+    transition: "transform 160ms cubic-bezier(0.2, 0, 0, 1)",
+  };
+}
+
+watch(
+  () => navItems.value.map((x) => x.key).join(","),
+  () => {
+    if (navDrag.value) {
+      cleanupNavDrag();
+    }
+  }
+);
 
 const isLightActive = computed(() => {
   if (appStore.settings.theme === "light") return true;
@@ -91,6 +521,11 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   unlistenResize?.();
+  cleanupNavDrag();
+  if (suppressClickTimer !== null) {
+    window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = null;
+  }
 });
 
 async function minimizeWindow() {
@@ -418,28 +853,85 @@ async function copyOcrResult() {
         <div class="shrink-0 px-2 pb-1.5 text-[11.5px] font-semibold tracking-wide text-[var(--text-muted)]">
           {{ t("nav.workspace") }}
         </div>
-        <div class="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5 -mr-0.5">
+        <div
+          ref="navListEl"
+          class="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5 -mr-0.5"
+        >
           <button
-            v-for="item in navItems"
+            v-for="(item, index) in navItems"
             :key="item.key"
+            :ref="(el) => setNavButtonRef(item.key, el)"
             type="button"
-            class="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[14px] transition-colors cursor-pointer"
-            :class="
-              appStore.activeTab === item.key
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] font-medium'
-            "
-            @click="appStore.activeTab = item.key"
+            class="group w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[14px] transition-colors cursor-pointer"
+            :class="[
+              navDrag?.key === item.key
+                ? 'bg-[var(--accent-soft)]/25 pointer-events-none'
+                : appStore.activeTab === item.key
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                  : navDrag
+                    ? 'text-[var(--text-secondary)] font-medium'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] font-medium',
+            ]"
+            :style="[
+              getNavItemStyle(index),
+              navDrag?.key === item.key
+                ? {
+                    outline: '1px dashed color-mix(in srgb, var(--accent) 45%, transparent)',
+                    outlineOffset: '-1px',
+                  }
+                : undefined,
+            ]"
+            @pointerdown="onNavPointerDown($event, item, index)"
+            @click="onNavItemClick(item.key)"
+            @keydown="onNavItemKeyDown($event, item.key, index)"
           >
-            <AppIcon :name="item.icon" :size="17" />
-            <span class="flex-1 text-left truncate">{{ item.label }}</span>
+            <AppIcon
+              :name="item.icon"
+              :size="17"
+              :class="navDrag?.key === item.key ? 'opacity-0' : ''"
+            />
+            <span
+              class="flex-1 text-left truncate"
+              :class="navDrag?.key === item.key ? 'opacity-0' : ''"
+            >
+              {{ item.label }}
+            </span>
             <span
               v-if="item.key === 'proxy' && appStore.proxyRunning"
               class="w-2 h-2 rounded-full bg-[var(--success)] shrink-0 shadow-[0_0_0_2px_var(--bg-sidebar)]"
+              :class="navDrag?.key === item.key ? 'opacity-0' : ''"
             />
           </button>
         </div>
       </div>
+
+      <!-- Floating dragged workspace item preview -->
+      <Teleport to="body">
+        <div
+          v-if="navDrag"
+          class="fixed z-50 pointer-events-none flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[14px] ring-1 ring-inset ring-[var(--accent)]/45 bg-[var(--bg-surface)] transition-opacity duration-100"
+          :class="[
+            navDrag.isActive
+              ? 'text-[var(--accent)] font-semibold'
+              : 'text-[var(--text-primary)] font-medium',
+            navDrag.canceledOutside ? 'opacity-55' : 'opacity-100',
+          ]"
+          :style="{
+            left: `${navDrag.floatLeft}px`,
+            top: `${navDrag.floatTop}px`,
+            width: `${navDrag.floatWidth}px`,
+            height: `${navDrag.floatHeight}px`,
+            boxShadow: 'var(--shadow-popover)',
+          }"
+        >
+          <AppIcon :name="navDrag.icon" :size="17" />
+          <span class="flex-1 text-left truncate">{{ navDrag.label }}</span>
+          <span
+            v-if="navDrag.key === 'proxy' && appStore.proxyRunning"
+            class="w-2 h-2 rounded-full bg-[var(--success)] shrink-0 shadow-[0_0_0_2px_var(--bg-surface)]"
+          />
+        </div>
+      </Teleport>
 
       <!-- Bottom System Navigation -->
       <div class="shrink-0 space-y-1 pt-2.5 mt-2 border-t border-[var(--border-subtle)]">

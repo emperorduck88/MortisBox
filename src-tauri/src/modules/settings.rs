@@ -8,10 +8,12 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
 pub fn load_settings_from_disk(path: &Path) -> AppSettings {
-    fs::read_to_string(path)
+    let mut loaded = fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    loaded.workspace_order = crate::models::normalize_workspace_order(&loaded.workspace_order);
+    loaded
 }
 
 pub fn write_settings_to_disk(path: &Path, settings: &AppSettings) -> Result<(), String> {
@@ -108,6 +110,7 @@ pub async fn save_settings(
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
     settings.clipboard.max_items = settings.clipboard.max_items.clamp(1, 50);
+    settings.workspace_order = crate::models::normalize_workspace_order(&settings.workspace_order);
     let path = state.storage.read().settings_path();
     write_settings_to_disk(&path, &settings)?;
     *state.settings.write() = settings.clone();
@@ -167,6 +170,23 @@ pub fn save_recorder_settings(
     *state.settings.write() = next.clone();
     let _ = app.emit("settings-changed", &next);
     Ok(())
+}
+
+/// Lightweight update for sidebar workspace tab order (avoids re-registering hotkeys or restarting proxy).
+#[tauri::command]
+pub fn save_workspace_order(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    workspace_order: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let normalized = crate::models::normalize_workspace_order(&workspace_order);
+    let mut next = state.settings.read().clone();
+    next.workspace_order = normalized.clone();
+    let path = state.storage.read().settings_path();
+    write_settings_to_disk(&path, &next)?;
+    *state.settings.write() = next.clone();
+    let _ = app.emit("settings-changed", &next);
+    Ok(normalized)
 }
 
 #[tauri::command]

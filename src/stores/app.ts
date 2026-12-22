@@ -9,17 +9,40 @@ import type {
   StorageInitStatus,
   TempOrphanItem,
   UpdateStatus,
+  WorkspaceNavTab,
 } from "@/types/models";
 
-export type NavTab =
-  | "clipboard"
-  | "notes"
-  | "reminders"
-  | "media"
-  | "qrcode"
-  | "proxy"
-  | "storage"
-  | "settings";
+export type NavTab = WorkspaceNavTab | "storage" | "settings";
+
+export const DEFAULT_WORKSPACE_ORDER: readonly WorkspaceNavTab[] = [
+  "clipboard",
+  "notes",
+  "reminders",
+  "media",
+  "qrcode",
+  "proxy",
+];
+
+const WORKSPACE_TAB_SET = new Set<string>(DEFAULT_WORKSPACE_ORDER);
+
+export function normalizeWorkspaceOrder(
+  order?: readonly string[] | null
+): WorkspaceNavTab[] {
+  const result: WorkspaceNavTab[] = [];
+  if (Array.isArray(order)) {
+    for (const key of order) {
+      if (WORKSPACE_TAB_SET.has(key) && !result.includes(key as WorkspaceNavTab)) {
+        result.push(key as WorkspaceNavTab);
+      }
+    }
+  }
+  for (const key of DEFAULT_WORKSPACE_ORDER) {
+    if (!result.includes(key)) {
+      result.push(key);
+    }
+  }
+  return result;
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
@@ -40,6 +63,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     scrollReverse: true,
     proxy: true,
   },
+  workspaceOrder: [...DEFAULT_WORKSPACE_ORDER],
   hotkeys: {
     screenshot: "F1",
     toggleMainWindow: "F3",
@@ -234,6 +258,9 @@ export const useAppStore = defineStore("app", () => {
       if (typeof loadedSettings.proxy.showProcessName !== "boolean") {
         loadedSettings.proxy.showProcessName = false;
       }
+      loadedSettings.workspaceOrder = normalizeWorkspaceOrder(
+        loadedSettings.workspaceOrder
+      );
       settings.value = loadedSettings;
       recordingState.value = recState;
       tempOrphans.value = orphans;
@@ -282,6 +309,7 @@ export const useAppStore = defineStore("app", () => {
       if (typeof updated.proxy.showProcessName !== "boolean") {
         updated.proxy.showProcessName = false;
       }
+      updated.workspaceOrder = normalizeWorkspaceOrder(updated.workspaceOrder);
       if (!updated.modules.proxy) {
         proxyRunning.value = false;
         if (activeTab.value === "proxy") {
@@ -345,11 +373,34 @@ export const useAppStore = defineStore("app", () => {
 
   async function updateSettings(next: AppSettings) {
     const plain = cloneSettings(next);
+    plain.workspaceOrder = normalizeWorkspaceOrder(plain.workspaceOrder);
     settings.value = plain;
     if (!isTauriEnv()) {
       return;
     }
     settings.value = await api.saveSettings(plain);
+  }
+
+  async function reorderWorkspaceTabs(nextOrder: WorkspaceNavTab[]) {
+    const prev = normalizeWorkspaceOrder(settings.value.workspaceOrder);
+    const normalized = normalizeWorkspaceOrder(nextOrder);
+    if (
+      prev.length === normalized.length &&
+      prev.every((key, i) => key === normalized[i])
+    ) {
+      return;
+    }
+    settings.value.workspaceOrder = normalized;
+    if (!isTauriEnv()) {
+      return;
+    }
+    try {
+      const confirmed = await api.saveWorkspaceOrder(normalized);
+      settings.value.workspaceOrder = normalizeWorkspaceOrder(confirmed);
+    } catch (err) {
+      settings.value.workspaceOrder = prev;
+      throw err;
+    }
   }
 
   async function toggleScrollReverse() {
@@ -414,6 +465,7 @@ export const useAppStore = defineStore("app", () => {
     updateStatus,
     bootstrap,
     updateSettings,
+    reorderWorkspaceTabs,
     toggleScrollReverse,
     toggleAlwaysOnTop,
     openNoteById,

@@ -166,6 +166,12 @@ body,
   user-select: text;
 }
 
+.nav-dragging,
+.nav-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
 input[type="datetime-local"],
 input[type="date"],
 input[type="time"],

@@ -35,6 +35,7 @@ import type {
   StorageSummary,
   TempOrphanItem,
   UpdateStatus,
+  WorkspaceNavTab,
 } from "@/types/models";
 
 export const isTauriEnv = (): boolean =>
@@ -133,6 +134,8 @@ export const api = {
     safeInvoke<AppSettings>("save_settings", { settings }),
   saveRecorderSettings: (recorder: RecorderSettings) =>
     safeInvoke<void>("save_recorder_settings", { recorder }),
+  saveWorkspaceOrder: (workspaceOrder: WorkspaceNavTab[]) =>
+    safeInvoke<WorkspaceNavTab[]>("save_workspace_order", { workspaceOrder }),
   resetDefaultHotkeys: () =>
     safeInvoke<AppSettings>("reset_default_hotkeys"),
   toggleScrollReverse: (enabled?: boolean) =>

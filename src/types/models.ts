@@ -1,6 +1,13 @@
 export type ThemeMode = "dark" | "light" | "system";
 export type LanguageMode = "zh" | "en";
 export type BuiltinRingtone = "crystal" | "marimba" | "pulse" | "zen" | "custom";
+export type WorkspaceNavTab =
+  | "clipboard"
+  | "notes"
+  | "reminders"
+  | "media"
+  | "qrcode"
+  | "proxy";
 
 export interface ModuleSwitches {
   screenshot: boolean;
@@ -94,6 +101,7 @@ export interface AppSettings {
   alwaysOnTop: boolean;
   includePrerelease: boolean;
   modules: ModuleSwitches;
+  workspaceOrder: WorkspaceNavTab[];
   hotkeys: HotkeySettings;
   clipboard: ClipboardSettings;
   recorder: RecorderSettings;

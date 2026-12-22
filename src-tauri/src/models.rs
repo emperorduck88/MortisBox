@@ -272,6 +272,34 @@ fn default_language() -> String {
     "zh".into()
 }
 
+pub const DEFAULT_WORKSPACE_ORDER: [&str; 6] = [
+    "clipboard",
+    "notes",
+    "reminders",
+    "media",
+    "qrcode",
+    "proxy",
+];
+
+pub fn default_workspace_order() -> Vec<String> {
+    DEFAULT_WORKSPACE_ORDER.iter().map(|s| (*s).to_string()).collect()
+}
+
+pub fn normalize_workspace_order(order: &[String]) -> Vec<String> {
+    let mut result = Vec::with_capacity(DEFAULT_WORKSPACE_ORDER.len());
+    for item in order {
+        if DEFAULT_WORKSPACE_ORDER.contains(&item.as_str()) && !result.iter().any(|x| x == item) {
+            result.push(item.clone());
+        }
+    }
+    for &default_item in &DEFAULT_WORKSPACE_ORDER {
+        if !result.iter().any(|x| x == default_item) {
+            result.push(default_item.to_string());
+        }
+    }
+    result
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -285,6 +313,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub include_prerelease: bool,
     pub modules: ModuleSwitches,
+    #[serde(default = "default_workspace_order")]
+    pub workspace_order: Vec<String>,
     pub hotkeys: HotkeySettings,
     pub clipboard: ClipboardSettings,
     pub recorder: RecorderSettings,
@@ -305,6 +335,7 @@ impl Default for AppSettings {
             always_on_top: false,
             include_prerelease: false,
             modules: ModuleSwitches::default(),
+            workspace_order: default_workspace_order(),
             hotkeys: HotkeySettings::default(),
             clipboard: ClipboardSettings::default(),
             recorder: RecorderSettings::default(),
@@ -984,4 +1015,31 @@ pub struct ProxyReplayRequest {
 pub struct RunningAppInfo {
     pub name: String,
     pub seen_in_proxy: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_workspace_order_dedups_and_fills_missing() {
+        let input = vec![
+            "proxy".to_string(),
+            "unknown".to_string(),
+            "notes".to_string(),
+            "proxy".to_string(),
+        ];
+        assert_eq!(
+            normalize_workspace_order(&input),
+            vec!["proxy", "notes", "clipboard", "reminders", "media", "qrcode"]
+        );
+    }
+
+    #[test]
+    fn legacy_settings_without_workspace_order_defaults_cleanly() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("workspaceOrder");
+        let parsed: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.workspace_order, default_workspace_order());
+    }
 }
