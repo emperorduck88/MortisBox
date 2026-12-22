@@ -1,0 +1,23 @@
+src-tauri/src/modules/hotkeys.rs
+  s_f2306f60190302::t_935bdbea25c69a 181,202,205,218,221
+src-tauri/src/modules/capture.rs
+  s_f2306f60190302::t_935bdbea25c69a 158-179
+src-tauri/src/modules/recorder.rs
+  s_f2306f60190302::t_935bdbea25c69a 158-192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c12de05e4ff3d702b120050f4b3cbc025a41c9ce",
+  "prompts": {},
+  "sessions": {
+    "s_f2306f60190302": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-eeafdb8b-4ba7-43bc-865b-aafbd58187eb",
+        "model": "unknown"
+      },
+      "human_author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
