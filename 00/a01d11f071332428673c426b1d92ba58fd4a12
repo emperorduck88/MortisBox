@@ -1,0 +1,21 @@
+src-tauri/tauri.conf.json
+  s_f2306f60190302::t_ca1a9a4800923f 14
+src-tauri/src/lib.rs
+  s_f2306f60190302::t_ca1a9a4800923f 873,875-876
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "00a01d11f071332428673c426b1d92ba58fd4a12",
+  "prompts": {},
+  "sessions": {
+    "s_f2306f60190302": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-eeafdb8b-4ba7-43bc-865b-aafbd58187eb",
+        "model": "unknown"
+      },
+      "human_author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
