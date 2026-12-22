@@ -241,11 +241,11 @@ async function togglePaused() {
                 "
               />
               <div class="space-y-1 min-w-0">
-                <div class="text-[14px] font-semibold text-[var(--text-primary)]">
-                  {{ t("clipboard.imageItem") }}
-                  <span v-if="item.contentText" class="ml-1.5 font-mono text-[12.5px] font-normal text-[var(--text-secondary)]">
-                    {{ item.contentText }}
-                  </span>
+                <div
+                  v-if="item.contentText"
+                  class="font-mono text-[13px] font-medium text-[var(--text-primary)]"
+                >
+                  {{ item.contentText }}
                 </div>
                 <div class="text-[12.5px] text-[var(--text-muted)]">
                   {{ formatBytes(item.byteSize) }}
