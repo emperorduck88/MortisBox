@@ -434,6 +434,25 @@ watch([searchQuery, typeFilter, groupByHost, collapsedHosts], () => {
   requestAnimationFrame(clampScrollPosition);
 });
 
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function formatClockTime(ts: number): string {
+  if (!ts) return "-";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "-";
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function formatFullTimestamp(ts: number): string {
+  if (!ts) return "-";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "-";
+  const ms = String(d.getMilliseconds()).padStart(3, "0");
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${ms}`;
+}
+
 function statusBadgeClass(s: number, err: string | null): string {
   if (err || s === 0 || s >= 500) return "bg-[var(--danger)]/15 text-[var(--danger)]";
   if (s >= 400) return "bg-[var(--warning)]/15 text-[var(--warning)]";
@@ -1605,7 +1624,7 @@ onBeforeUnmount(() => {
 
                     <!-- Single-line Path (or Host + Path in flat mode) + Badges -->
                     <span
-                      class="text-[12.5px] font-normal text-[var(--text-primary)] truncate flex-1 min-w-[96px]"
+                      class="text-[12.5px] font-normal text-[var(--text-primary)] truncate flex-1 min-w-[64px]"
                       :title="row.item.url"
                     >
                       <span v-if="!row.grouped" class="text-[var(--text-muted)]">{{ row.item.host }}</span>{{ row.item.path }}
@@ -1628,15 +1647,20 @@ onBeforeUnmount(() => {
                     <!-- Process Name on the Right (toggleable in Settings) -->
                     <span
                       v-if="showProcessName && row.item.clientApp"
-                      class="hidden @[360px]:inline text-[11.5px] text-[var(--text-muted)] truncate max-w-[84px] shrink"
+                      class="hidden @[400px]:inline text-[11.5px] text-[var(--text-muted)] truncate max-w-[84px] shrink"
                       :title="row.item.clientApp"
                     >
                       {{ row.item.clientApp }}
                     </span>
 
-                    <!-- Duration Only (Size hidden in compact list) -->
-                    <span class="hidden @[270px]:inline text-right shrink-0 text-[11.5px] tabular-nums text-[var(--text-muted)]">
+                    <!-- Duration (hides before start time when pane narrows) -->
+                    <span class="hidden @[320px]:inline text-right shrink-0 text-[11.5px] tabular-nums text-[var(--text-muted)]">
                       {{ row.item.durationMs }}ms
+                    </span>
+
+                    <!-- Start Time HH:mm:ss pinned to far right -->
+                    <span class="hidden @[270px]:inline text-right shrink-0 text-[11.5px] font-mono tabular-nums text-[var(--text-muted)]">
+                      {{ formatClockTime(row.item.startedAt) }}
                     </span>
                   </div>
                 </template>
@@ -1688,8 +1712,8 @@ onBeforeUnmount(() => {
                   >
                     {{ rewriteBadgeText(detail.summary) }}
                   </span>
-                  <span class="text-[11.5px] font-mono text-[var(--text-muted)] truncate">
-                    {{ detail.summary.durationMs }}ms · {{ formatBytes(detail.summary.resSize) }} · {{ detail.summary.clientApp }}
+                  <span class="text-[11.5px] font-mono tabular-nums text-[var(--text-muted)] truncate">
+                    {{ detail.summary.durationMs }}ms · {{ formatClockTime(detail.summary.startedAt) }} · {{ formatBytes(detail.summary.resSize) }} · {{ detail.summary.clientApp }}
                   </span>
                 </div>
 
@@ -1876,6 +1900,8 @@ onBeforeUnmount(() => {
                   <span class="font-mono" v-html="hl(detail.summary.contentType || '-')" />
                   <span class="text-[var(--text-muted)]">{{ t("proxy.clientApp") }}</span>
                   <span class="font-mono" v-html="hl(`${detail.summary.clientApp} (${detail.summary.clientIp})`)" />
+                  <span class="text-[var(--text-muted)]">{{ t("proxy.startedAt") }}</span>
+                  <span class="font-mono tabular-nums" v-html="hl(formatFullTimestamp(detail.summary.startedAt))" />
                   <span class="text-[var(--text-muted)]">{{ t("proxy.sizeAndTime") }}</span>
                   <span class="font-mono">
                     Req {{ formatBytes(detail.summary.reqSize) }} / Res {{ formatBytes(detail.summary.resSize) }} · {{ detail.summary.durationMs }}ms
