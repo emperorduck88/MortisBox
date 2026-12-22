@@ -5,8 +5,8 @@
 <h1 align="center">MortisBox</h1>
 
 <p align="center">
-  <strong>仅约 4 MB、纯本地离线的跨平台全能工具箱 —— Snipaste + OBS + 剪映轻量版 + DeskPins + Scroll Reverser + Ditto 多合一。</strong><br />
-  <sub>截图贴图与原生 OCR · 高刷录屏与多轨剪辑 · 窗口置顶图钉（Win）· 鼠标滚轮反转（macOS）· 剪贴板 · 备忘录 · 提醒 · 离线二维码</sub>
+  <strong>仅约 4–5 MB、纯本地优先的跨平台全能工具箱 —— Snipaste + OBS + 剪映轻量版 + Charles/Proxyman 轻量版 + DeskPins + Scroll Reverser + Ditto 多合一。</strong><br />
+  <sub>截图贴图与原生 OCR · 高刷录屏与多轨剪辑 · HTTP/HTTPS 抓包代理 · 窗口置顶图钉（Win）· 鼠标滚轮反转（macOS）· 剪贴板 · 备忘录 · 提醒 · 离线二维码</sub>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/emperorduck88/MortisBox/releases/latest"><img src="https://img.shields.io/github/v/release/emperorduck88/MortisBox?label=Download&color=2ea44f" alt="下载最新版本" /></a>
-  <img src="https://img.shields.io/badge/体积-~3.5%20MB%20Win%20%7C%20~8.7%20MB%20macOS-0ea5e9" alt="应用体积" />
+  <img src="https://img.shields.io/badge/体积-~3.8%20MB%20Win%20%7C%20~8.9--9.4%20MB%20macOS-0ea5e9" alt="应用体积" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=black" alt="Rust" />
@@ -44,12 +44,12 @@
 
 ## 为什么选择 MortisBox？
 
-日常办公常常要同时挂着 **Snipaste + OBS Studio + 剪映 + DeskPins + Scroll Reverser + Ditto + 便签软件**，动辄占用几百 MB 到上 GB 硬盘与后台内存，还伴随快捷键冲突和登录/遥测。**MortisBox** 基于 **Tauri v2（Rust）** 与 **Vue 3** 构建，将这些高频能力浓缩进一个 **~4 MB** 的纯本地原生应用里——**无账号、无云同步、零遥测**，MIT 开源免费。
+日常办公与开发调试常常要同时挂着 **Snipaste + OBS Studio + 剪映 + Charles/Proxyman + DeskPins + Scroll Reverser + Ditto + 便签软件**，动辄占用几百 MB 到上 GB 硬盘与后台内存，还伴随快捷键冲突和登录/遥测。**MortisBox** 基于 **Tauri v2（Rust）** 与 **Vue 3** 构建，将这些高频能力浓缩进一个 **~4–5 MB** 的纯本地原生应用里——**无账号、无云同步、零遥测**，MIT 开源免费。
 
 | 对比维度 | **MortisBox** | **传统多软件 / Electron 方案** |
 | :--- | :--- | :--- |
-| **一站式替代** | **Snipaste**（截图/贴图/OCR）+ **OBS**（高刷录屏）+ **剪映轻量版**（多轨裁剪/遮挡/分离/GIF）+ **DeskPins**（Win 窗口图钉置顶）+ **Scroll Reverser**（macOS 滚轮反转）+ **Ditto**（剪贴板）+ 备忘录与提醒 | 6–7 个独立软件常驻后台，快捷键易冲突 |
-| **安装包体积** | **~3.5 MB**（Win 安装版）/ **~4.3 MB**（Win 绿色便携版）/ **~8.7 MB**（macOS） | 多个软件合计 300 MB – 1 GB+ |
+| **一站式替代** | **Snipaste**（截图/贴图/OCR）+ **OBS**（高刷录屏）+ **剪映轻量版**（多轨裁剪/遮挡/分离/GIF）+ **Charles/Proxyman 轻量版**（HTTP/HTTPS 抓包代理）+ **DeskPins**（Win 窗口图钉置顶）+ **Scroll Reverser**（macOS 滚轮反转）+ **Ditto**（剪贴板）+ 备忘录与提醒 | 7–8 个独立软件常驻后台，快捷键易冲突 |
+| **安装包体积** | **~3.8 MB**（Win 安装版）/ **~4.9 MB**（Win 绿色便携版）/ **~8.9 MB**（macOS arm64）/ **~9.4 MB**（macOS x64） | 多个软件合计 300 MB – 1 GB+ |
 | **隐私与联网** | **100% 纯本地离线**，无登录、无遥测，数据目录 `MortisBoxData/` 清晰可读 | 需注册登录、后台云同步与统计上报 |
 | **重型媒体 / AI** | **按需下载扩展**（FFmpeg 与 SenseVoice 离线转文字），独立短命子进程用完即释 | 强制打包内置，常驻内存占用高 |
 | **开源与便携** | **MIT 开源**，Windows 解压即用真便携模式 | 闭源 / 付费订阅 / 数据散落系统目录 |
@@ -87,7 +87,7 @@ brew install --cask emperorduck88/tap/mortisbox
 curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.sh | bash
 ```
 
-> **手动下载**：也可直接前往 [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) 获取安装包 —— **Windows 推荐使用绿色便携版**（`*-x64-portable.zip`，约 4.3 MB，解压到任意可写目录直接运行 `MortisBox.exe`，亦提供约 3.5 MB 的 `setup.exe` 安装版）；**macOS** 下载对应芯片的 `.dmg` 拖入应用程序即可。
+> **手动下载**：也可直接前往 [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) 获取安装包 —— **Windows 推荐使用绿色便携版**（`*-x64-portable.zip`，约 4.9 MB，解压到任意可写目录直接运行 `MortisBox.exe`，亦提供约 3.8 MB 的 `setup.exe` 安装版）；**macOS** 下载对应芯片的 `.dmg`（Apple Silicon 约 8.9 MB / Intel 约 9.4 MB）拖入应用程序即可。
 
 ## 核心特性
 
@@ -113,8 +113,11 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
 - **日程提醒**
   - 支持一次性与周期重复（每天 / 工作日 / 每周 / 每月 / 固定分钟间隔）。
   - 内置零体积 Web Audio 合成提示音，并支持自定义本地音频铃声、置顶提醒卡片、延后提醒及休眠错过补提醒。
-- **离线二维码生成**
-  - 内置独立二维码标签页，输入链接或任意文本即可纯本地离线实时预览，支持自定义容错率、配色与尺寸，一键复制图片、保存 PNG 或贴图到屏幕。
+- **离线二维码生成与扫码**
+  - 内置独立二维码标签页，输入链接或任意文本即可纯本地离线实时预览，支持自定义容错率、配色与尺寸、离线识别二维码图片，一键复制图片、保存 PNG 或贴图到屏幕。
+- **HTTP/HTTPS 抓包代理（类似 Charles / Proxyman，按需懒加载）**
+  - 未启用时零开销；开启后支持 MITM HTTPS 解密、SSE 流式抓包、域名分组、全文搜索、`Ctrl+F` 详情查找、嵌套 JSON 展开以及 cURL 复制与重放。
+  - 内置 **Map Remote / Map Local / Header / Mock** 重写规则与前后 Diff 对比、应用/URL 允许与屏蔽列表、内存/磁盘分档大包缓存、**手机扫码安装 CA 证书**，并支持自动接管系统代理与退出/崩溃自动还原。
 - **任意窗口置顶（类似 DeskPins，仅 Windows）**
   - 按 `F4`（或托盘/侧栏点击）切换抗锯齿红色图钉光标，点击任意窗口即可一键置顶或取消置顶（`HWND_TOPMOST`），并带置顶边框高亮提示。
   - 自动守护防 Electron / NTQQ 等应用拖动或切焦时意外丢失置顶，程序退出时自动还原所有窗口状态。
@@ -123,8 +126,8 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
 - **绿色便携分目录存储 & 内置空间管理**
   - Windows 下置于可写目录（如 `D:\MortisBox`）时自动启用便携模式（同级创建 `MortisBoxData/`）；位于只读目录（如 `Program Files` 或 macOS `/Applications`）时引导自选数据目录。
   - 内置「存储空间」管理页，直观查看各模块占用、一键打开目录、恢复异常中断遗留的 `temp/` 录制缓存或清理缓存目录。
-- **中英双语界面 & 双主题**
-  - 内置 **简体中文 / English** 一键切换，以及 **跟随系统 / 深色（Apple 石墨蓝）/ 浅色（暖米纸）** 主题。
+- **中英双语界面、双主题与侧栏拖拽排序**
+  - 内置 **简体中文 / English** 一键切换、**跟随系统 / 深色（Apple 石墨蓝）/ 浅色（暖米纸）** 主题，支持工作区侧边栏拖拽排序、`F1`/`F2` 二次按下切换取消/隐藏，以及静默开机自启不闪主窗。
 
 ## 平台支持矩阵
 
@@ -137,6 +140,7 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
 | 录音（系统音 + 麦克风） | 支持（WASAPI via `cpal`） | 支持（`ScreenCaptureKit` + `AVAudioEngine`） |
 | 离线语音转文字（ASR） | 支持（按需下载 `sherpa-onnx` + SenseVoice） | 支持（按需下载 `sherpa-onnx` + SenseVoice） |
 | 剪贴板 / 备忘录 / 日程提醒 / 二维码 | 支持 | 支持 |
+| HTTP/HTTPS 抓包代理（MITM） | 支持（WinInet 系统代理 + 进程反查） | 支持（`networksetup` 系统代理 + CA 证书引导） |
 | 任意窗口置顶（类似 DeskPins） | 支持（`F4` 红色图钉光标 + 防掉置顶守护） | 不适用（macOS 端自动隐藏） |
 | 外接鼠标滚轮反转（类似 Scroll Reverser） | 不适用（Windows 端自动隐藏） | 支持（`CGEventTap`，需辅助功能权限） |
 | 绿色便携模式 | 可写目录自动启用 | `.app` 包内只读，首次启动引导自选数据目录 |
@@ -145,7 +149,7 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
 
 ## 隐私与本地数据目录
 
-MortisBox 全部数据均保存在本地透明目录（`MortisBoxData/`）中，**无任何遥测上报或后台联网行为**；仅在用户于「偏好设置 → 可选扩展组件」中主动点击下载时才会访问网络。
+MortisBox 全部数据均保存在本地透明目录（`MortisBoxData/`）中，**无任何遥测上报、无账号登录或云同步**；仅在检查更新、于「偏好设置 → 可选扩展组件」中主动下载扩展，或主动开启「HTTP/HTTPS 抓包代理」时会访问网络。
 
 ```text
 MortisBoxData/

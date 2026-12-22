@@ -5,8 +5,8 @@
 <h1 align="center">MortisBox</h1>
 
 <p align="center">
-  <strong>~4 MB, 100% offline-first desktop toolbox — Snipaste + OBS + CapCut (lite) + DeskPins + Scroll Reverser + Ditto in one native app.</strong><br />
-  <sub>Screenshot &amp; native OCR · High-FPS recorder &amp; multi-track mini editor · Window pin (Win) · Mouse scroll reverser (macOS) · Clipboard · Notes · Reminders · Offline QR</sub>
+  <strong>~4–5 MB, 100% offline-first desktop toolbox — Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto in one native app.</strong><br />
+  <sub>Screenshot &amp; native OCR · High-FPS recorder &amp; multi-track mini editor · HTTP/HTTPS MITM proxy · Window pin (Win) · Mouse scroll reverser (macOS) · Clipboard · Notes · Reminders · Offline QR</sub>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/emperorduck88/MortisBox/releases/latest"><img src="https://img.shields.io/github/v/release/emperorduck88/MortisBox?label=Download&color=2ea44f" alt="Download Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Size-~3.5%20MB%20Win%20%7C%20~8.7%20MB%20macOS-0ea5e9" alt="App Size" />
+  <img src="https://img.shields.io/badge/Size-~3.8%20MB%20Win%20%7C%20~8.9--9.4%20MB%20macOS-0ea5e9" alt="App Size" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=black" alt="Rust" />
@@ -44,12 +44,12 @@
 
 ## Why MortisBox?
 
-Instead of running **Snipaste + OBS Studio + CapCut + DeskPins + Scroll Reverser + Ditto + a notes app** in the background (hundreds of MB to 1 GB+ of disk & RAM, conflicting hotkeys, accounts & telemetry), **MortisBox** combines their most-used daily workflows into a single **~4 MB Tauri v2 (Rust) + Vue 3** native app — **100% offline, no login, zero telemetry**.
+Instead of running **Snipaste + OBS Studio + CapCut + Charles/Proxyman + DeskPins + Scroll Reverser + Ditto + a notes app** in the background (hundreds of MB to 1 GB+ of disk & RAM, conflicting hotkeys, accounts & telemetry), **MortisBox** combines their most-used daily workflows into a single **~4–5 MB Tauri v2 (Rust) + Vue 3** native app — **local-first, no login, zero telemetry**.
 
 | | **MortisBox** | **Typical Multi-App / Electron Stack** |
 | :--- | :--- | :--- |
-| **Replaces** | **Snipaste** (screenshot/pin/OCR) + **OBS** (high-FPS capture) + **CapCut lite** (multi-track trim/overlay/GIF) + **DeskPins** (Win window pin) + **Scroll Reverser** (macOS) + **Ditto** (clipboard) + Notes &amp; Reminders | 6–7 separate apps running in tray with conflicting hotkeys |
-| **Download Size** | **~3.5 MB** (Win installer) / **~4.3 MB** (Win portable) / **~8.7 MB** (macOS) | 300 MB – 1 GB+ across multiple apps |
+| **Replaces** | **Snipaste** (screenshot/pin/OCR) + **OBS** (high-FPS capture) + **CapCut lite** (multi-track trim/overlay/GIF) + **Charles/Proxyman lite** (HTTP/HTTPS MITM proxy) + **DeskPins** (Win window pin) + **Scroll Reverser** (macOS) + **Ditto** (clipboard) + Notes &amp; Reminders | 7–8 separate apps running in tray with conflicting hotkeys |
+| **Download Size** | **~3.8 MB** (Win installer) / **~4.9 MB** (Win portable) / **~8.9 MB** (macOS arm64) / **~9.4 MB** (macOS x64) | 300 MB – 1 GB+ across multiple apps |
 | **Privacy & Network** | **100% offline-first**, no login, no telemetry, transparent `MortisBoxData/` folder | Cloud accounts, background sync & analytics |
 | **Heavy Media / AI** | **On-demand extensions** (FFmpeg & SenseVoice ASR), isolated short-lived processes | Always bundled, heavy RAM footprint |
 | **License & Portability** | **MIT open source**, true portable mode on Windows | Closed source / paid tiers / scattered app data |
@@ -87,7 +87,7 @@ scoop install mortisbox/mortisbox
 irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 | iex
 ```
 
-> **Manual Download**: Grab binaries directly from [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) — on **Windows**, the **portable zip** (`*-x64-portable.zip`, ~4.3 MB, unzip & run `MortisBox.exe`) is recommended (`setup.exe` ~3.5 MB is also available); on **macOS**, download the `.dmg` for Apple Silicon (`aarch64`) or Intel (`x64`) and drag MortisBox to Applications.
+> **Manual Download**: Grab binaries directly from [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) — on **Windows**, the **portable zip** (`*-x64-portable.zip`, ~4.9 MB, unzip & run `MortisBox.exe`) is recommended (`setup.exe` ~3.8 MB is also available); on **macOS**, download the `.dmg` for Apple Silicon (`aarch64`, ~8.9 MB) or Intel (`x64`, ~9.4 MB) and drag MortisBox to Applications.
 
 ## Core Features
 
@@ -113,8 +113,11 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 - **Reminders**
   - One-off and recurring schedules (daily, weekdays, weekly, monthly, or custom interval).
   - Zero-footprint built-in synthesized ringtones (Web Audio API) plus custom local audio files, always-on-top alert cards, snooze options, and post-sleep catch-up.
-- **Offline QR Code Generator**
-  - Dedicated QR Code tab with real-time 100% offline preview for URLs or arbitrary text, customizable error correction, colors, and export size, plus one-click copy, save PNG, or pin to screen.
+- **Offline QR Code Generator & Scanner**
+  - Dedicated QR Code tab with real-time 100% offline preview for URLs or arbitrary text, customizable error correction, colors, and export size, offline QR image/screen scanning, plus one-click copy, save PNG, or pin to screen.
+- **HTTP/HTTPS MITM Capture Proxy** *(Charles / Proxyman-style, lazy-loaded)*
+  - Zero overhead when off; enable it in Settings to inspect HTTP/HTTPS traffic with MITM decryption, SSE streaming capture, domain grouping, full-text search, `Ctrl+F` detail find bar, nested JSON expansion, and cURL copy/replay.
+  - Supports **Map Remote / Map Local / Header / Mock** rewrite rules with before/after diff, app/URL allow & block lists, tiered memory/disk large-body caching, **mobile QR code CA certificate setup**, and safe system proxy takeover with automatic restore on exit or crash recovery.
 - **Window Always-on-Top Pinning — DeskPins-style (Windows only)**
   - Press `F4` (or click from the tray/sidebar) to activate a custom anti-aliased red pushpin cursor; click any window to pin or unpin it always-on-top (`HWND_TOPMOST`) with a subtle border indicator.
   - Automatically re-asserts topmost for Electron/NTQQ windows that drop it on drag or focus change, and cleanly restores all pinned windows on exit.
@@ -123,8 +126,8 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 - **Portable Storage & Built-in Space Manager**
   - Automatically runs in portable mode (`MortisBoxData/` next to the executable) when placed in a writable directory on Windows; prompts for a user-chosen data directory when installed in read-only locations (e.g., `/Applications` or `Program Files`).
   - Built-in **Storage** dashboard to inspect per-module disk usage, open folders, recover unsaved `temp/` recordings, or clear caches.
-- **Bilingual UI & Dual Themes**
-  - Built-in **English / 简体中文** language switcher and **System / Dark (Apple Graphite) / Light (Warm Paper)** themes.
+- **Bilingual UI, Dual Themes & Reorderable Sidebar**
+  - Built-in **English / 简体中文** language switcher, **System / Dark (Apple Graphite) / Light (Warm Paper)** themes, drag-to-reorder workspace sidebar navigation, toggle-cancel `F1`/`F2` hotkeys, and flicker-free silent autostart.
 
 ## Platform Support Matrix
 
@@ -137,6 +140,7 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 | Audio Recording (System + Mic) | Supported (WASAPI via `cpal`) | Supported (`ScreenCaptureKit` + `AVAudioEngine`) |
 | Offline Speech-to-Text (ASR) | Supported (on-demand `sherpa-onnx` + SenseVoice) | Supported (on-demand `sherpa-onnx` + SenseVoice) |
 | Clipboard / Notes / Reminders / QR Code | Supported | Supported |
+| HTTP/HTTPS MITM Capture Proxy | Supported (WinInet system proxy + process lookup) | Supported (`networksetup` system proxy + CA setup) |
 | Window Always-on-Top Pinning (DeskPins-style) | Supported (`F4` red pushpin cursor + anti-drop topmost) | Not applicable (hidden on macOS) |
 | External Mouse Scroll Reversal (Scroll Reverser-style) | Not applicable (hidden on Windows) | Supported (`CGEventTap`, requires Accessibility) |
 | Portable Mode | Auto-enabled in writable directories | Prompts for custom data directory inside `.app` |
@@ -145,7 +149,7 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 
 ## Privacy & Local Storage
 
-MortisBox stores all data locally in a transparent folder layout (`MortisBoxData/`) with **no telemetry and no background network requests**. The only network activity occurs when you explicitly click **Download** for an optional extension in **Settings**.
+MortisBox stores all data locally in a transparent folder layout (`MortisBoxData/`) with **no telemetry, no login, and no cloud sync**. Network access only happens for update checks, explicitly downloading an optional extension in **Settings**, or when you actively turn on the **HTTP/HTTPS Capture Proxy**.
 
 ```text
 MortisBoxData/
