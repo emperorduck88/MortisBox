@@ -1,0 +1,16 @@
+src-tauri/src/storage/mod.rs
+  h_07c21ac515e6b6 89,97
+src/i18n/index.ts
+  h_07c21ac515e6b6 381,389,1321,1329
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2b69a386fe0d5a7c7a1f7594b0f7745ef725c833",
+  "prompts": {},
+  "humans": {
+    "h_07c21ac515e6b6": {
+      "author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
