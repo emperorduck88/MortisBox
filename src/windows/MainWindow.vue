@@ -589,9 +589,17 @@ function clearReminderDraft() {
   reminderDraftNoteId.value = null;
 }
 
+function extractDataUrlBase64(val: string): string | null {
+  const match = val.match(/^data:[^;]+;base64,(.+)$/);
+  return match ? match[1] : null;
+}
+
 async function handleLightboxOcr(relPath: string) {
   try {
-    const res = await api.runNativeOcrOnFile(relPath);
+    const b64 = extractDataUrlBase64(relPath);
+    const res = b64
+      ? await api.runNativeOcrOnBase64(b64)
+      : await api.runNativeOcrOnFile(relPath);
     if (res.text) {
       extractResultMode.value = "ocr";
       extractResultUrl.value = null;
@@ -607,7 +615,10 @@ async function handleLightboxOcr(relPath: string) {
 
 async function handleScanQr(relPath: string) {
   try {
-    const res = await api.decodeQrFromFile(relPath);
+    const b64 = extractDataUrlBase64(relPath);
+    const res = b64
+      ? await api.decodeQrFromBase64(b64)
+      : await api.decodeQrFromFile(relPath);
     if (res.text) {
       extractResultMode.value = "qr";
       extractResultUrl.value = res.url ?? null;
@@ -632,7 +643,12 @@ async function openExtractResultUrl() {
 
 async function handleLightboxPin(relPath: string) {
   try {
-    await api.openPinFromFile(relPath);
+    const b64 = extractDataUrlBase64(relPath);
+    if (b64) {
+      await api.openPinFromBase64(b64);
+    } else {
+      await api.openPinFromFile(relPath);
+    }
   } catch (err) {
     toast.error(t("main.pinFailed", { err: String(err) }));
   }
@@ -1070,6 +1086,7 @@ async function copyOcrResult() {
       :media="previewMedia"
       @close="previewMedia = null"
       @ocr="handleLightboxOcr"
+      @scan-qr="handleScanQr"
       @pin="handleLightboxPin"
       @open-external="handleLightboxReveal"
     />

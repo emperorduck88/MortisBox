@@ -1006,8 +1006,8 @@ async function emptyTrash() {
         <input
           v-model="searchQuery"
           type="text"
-          :placeholder="t('notes.searchPlaceholder')"
-          class="w-full bg-transparent outline-none text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+          :aria-label="t('notes.searchPlaceholder')"
+          class="w-full bg-transparent outline-none text-[13.5px] text-[var(--text-primary)]"
         />
       </div>
 

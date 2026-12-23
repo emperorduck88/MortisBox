@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, fallbackToOriginalImage, safeListen, toMediaUrl } from "@/api/tauri";
 import { cloneSettings, useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
@@ -24,6 +24,8 @@ const items = ref<ClipboardItem[]>([]);
 const searchQuery = ref("");
 const filterKind = ref<"all" | "text" | "image" | "files">("all");
 const loading = ref(false);
+const ctxMenu = ref<{ x: number; y: number; item: ClipboardItem } | null>(null);
+const ctxMenuRef = ref<HTMLElement | null>(null);
 let unlisten: (() => void) | null = null;
 
 const kindLabels = computed<Record<string, string>>(() => ({
@@ -54,7 +56,65 @@ watch([searchQuery, filterKind], () => {
   void refresh();
 });
 
+function openContextMenu(ev: MouseEvent, item: ClipboardItem) {
+  ev.preventDefault();
+  const estW = 200;
+  const estH = 260;
+  const pad = 10;
+  const clickX = ev.clientX;
+  const clickY = ev.clientY;
+  const initX =
+    clickX + estW > window.innerWidth - pad
+      ? Math.max(pad, window.innerWidth - estW - pad)
+      : clickX;
+  const initY =
+    clickY + estH > window.innerHeight - pad
+      ? Math.max(pad, clickY - estH)
+      : clickY;
+  ctxMenu.value = { x: initX, y: initY, item };
+
+  void nextTick(() => {
+    const el = ctxMenuRef.value;
+    if (!el || !ctxMenu.value) return;
+    const rect = el.getBoundingClientRect();
+    let x = clickX;
+    let y = clickY;
+    if (x + rect.width > window.innerWidth - pad) {
+      x = Math.max(pad, window.innerWidth - rect.width - pad);
+    }
+    if (y + rect.height > window.innerHeight - pad) {
+      y = Math.max(pad, clickY - rect.height);
+      if (y + rect.height > window.innerHeight - pad) {
+        y = Math.max(pad, window.innerHeight - rect.height - pad);
+      }
+    }
+    ctxMenu.value = { ...ctxMenu.value, x, y };
+  });
+}
+
+function closeContextMenu() {
+  ctxMenu.value = null;
+}
+
+function runCtxAction(action: (item: ClipboardItem) => void) {
+  const target = ctxMenu.value?.item;
+  closeContextMenu();
+  if (!target) return;
+  action(target);
+}
+
+function onWindowKeyDown(ev: KeyboardEvent) {
+  if (ev.key === "Escape" && ctxMenu.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeContextMenu();
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener("pointerdown", closeContextMenu);
+  window.addEventListener("keydown", onWindowKeyDown, true);
+  window.addEventListener("resize", closeContextMenu);
   await refresh();
   unlisten = await safeListen("clipboard-updated", () => {
     void refresh();
@@ -62,6 +122,9 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("pointerdown", closeContextMenu);
+  window.removeEventListener("keydown", onWindowKeyDown, true);
+  window.removeEventListener("resize", closeContextMenu);
   unlisten?.();
 });
 
@@ -184,8 +247,8 @@ async function togglePaused() {
         <input
           v-model="searchQuery"
           type="text"
-          :placeholder="t('clipboard.searchPlaceholder')"
-          class="flex-1 bg-transparent outline-none text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+          :aria-label="t('clipboard.searchPlaceholder')"
+          class="flex-1 bg-transparent outline-none text-[13.5px] text-[var(--text-primary)]"
         />
       </div>
 
@@ -208,7 +271,10 @@ async function togglePaused() {
     </div>
 
     <!-- History Cards List -->
-    <div class="flex-1 overflow-y-auto space-y-2.5 pr-1">
+    <div
+      class="flex-1 overflow-y-auto space-y-2.5 pr-1"
+      @scroll="closeContextMenu"
+    >
       <div
         v-if="!loading && items.length === 0"
         class="h-full flex flex-col items-center justify-center text-[var(--text-muted)] gap-2.5"
@@ -221,6 +287,8 @@ async function togglePaused() {
         v-for="item in items"
         :key="item.id"
         class="panel-card p-3.5 hover:border-[var(--border-strong)] transition-colors group"
+        :class="ctxMenu?.item.id === item.id ? '!border-[var(--accent)]/60' : ''"
+        @contextmenu="openContextMenu($event, item)"
       >
         <div class="flex items-start justify-between gap-4">
           <div class="flex-1 min-w-0">
@@ -350,5 +418,96 @@ async function togglePaused() {
         </div>
       </div>
     </div>
+
+    <!-- Context Menu -->
+    <Teleport to="body">
+      <div
+        v-if="ctxMenu"
+        ref="ctxMenuRef"
+        class="fixed z-50 w-max min-w-[168px] max-w-[calc(100vw-20px)] max-h-[85vh] overflow-y-auto py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[12.5px] text-[var(--text-primary)]"
+        style="box-shadow: var(--shadow-popover)"
+        :style="{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }"
+        @pointerdown.stop
+        @click.stop
+        @contextmenu.prevent
+      >
+        <button
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => void handleCopy(target))"
+        >
+          <AppIcon name="copy" :size="13" />
+          <span>{{ t("clipboard.copyTitle") }}</span>
+        </button>
+        <button
+          v-if="ctxMenu.item.kind === 'image' && ctxMenu.item.fileRelPath"
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => target.fileRelPath && emit('scanQr', target.fileRelPath))"
+        >
+          <AppIcon name="qrcode" :size="13" />
+          <span>{{ t("clipboard.scanQrTitle") }}</span>
+        </button>
+        <button
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => void handlePinToScreen(target))"
+        >
+          <AppIcon name="external-link" :size="13" />
+          <span>{{ t("clipboard.pinToScreen") }}</span>
+        </button>
+        <button
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => void handleToNote(target))"
+        >
+          <AppIcon name="note" :size="13" />
+          <span>{{ t("clipboard.toNoteTitle") }}</span>
+        </button>
+        <button
+          v-if="ctxMenu.item.kind !== 'image' && ctxMenu.item.contentText"
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="
+            runCtxAction(
+              (target) =>
+                target.contentText &&
+                emit('createReminderFromText', target.contentText.slice(0, 80))
+            )
+          "
+        >
+          <AppIcon name="bell" :size="13" />
+          <span>{{ t("clipboard.toReminderTitle") }}</span>
+        </button>
+        <button
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => void handleTogglePin(target))"
+        >
+          <AppIcon name="pin" :size="13" />
+          <span>{{
+            ctxMenu.item.isPinned ? t("clipboard.unpinTitle") : t("clipboard.pinTitle")
+          }}</span>
+        </button>
+        <button
+          v-if="ctxMenu.item.detectedUrl"
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => target.detectedUrl && void handleOpenUrl(target.detectedUrl))"
+        >
+          <AppIcon name="globe" :size="13" />
+          <span>{{ t("clipboard.openUrlTitle") }}</span>
+        </button>
+        <div class="my-1 border-t border-[var(--border-subtle)]" />
+        <button
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => void handleDelete(target))"
+        >
+          <AppIcon name="trash" :size="13" />
+          <span>{{ t("common.delete") }}</span>
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>

@@ -152,8 +152,8 @@ function testSound() {
         <input
           v-model="title"
           type="text"
-          :placeholder="t('reminders.inputPlaceholder')"
-          class="flex-1 h-9 px-3 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] outline-none focus:border-[var(--accent)] text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+          :aria-label="t('reminders.inputPlaceholder')"
+          class="flex-1 h-9 px-3 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] outline-none focus:border-[var(--accent)] text-[14px] text-[var(--text-primary)]"
           @keydown.enter="createReminder"
         />
         <AppButton variant="primary" size="sm" @click="createReminder">

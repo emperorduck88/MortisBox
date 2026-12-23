@@ -259,6 +259,7 @@ const zh = {
   "clipboard.toNoteTitle": "转为永久备忘录",
   "clipboard.toReminderTitle": "设为日程提醒",
   "clipboard.pinTitle": "置顶（不参与容量淘汰）",
+  "clipboard.unpinTitle": "取消置顶",
   "clipboard.openUrlTitle": "在默认浏览器中打开",
   "clipboard.openUrlFailed": "打开网址失败: {err}",
   "urlPopup.header": "发现链接",
@@ -491,6 +492,7 @@ const zh = {
   "lightbox.pin": "贴图",
   "lightbox.ocr": "OCR 提字",
   "lightbox.reveal": "所在位置",
+  "lightbox.resetZoom": "还原缩放",
 
   // PinWindow
   "pin.ocrTitle": "OCR 提字",
@@ -636,7 +638,7 @@ const zh = {
   "qr.title": "二维码生成",
   "qr.subtitleWithHotkey": "按 {hotkey} 可随时呼出此页面，并自动填入剪贴板中的首个链接",
   "qr.subtitleNoHotkey": "可在设置中配置快捷键，随时快速打开并填入剪贴板首个链接",
-  "qr.inputPlaceholder": "输入网址（如 https://github.com）或任意文本...",
+  "qr.inputPlaceholder": "请输入网址",
   "qr.eccLabel": "容错级别",
   "qr.sizeLabel": "导出尺寸",
   "qr.fgColor": "前景色",
@@ -1162,6 +1164,7 @@ const en: Record<MessageKey, string> = {
   "clipboard.toNoteTitle": "Save to Notes",
   "clipboard.toReminderTitle": "Create Reminder",
   "clipboard.pinTitle": "Pin (exempt from auto-pruning)",
+  "clipboard.unpinTitle": "Unpin",
   "clipboard.openUrlTitle": "Open in Default Browser",
   "clipboard.openUrlFailed": "Failed to open URL: {err}",
   "urlPopup.header": "Link Detected",
@@ -1394,6 +1397,7 @@ const en: Record<MessageKey, string> = {
   "lightbox.pin": "Pin",
   "lightbox.ocr": "OCR",
   "lightbox.reveal": "Show in Folder",
+  "lightbox.resetZoom": "Reset Zoom",
 
   // PinWindow
   "pin.ocrTitle": "Extract Text (OCR)",
@@ -1539,7 +1543,7 @@ const en: Record<MessageKey, string> = {
   "qr.title": "QR Code Generator",
   "qr.subtitleWithHotkey": "Press {hotkey} anytime to open this page and fill the first clipboard URL",
   "qr.subtitleNoHotkey": "Set a hotkey in Settings to quickly open and fill the first clipboard URL",
-  "qr.inputPlaceholder": "Enter URL (e.g. https://github.com) or any text...",
+  "qr.inputPlaceholder": "Enter URL",
   "qr.eccLabel": "Error Correction",
   "qr.sizeLabel": "Export Size",
   "qr.fgColor": "Foreground",

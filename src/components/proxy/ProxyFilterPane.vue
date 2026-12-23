@@ -234,7 +234,7 @@ function toggleBool(key: "builtinPassthroughEnabled" | "rulesOverrideFilter", va
           <input
             v-model="appSearch"
             type="text"
-            :placeholder="t('proxy.searchApps')"
+            :aria-label="t('proxy.searchApps')"
             class="w-44 h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] outline-none"
           />
         </div>
