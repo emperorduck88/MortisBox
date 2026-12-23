@@ -378,7 +378,7 @@ const zh = {
   "storage.cleanFailed": "清理失败: {err}",
   "storage.migrated": "数据根目录已迁移并生效",
   "storage.migrateFailed": "更改存储目录失败: {err}",
-  "storage.folder.temp": "临时缓存（未保存录制等）",
+  "storage.folder.temp": "临时缓存（未保存录制、抓包大包缓存等）",
   "storage.folder.thumbs": "缩略图缓存（图片 / 视频列表封面）",
   "storage.folder.clipboard": "剪贴板临时缓存（1–50条）",
   "storage.folder.notes": "备忘录永久存储与媒体附件",
@@ -386,7 +386,7 @@ const zh = {
   "storage.folder.recordings": "录屏 MP4 / GIF 目录",
   "storage.folder.audio": "录音与转写目录",
   "storage.folder.models": "可选离线扩展（FFmpeg / 语音模型）",
-  "storage.folder.config": "本地数据库与配置",
+  "storage.folder.config": "本地数据库、配置与代理证书",
 
   // RecorderBar
   "recorder.recordingAudio": "正在录音",
@@ -1318,7 +1318,7 @@ const en: Record<MessageKey, string> = {
   "storage.cleanFailed": "Clean failed: {err}",
   "storage.migrated": "Data folder migrated successfully",
   "storage.migrateFailed": "Failed to change folder: {err}",
-  "storage.folder.temp": "Temporary Cache (Unsaved recordings)",
+  "storage.folder.temp": "Temporary Cache (Unsaved recordings, large proxy bodies)",
   "storage.folder.thumbs": "Thumbnails (Image / video covers)",
   "storage.folder.clipboard": "Clipboard Cache (1–50 items)",
   "storage.folder.notes": "Permanent Notes & Attachments",
@@ -1326,7 +1326,7 @@ const en: Record<MessageKey, string> = {
   "storage.folder.recordings": "Screen Recordings (MP4 / GIF)",
   "storage.folder.audio": "Audio Recordings & Transcripts",
   "storage.folder.models": "Optional Extensions (FFmpeg / ASR)",
-  "storage.folder.config": "Local Database & Config",
+  "storage.folder.config": "Local Database, Config & Proxy CA",
 
   // RecorderBar
   "recorder.recordingAudio": "Recording Audio",

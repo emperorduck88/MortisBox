@@ -86,7 +86,7 @@ pub struct StorageManager {
 }
 
 pub const SUBDIRS: &[(&str, &str, &str, bool)] = &[
-    ("temp", "临时缓存（未保存录制等）", "Temporary cache (unsaved recordings, etc.)", true),
+    ("temp", "临时缓存（未保存录制、抓包大包缓存等）", "Temporary cache (unsaved recordings, large proxy bodies)", true),
     ("thumbs", "缩略图缓存（图片 / 视频列表封面）", "Thumbnail cache (image / video previews)", true),
     ("clipboard", "剪贴板临时缓存（1–50条）", "Clipboard image cache (1–50 items)", true),
     ("notes", "备忘录永久存储与媒体附件", "Permanent notes and media attachments", false),
@@ -94,7 +94,7 @@ pub const SUBDIRS: &[(&str, &str, &str, bool)] = &[
     ("recordings", "录屏 MP4 / GIF 目录", "Exported MP4 / GIF recordings", false),
     ("audio", "录音与转写目录", "Audio recordings and transcripts", false),
     ("models", "可选离线扩展（FFmpeg / 语音模型）", "Optional offline extensions (FFmpeg / ASR)", true),
-    ("config", "本地数据库与配置", "Local SQLite database and settings", false),
+    ("config", "本地数据库、配置与代理证书", "Local SQLite database, settings, and proxy CA", false),
 ];
 
 impl StorageManager {
