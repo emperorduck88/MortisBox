@@ -342,9 +342,14 @@ async function openReleasePage() {
               v-else-if="appStore.updateStatus.hasUpdate && appStore.updateStatus.latestVersion"
             >
               {{
-                t("settings.updateAvailable", {
-                  ver: appStore.updateStatus.latestVersion,
-                })
+                appStore.updateStatus.buildingVersion
+                  ? t("settings.updateAvailableWithBuilding", {
+                      ver: appStore.updateStatus.latestVersion,
+                      building: appStore.updateStatus.buildingVersion,
+                    })
+                  : t("settings.updateAvailable", {
+                      ver: appStore.updateStatus.latestVersion,
+                    })
               }}
             </template>
             <template v-else-if="appStore.updateStatus.stage === 'up_to_date'">

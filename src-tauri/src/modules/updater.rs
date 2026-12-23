@@ -125,6 +125,7 @@ pub fn default_update_status() -> UpdateStatus {
         current_version: current_app_version().to_string(),
         latest_version: None,
         latest_tag: None,
+        building_version: None,
         has_update: false,
         badge_visible: false,
         checking: false,
@@ -296,11 +297,11 @@ fn build_fallback_download_url(tag: &str, install_kind: &str) -> Option<String> 
 }
 
 /// Extract all `/releases/tag/<tag>` links from GitHub's public `releases.atom` feed
-/// (includes both stable releases and pre-releases; excludes drafts) and return the
-/// highest semantic version tag.
-fn parse_highest_tag_from_atom(xml: &str) -> Option<String> {
+/// (includes both stable releases and pre-releases; excludes drafts), deduplicated and
+/// sorted from highest to lowest semantic version.
+fn parse_sorted_tags_from_atom(xml: &str) -> Vec<String> {
     const MARKER: &str = "/releases/tag/";
-    let mut best: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
     let mut rest = xml;
 
     while let Some(idx) = rest.find(MARKER) {
@@ -309,20 +310,25 @@ fn parse_highest_tag_from_atom(xml: &str) -> Option<String> {
             .find(['"', '\'', '<', '>', '?', '#', ' ', '\t', '\r', '\n'])
             .unwrap_or(after.len());
         let candidate = after[..end].trim().trim_end_matches('/');
-        if !candidate.is_empty() && parse_semver(candidate).is_some() {
-            match &best {
-                None => best = Some(candidate.to_string()),
-                Some(cur_best) => {
-                    if is_newer_version(cur_best, candidate) {
-                        best = Some(candidate.to_string());
-                    }
-                }
-            }
+        if !candidate.is_empty()
+            && parse_semver(candidate).is_some()
+            && !tags.iter().any(|t| t == candidate)
+        {
+            tags.push(candidate.to_string());
         }
         rest = &after[end..];
     }
 
-    best
+    tags.sort_by(|a, b| {
+        if is_newer_version(a, b) {
+            std::cmp::Ordering::Greater
+        } else if is_newer_version(b, a) {
+            std::cmp::Ordering::Less
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
+    tags
 }
 
 /// Resolve the latest release tag via GitHub's web 302 redirect (zero API calls, no 60/hr rate limit).
@@ -354,12 +360,12 @@ async fn fetch_latest_release_tag(client: &reqwest::Client) -> Result<String, St
     .to_string())
 }
 
-/// Resolve the highest published release tag including pre-releases/betas via GitHub's public Atom feed
-/// (zero REST API calls, no 60/hr anonymous rate limit).
-async fn fetch_latest_prerelease_tag(
+/// Resolve candidate published release tags (including pre-releases/betas) sorted highest-first
+/// via GitHub's public Atom feed (zero REST API calls, no 60/hr anonymous rate limit).
+async fn fetch_candidate_prerelease_tags(
     follow_client: &reqwest::Client,
     no_redirect_client: &reqwest::Client,
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     let resp = follow_client
         .get(RELEASES_ATOM_FEED)
         .timeout(Duration::from_secs(12))
@@ -369,20 +375,86 @@ async fn fetch_latest_prerelease_tag(
 
     if resp.status().is_success() {
         if let Ok(body) = resp.text().await {
-            if let Some(tag) = parse_highest_tag_from_atom(&body) {
-                return Ok(tag);
+            let tags = parse_sorted_tags_from_atom(&body);
+            if !tags.is_empty() {
+                return Ok(tags);
             }
         }
     }
 
     // Fallback to stable latest redirect if Atom feed is unavailable
-    fetch_latest_release_tag(no_redirect_client).await
+    fetch_latest_release_tag(no_redirect_client)
+        .await
+        .map(|tag| vec![tag])
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum AssetAvailability {
     Ready(String),
     Building,
     Unsupported,
+}
+
+const MAX_UPDATE_PROBES: usize = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UpdateResolution {
+    tag: String,
+    availability: Option<AssetAvailability>,
+    building_version: Option<String>,
+}
+
+/// Probe candidate tags (highest semver first) and select the highest version that is
+/// already downloadable, recording the newest still-building tag if one was skipped.
+async fn select_best_update_candidate<F, Fut>(
+    candidates: Vec<String>,
+    current_ver: &str,
+    mut probe: F,
+) -> Option<UpdateResolution>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = AssetAvailability>,
+{
+    let highest_seen = candidates.first()?.clone();
+    let newer: Vec<String> = candidates
+        .into_iter()
+        .filter(|tag| is_newer_version(current_ver, tag.trim_start_matches(['v', 'V'])))
+        .take(MAX_UPDATE_PROBES)
+        .collect();
+
+    if newer.is_empty() {
+        return Some(UpdateResolution {
+            tag: highest_seen,
+            availability: None,
+            building_version: None,
+        });
+    }
+
+    let mut first_building_tag: Option<String> = None;
+    for tag in newer {
+        match probe(tag.clone()).await {
+            AssetAvailability::Building => {
+                if first_building_tag.is_none() {
+                    first_building_tag = Some(tag);
+                }
+            }
+            avail => {
+                let building_version = first_building_tag
+                    .map(|t| t.trim_start_matches(['v', 'V']).to_string());
+                return Some(UpdateResolution {
+                    tag,
+                    availability: Some(avail),
+                    building_version,
+                });
+            }
+        }
+    }
+
+    first_building_tag.map(|tag| UpdateResolution {
+        tag,
+        availability: Some(AssetAvailability::Building),
+        building_version: None,
+    })
 }
 
 async fn probe_asset_url(client: &reqwest::Client, url: &str) -> Option<bool> {
@@ -460,23 +532,30 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
     let (no_redirect_client, follow_redirect_client) = get_updater_clients(app)?;
     let include_prerelease = state.settings.read().include_prerelease;
     let result = if include_prerelease {
-        fetch_latest_prerelease_tag(&follow_redirect_client, &no_redirect_client).await
+        fetch_candidate_prerelease_tags(&follow_redirect_client, &no_redirect_client).await
     } else {
-        fetch_latest_release_tag(&no_redirect_client).await
+        fetch_latest_release_tag(&no_redirect_client)
+            .await
+            .map(|tag| vec![tag])
     };
 
     let install_kind = detect_install_kind().to_string();
     let current_ver = current_app_version().to_string();
-    let asset_check = match &result {
-        Ok(tag) => {
-            let latest_ver = tag.trim_start_matches(['v', 'V']);
-            if is_newer_version(&current_ver, latest_ver) {
-                Some(resolve_available_download_url(&no_redirect_client, tag, &install_kind).await)
-            } else {
-                None
-            }
-        }
-        Err(_) => None,
+    let resolution = match result {
+        Ok(candidates) => select_best_update_candidate(candidates, &current_ver, |tag| {
+            let client = no_redirect_client.clone();
+            let kind = install_kind.clone();
+            async move { resolve_available_download_url(&client, &tag, &kind).await }
+        })
+        .await
+        .ok_or_else(|| {
+            tr(
+                "未能解析最新版本号，请稍后重试",
+                "Could not resolve latest release version, please retry later",
+            )
+            .to_string()
+        }),
+        Err(err) => Err(err),
     };
     let now = Utc::now().timestamp_millis();
 
@@ -484,12 +563,17 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
     st.checking = false;
     st.last_checked_at = Some(now);
 
-    match result {
-        Ok(tag) => {
+    match resolution {
+        Ok(UpdateResolution {
+            tag,
+            availability: asset_check,
+            building_version,
+        }) => {
             let latest_ver = tag.trim_start_matches(['v', 'V']).to_string();
             let has_update = is_newer_version(&st.current_version, &latest_ver);
             st.latest_tag = Some(tag.clone());
             st.latest_version = Some(latest_ver);
+            st.building_version = building_version;
             st.has_update = has_update;
             st.install_kind = install_kind;
             st.release_url = format!("https://github.com/{REPO_SLUG}/releases/tag/{tag}");
@@ -545,6 +629,9 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
                     "idle".to_string()
                 };
                 st.error_message = None;
+                if !st.has_update {
+                    st.building_version = None;
+                }
             } else {
                 st.stage = "error".to_string();
                 st.error_message = Some(err.clone());
@@ -1415,7 +1502,8 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
 mod tests {
     use super::{
         build_download_url, build_fallback_download_url, compute_byte_ranges, is_newer_version,
-        parse_highest_tag_from_atom, parse_tag_from_location,
+        parse_sorted_tags_from_atom, parse_tag_from_location, select_best_update_candidate,
+        AssetAvailability,
     };
 
     #[test]
@@ -1471,18 +1559,75 @@ mod tests {
     }
 
     #[test]
-    fn parses_highest_release_tag_including_betas_from_atom_feed() {
+    fn parses_sorted_unique_release_tags_including_betas_from_atom_feed() {
         let sample = r#"
           <feed>
             <entry><link rel="alternate" href="https://github.com/emperorduck88/MortisBox/releases/tag/v0.5.6"/></entry>
+            <entry><link rel="alternate" href="https://github.com/emperorduck88/MortisBox/releases/tag/v0.5.7-beta.2"/></entry>
             <entry><link rel="alternate" href="https://github.com/emperorduck88/MortisBox/releases/tag/v0.5.7-beta.2"/></entry>
             <entry><link rel="alternate" href="https://github.com/emperorduck88/MortisBox/releases/tag/v0.5.7-beta.1"/></entry>
           </feed>
         "#;
         assert_eq!(
-            parse_highest_tag_from_atom(sample),
-            Some("v0.5.7-beta.2".into())
+            parse_sorted_tags_from_atom(sample),
+            vec![
+                "v0.5.7-beta.2".to_string(),
+                "v0.5.7-beta.1".to_string(),
+                "v0.5.6".to_string(),
+            ]
         );
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_ready_release_when_newest_is_still_building() {
+        let candidates = vec![
+            "v0.6.1-beta.8".to_string(),
+            "v0.6.1-beta.7".to_string(),
+            "v0.6.1-beta.6".to_string(),
+        ];
+
+        // v8 building, v7 ready -> selects v7 and records building_version = 0.6.1-beta.8
+        let res = select_best_update_candidate(candidates.clone(), "0.6.1-beta.6", |tag| async move {
+            if tag == "v0.6.1-beta.8" {
+                AssetAvailability::Building
+            } else {
+                AssetAvailability::Ready(format!("https://example.com/{tag}"))
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(res.tag, "v0.6.1-beta.7");
+        assert_eq!(
+            res.availability,
+            Some(AssetAvailability::Ready("https://example.com/v0.6.1-beta.7".into()))
+        );
+        assert_eq!(res.building_version, Some("0.6.1-beta.8".into()));
+
+        // Both v8 and v7 building -> stays building on v8
+        let res_all_building = select_best_update_candidate(candidates, "0.6.1-beta.6", |_| async {
+            AssetAvailability::Building
+        })
+        .await
+        .unwrap();
+        assert_eq!(res_all_building.tag, "v0.6.1-beta.8");
+        assert_eq!(res_all_building.availability, Some(AssetAvailability::Building));
+        assert_eq!(res_all_building.building_version, None);
+    }
+
+    #[tokio::test]
+    async fn returns_up_to_date_without_probing_when_no_newer_tags() {
+        let candidates = vec!["v0.6.1-beta.7".to_string(), "v0.6.1-beta.6".to_string()];
+        let mut probed = false;
+        let res = select_best_update_candidate(candidates, "0.6.1-beta.7", |_| {
+            probed = true;
+            async { AssetAvailability::Building }
+        })
+        .await
+        .unwrap();
+        assert!(!probed);
+        assert_eq!(res.tag, "v0.6.1-beta.7");
+        assert_eq!(res.availability, None);
+        assert_eq!(res.building_version, None);
     }
 
     #[test]

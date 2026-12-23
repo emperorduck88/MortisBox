@@ -803,6 +803,8 @@ pub struct UpdateStatus {
     pub current_version: String,
     pub latest_version: Option<String>,
     pub latest_tag: Option<String>,
+    #[serde(default)]
+    pub building_version: Option<String>,
     pub has_update: bool,
     pub badge_visible: bool,
     pub checking: bool,

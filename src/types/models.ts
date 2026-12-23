@@ -444,6 +444,7 @@ export interface UpdateStatus {
   currentVersion: string;
   latestVersion: string | null;
   latestTag: string | null;
+  buildingVersion?: string | null;
   hasUpdate: boolean;
   badgeVisible: boolean;
   checking: boolean;
