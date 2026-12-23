@@ -1,0 +1,22 @@
+src-tauri/src/models.rs
+  h_07c21ac515e6b6 806-807
+src-tauri/src/modules/updater.rs
+  h_07c21ac515e6b6 128,300-302,304,313-317,322-331,363-365,368,378-380,386-388,391,398-459,535,537-539,544-558,566-571,576,632-634,1505-1506,1562,1567,1572-1577,1581-1632
+src/i18n/index.ts
+  h_07c21ac515e6b6 199,1105
+src/types/models.ts
+  h_07c21ac515e6b6 447
+src/views/SettingsView.vue
+  h_07c21ac515e6b6 345-352
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a803057e5c48452eb3316ee7579484faf0f53bea",
+  "prompts": {},
+  "humans": {
+    "h_07c21ac515e6b6": {
+      "author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
