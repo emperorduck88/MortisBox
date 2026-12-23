@@ -1,3 +1,4 @@
+use chrono::Datelike;
 use parking_lot::Mutex;
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -121,6 +122,13 @@ fn restrict_private_key_permissions(path: &Path) {
     }
 }
 
+fn leaf_validity_window(today: chrono::NaiveDate) -> (chrono::NaiveDate, chrono::NaiveDate) {
+    (
+        today - chrono::Duration::days(1),
+        today + chrono::Duration::days(365),
+    )
+}
+
 impl CertificateAuthority {
     pub fn load_or_create(proxy_config_dir: &Path) -> Result<Arc<Self>, String> {
         ensure_crypto_provider();
@@ -214,6 +222,46 @@ impl CertificateAuthority {
         }))
     }
 
+    fn build_leaf_cert_and_key(
+        &self,
+        cache_key: &str,
+    ) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), String> {
+        let mut params = CertificateParams::default();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, cache_key.to_string());
+        params
+            .distinguished_name
+            .push(DnType::OrganizationName, "MortisBox Proxy");
+        params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyEncipherment,
+        ];
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        let (nb, na) = leaf_validity_window(chrono::Utc::now().date_naive());
+        params.not_before = rcgen::date_time_ymd(nb.year(), nb.month() as u8, nb.day() as u8);
+        params.not_after = rcgen::date_time_ymd(na.year(), na.month() as u8, na.day() as u8);
+
+        if let Ok(ip) = cache_key.parse::<IpAddr>() {
+            params.subject_alt_names = vec![SanType::IpAddress(ip)];
+        } else if let Ok(dns) = cache_key.to_string().try_into() {
+            params.subject_alt_names = vec![SanType::DnsName(dns)];
+        }
+
+        let leaf_key = KeyPair::generate().map_err(|e| format!("Leaf keygen failed: {e}"))?;
+        let leaf_cert = params
+            .signed_by(&leaf_key, &self.ca_cert, &self.ca_key)
+            .map_err(|e| format!("Leaf cert sign failed: {e}"))?;
+
+        let leaf_der = CertificateDer::from(leaf_cert.der().as_ref().to_vec());
+        let key_der = PrivateKeyDer::try_from(leaf_key.serialize_der())
+            .map_err(|e| format!("Leaf key DER invalid: {e}"))?;
+        Ok((leaf_der, key_der))
+    }
+
     pub fn server_config_for_host(&self, raw_host: &str) -> Result<Arc<ServerConfig>, String> {
         let host = raw_host
             .trim()
@@ -230,39 +278,8 @@ impl CertificateAuthority {
             return Ok(cached);
         }
 
-        let mut params = CertificateParams::default();
-        params
-            .distinguished_name
-            .push(DnType::CommonName, cache_key.clone());
-        params
-            .distinguished_name
-            .push(DnType::OrganizationName, "MortisBox Proxy");
-        params.key_usages = vec![
-            KeyUsagePurpose::DigitalSignature,
-            KeyUsagePurpose::KeyEncipherment,
-        ];
-        params.extended_key_usages = vec![
-            ExtendedKeyUsagePurpose::ServerAuth,
-            ExtendedKeyUsagePurpose::ClientAuth,
-        ];
-        params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        params.not_after = rcgen::date_time_ymd(2034, 12, 31);
-
-        if let Ok(ip) = cache_key.parse::<IpAddr>() {
-            params.subject_alt_names = vec![SanType::IpAddress(ip)];
-        } else if let Ok(dns) = cache_key.clone().try_into() {
-            params.subject_alt_names = vec![SanType::DnsName(dns)];
-        }
-
-        let leaf_key = KeyPair::generate().map_err(|e| format!("Leaf keygen failed: {e}"))?;
-        let leaf_cert = params
-            .signed_by(&leaf_key, &self.ca_cert, &self.ca_key)
-            .map_err(|e| format!("Leaf cert sign failed: {e}"))?;
-
-        let leaf_der = CertificateDer::from(leaf_cert.der().as_ref().to_vec());
+        let (leaf_der, key_der) = self.build_leaf_cert_and_key(&cache_key)?;
         let ca_der = CertificateDer::from(self.cert_der.clone());
-        let key_der = PrivateKeyDer::try_from(leaf_key.serialize_der())
-            .map_err(|e| format!("Leaf key DER invalid: {e}"))?;
 
         let mut cfg = ServerConfig::builder()
             .with_no_client_auth()
@@ -273,5 +290,45 @@ impl CertificateAuthority {
         let arc = Arc::new(cfg);
         self.leaf_cache.lock().insert(cache_key, arc.clone());
         Ok(arc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn leaf_cert_validity_respects_ios_825_day_limit_and_matches_reloaded_ca() {
+        let dir = std::env::temp_dir().join(format!("mortisbox-ca-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let ca1 = CertificateAuthority::generate_and_save(&dir).expect("generate ca");
+        let ca2 = CertificateAuthority::load_or_create(&dir).expect("reload ca");
+        assert_eq!(ca1.cert_der, ca2.cert_der);
+        assert_eq!(ca1.fingerprint, ca2.fingerprint);
+
+        let today = chrono::Utc::now().date_naive();
+        let (nb, na) = leaf_validity_window(today);
+        assert!((na - nb).num_days() <= 825);
+        assert!((na - nb).num_days() <= 398);
+
+        let (leaf_der, _) = ca2
+            .build_leaf_cert_and_key("example.com")
+            .expect("build leaf der");
+        let nb_utc = nb.format("%y%m%d000000Z").to_string();
+        let na_utc = na.format("%y%m%d000000Z").to_string();
+        assert!(contains_bytes(leaf_der.as_ref(), nb_utc.as_bytes()));
+        assert!(contains_bytes(leaf_der.as_ref(), na_utc.as_bytes()));
+
+        let _cfg = ca2
+            .server_config_for_host("example.com")
+            .expect("sign leaf cert");
+        let _ip_cfg = ca2
+            .server_config_for_host("10.0.0.1")
+            .expect("sign ip leaf cert");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

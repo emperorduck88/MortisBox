@@ -883,6 +883,12 @@ pub struct ProxyExchangeSummary {
     /// "empty" | "inline" | "spilled" | "omitted" | "evicted"
     pub req_body_state: String,
     pub res_body_state: String,
+    /// Optional simulated fault label e.g. "status=503" | "timeout" | "reset"
+    #[serde(default)]
+    pub injected_fault: Option<String>,
+    /// Artificial delay injected in milliseconds (0 when none)
+    #[serde(default)]
+    pub added_delay_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -949,6 +955,107 @@ pub struct ProxyHeaderOp {
     pub value: String,
 }
 
+fn default_fault_rate() -> f32 {
+    100.0
+}
+
+fn default_fault_mode() -> String {
+    "status".into()
+}
+
+fn default_fault_status() -> u16 {
+    503
+}
+
+fn default_fault_timeout_sec() -> f64 {
+    30.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyRuleFault {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Manual delay in seconds (supports 2 decimal places, 0..=60)
+    #[serde(default)]
+    pub delay_sec: f64,
+    #[serde(default)]
+    pub error_enabled: bool,
+    #[serde(default = "default_fault_rate")]
+    pub error_rate_pct: f32,
+    /// "status" | "timeout" | "reset"
+    #[serde(default = "default_fault_mode")]
+    pub error_mode: String,
+    #[serde(default = "default_fault_status")]
+    pub error_status: u16,
+    #[serde(default)]
+    pub error_body: String,
+    #[serde(default = "default_fault_timeout_sec")]
+    pub timeout_sec: f64,
+}
+
+impl Default for ProxyRuleFault {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            delay_sec: 0.0,
+            error_enabled: false,
+            error_rate_pct: 100.0,
+            error_mode: "status".into(),
+            error_status: 503,
+            error_body: String::new(),
+            timeout_sec: 30.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyFaultConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Manual delay in seconds (supports 2 decimal places, 0..=60)
+    #[serde(default)]
+    pub delay_sec: f64,
+    #[serde(default)]
+    pub error_enabled: bool,
+    #[serde(default = "default_fault_rate")]
+    pub error_rate_pct: f32,
+    /// "status" | "timeout" | "reset"
+    #[serde(default = "default_fault_mode")]
+    pub error_mode: String,
+    #[serde(default = "default_fault_status")]
+    pub error_status: u16,
+    #[serde(default)]
+    pub error_body: String,
+    #[serde(default = "default_fault_timeout_sec")]
+    pub timeout_sec: f64,
+    #[serde(default = "default_true")]
+    pub bypass_localhost: bool,
+    #[serde(default = "default_true")]
+    pub bypass_options: bool,
+    #[serde(default)]
+    pub apply_to_mock: bool,
+}
+
+impl Default for ProxyFaultConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            delay_sec: 0.0,
+            error_enabled: false,
+            error_rate_pct: 100.0,
+            error_mode: "status".into(),
+            error_status: 503,
+            error_body: String::new(),
+            timeout_sec: 30.0,
+            bypass_localhost: true,
+            bypass_options: true,
+            apply_to_mock: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyRule {
@@ -961,7 +1068,7 @@ pub struct ProxyRule {
     /// "wildcard" | "regex" | "contains"
     pub match_type: String,
     pub methods: Vec<String>,
-    /// "map_remote" | "header" | "mock" | "map_local"
+    /// "map_remote" | "header" | "mock" | "map_local" | "fault"
     pub rule_kind: String,
     pub map_remote_url: String,
     pub rewrite_host: bool,
@@ -973,6 +1080,8 @@ pub struct ProxyRule {
     pub mock_content_type: String,
     pub mock_body: String,
     pub map_local_path: String,
+    #[serde(default)]
+    pub fault: Option<ProxyRuleFault>,
     pub created_at: i64,
     pub updated_at: i64,
 }

@@ -130,6 +130,29 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        // Idempotent schema migration: add optional `fault_json` column to `proxy_rules`
+        let has_fault_col: bool = conn
+            .prepare("PRAGMA table_info(proxy_rules)")
+            .and_then(|mut stmt| {
+                let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+                let mut found = false;
+                for name in rows.flatten() {
+                    if name == "fault_json" {
+                        found = true;
+                        break;
+                    }
+                }
+                Ok(found)
+            })
+            .unwrap_or(false);
+        if !has_fault_col {
+            conn.execute(
+                "ALTER TABLE proxy_rules ADD COLUMN fault_json TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -948,21 +971,27 @@ impl Database {
         let sql = if group_id.is_some() {
             "SELECT id, group_id, name, enabled, sort_order, match_pattern, match_type, methods_json,
                     rule_kind, map_remote_url, rewrite_host, rewrite_cookie, auto_cors, skip_tls_verify,
-                    header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at
+                    header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at, fault_json
              FROM proxy_rules WHERE group_id = ?1 ORDER BY sort_order ASC, created_at ASC"
         } else {
             "SELECT id, group_id, name, enabled, sort_order, match_pattern, match_type, methods_json,
                     rule_kind, map_remote_url, rewrite_host, rewrite_cookie, auto_cors, skip_tls_verify,
-                    header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at
+                    header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at, fault_json
              FROM proxy_rules ORDER BY sort_order ASC, created_at ASC"
         };
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ProxyRule> {
             let methods_raw: String = r.get(7)?;
             let header_ops_raw: String = r.get(14)?;
+            let fault_raw: String = r.get::<_, Option<String>>(21)?.unwrap_or_default();
             let methods: Vec<String> = serde_json::from_str(&methods_raw).unwrap_or_default();
             let header_ops: Vec<ProxyHeaderOp> =
                 serde_json::from_str(&header_ops_raw).unwrap_or_default();
+            let fault: Option<crate::models::ProxyRuleFault> = if fault_raw.trim().is_empty() {
+                None
+            } else {
+                serde_json::from_str(&fault_raw).ok()
+            };
             Ok(ProxyRule {
                 id: r.get(0)?,
                 group_id: r.get(1)?,
@@ -983,6 +1012,7 @@ impl Database {
                 mock_content_type: r.get(16)?,
                 mock_body: r.get(17)?,
                 map_local_path: r.get(18)?,
+                fault,
                 created_at: r.get(19)?,
                 updated_at: r.get(20)?,
             })
@@ -1017,12 +1047,17 @@ impl Database {
         let methods_json = serde_json::to_string(&rule.methods).unwrap_or_else(|_| "[]".into());
         let header_ops_json =
             serde_json::to_string(&rule.header_ops).unwrap_or_else(|_| "[]".into());
+        rule.fault = crate::modules::proxy::fault::normalize_rule_fault(rule.fault);
+        let fault_json = match &rule.fault {
+            Some(f) => serde_json::to_string(f).unwrap_or_default(),
+            None => String::new(),
+        };
         conn.execute(
             "INSERT INTO proxy_rules (
                 id, group_id, name, enabled, sort_order, match_pattern, match_type, methods_json,
                 rule_kind, map_remote_url, rewrite_host, rewrite_cookie, auto_cors, skip_tls_verify,
-                header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                header_ops_json, mock_status, mock_content_type, mock_body, map_local_path, created_at, updated_at, fault_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(id) DO UPDATE SET
                group_id = excluded.group_id,
                name = excluded.name,
@@ -1042,7 +1077,8 @@ impl Database {
                mock_content_type = excluded.mock_content_type,
                mock_body = excluded.mock_body,
                map_local_path = excluded.map_local_path,
-               updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at,
+               fault_json = excluded.fault_json",
             params![
                 rule.id,
                 rule.group_id,
@@ -1065,6 +1101,7 @@ impl Database {
                 rule.map_local_path,
                 rule.created_at,
                 rule.updated_at,
+                fault_json,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1103,6 +1140,49 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn get_proxy_fault_config(&self) -> Result<crate::models::ProxyFaultConfig, String> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM proxy_kv WHERE key = 'fault_config'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let cfg = raw
+            .and_then(|s| serde_json::from_str::<crate::models::ProxyFaultConfig>(&s).ok())
+            .unwrap_or_default();
+        Ok(crate::modules::proxy::fault::normalize_fault_config(cfg))
+    }
+
+    pub fn save_proxy_fault_config(
+        &self,
+        cfg: &crate::models::ProxyFaultConfig,
+    ) -> Result<crate::models::ProxyFaultConfig, String> {
+        let normalized = crate::modules::proxy::fault::normalize_fault_config(cfg.clone());
+        let json = serde_json::to_string(&normalized).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO proxy_kv (key, value_json) VALUES ('fault_config', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(normalized)
+    }
+
+    /// Always reset global fault injection to disabled on app startup so forgotten rules
+    /// never leave users wondering why their requests hang or fail.
+    pub fn reset_proxy_fault_enabled(&self) {
+        if let Ok(mut cfg) = self.get_proxy_fault_config() {
+            if cfg.enabled {
+                cfg.enabled = false;
+                let _ = self.save_proxy_fault_config(&cfg);
+            }
+        }
     }
 }
 

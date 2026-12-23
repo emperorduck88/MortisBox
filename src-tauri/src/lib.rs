@@ -1119,6 +1119,8 @@ pub fn run() {
             modules::proxy::proxy_delete_rule,
             modules::proxy::proxy_get_filter_config,
             modules::proxy::proxy_save_filter_config,
+            modules::proxy::proxy_get_fault_config,
+            modules::proxy::proxy_save_fault_config,
             modules::proxy::proxy_list_running_apps,
         ])
         .build(tauri::generate_context!())

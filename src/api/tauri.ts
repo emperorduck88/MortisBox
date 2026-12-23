@@ -18,6 +18,7 @@ import type {
   ProxyBodyPayload,
   ProxyExchangeDetail,
   ProxyExchangeSummary,
+  ProxyFaultConfig,
   ProxyFilterConfig,
   ProxyReplayRequest,
   ProxyRule,
@@ -414,6 +415,10 @@ export const api = {
     safeInvoke<ProxyFilterConfig>("proxy_get_filter_config"),
   proxySaveFilterConfig: (config: ProxyFilterConfig) =>
     safeInvoke<ProxyFilterConfig>("proxy_save_filter_config", { config }),
+  proxyGetFaultConfig: () =>
+    safeInvoke<ProxyFaultConfig>("proxy_get_fault_config"),
+  proxySaveFaultConfig: (config: ProxyFaultConfig) =>
+    safeInvoke<ProxyFaultConfig>("proxy_save_fault_config", { config }),
   proxyListRunningApps: () =>
     safeInvoke<RunningAppInfo[]>("proxy_list_running_apps"),
 };

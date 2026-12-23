@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "@/i18n";
+import { describeFaultBrief } from "@/utils/faultFormat";
 import type { ProxyRule, ProxyRuleGroup } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
@@ -44,6 +45,9 @@ function handleAddGroup() {
 }
 
 function ruleBadgeLabel(rule: ProxyRule): string {
+  if (rule.ruleKind === "fault") {
+    return t("proxy.kind.fault");
+  }
   if (rule.ruleKind === "map_local" || rule.ruleKind === "mock") {
     return "Map Local";
   }
@@ -64,6 +68,13 @@ function summarizeRule(rule: ProxyRule): string {
   if (rule.autoCors) tags.push("CORS");
   if (rule.headerOps.length > 0) {
     tags.push(`${rule.headerOps.length} Header`);
+  }
+  if (rule.fault?.enabled) {
+    const faultBrief = describeFaultBrief(rule.fault, {
+      timeout: t("proxy.faultModeTimeout"),
+      reset: t("proxy.faultModeReset"),
+    });
+    tags.push(faultBrief || t("proxy.faultBypassBadge"));
   }
   return tags.join(" · ");
 }

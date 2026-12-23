@@ -515,6 +515,8 @@ export interface ProxyExchangeSummary {
   error: string | null;
   reqBodyState: ProxyBodyState;
   resBodyState: ProxyBodyState;
+  injectedFault?: string | null;
+  addedDelayMs?: number;
 }
 
 export interface ProxyRewriteDiff {
@@ -567,8 +569,34 @@ export interface ProxyHeaderOp {
   value: string;
 }
 
-export type ProxyRuleKind = "map_remote" | "header" | "mock" | "map_local";
+export type ProxyRuleKind = "map_remote" | "header" | "mock" | "map_local" | "fault";
 export type ProxyMatchType = "wildcard" | "regex" | "contains";
+export type ProxyFaultMode = "status" | "timeout" | "reset";
+
+export interface ProxyRuleFault {
+  enabled: boolean;
+  delaySec: number;
+  errorEnabled: boolean;
+  errorRatePct: number;
+  errorMode: ProxyFaultMode;
+  errorStatus: number;
+  errorBody: string;
+  timeoutSec: number;
+}
+
+export interface ProxyFaultConfig {
+  enabled: boolean;
+  delaySec: number;
+  errorEnabled: boolean;
+  errorRatePct: number;
+  errorMode: ProxyFaultMode;
+  errorStatus: number;
+  errorBody: string;
+  timeoutSec: number;
+  bypassLocalhost: boolean;
+  bypassOptions: boolean;
+  applyToMock: boolean;
+}
 
 export interface ProxyRule {
   id: string;
@@ -590,6 +618,7 @@ export interface ProxyRule {
   mockContentType: string;
   mockBody: string;
   mapLocalPath: string;
+  fault?: ProxyRuleFault | null;
   createdAt: number;
   updatedAt: number;
 }

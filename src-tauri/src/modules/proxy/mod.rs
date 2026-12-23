@@ -1,13 +1,14 @@
 pub mod ca;
+pub mod fault;
 pub mod filter;
 pub mod rules;
 pub mod server;
 pub mod store;
 
 use crate::models::{
-    ProxyBodyPayload, ProxyExchangeDetail, ProxyExchangeSummary, ProxyFilterConfig,
-    ProxyReplayRequest, ProxyRule, ProxyRuleGroup, ProxySettings, ProxyStatus, RunningAppInfo,
-    UpsertNotePayload,
+    ProxyBodyPayload, ProxyExchangeDetail, ProxyExchangeSummary, ProxyFaultConfig,
+    ProxyFilterConfig, ProxyReplayRequest, ProxyRule, ProxyRuleGroup, ProxySettings, ProxyStatus,
+    RunningAppInfo, UpsertNotePayload,
 };
 use crate::modules::proxy::ca::{inspect_ca_on_disk, CertificateAuthority};
 use crate::modules::proxy::rules::CompiledRuleSet;
@@ -77,6 +78,9 @@ fn restore_from_snapshot_or_disk(
 /// Called once on startup (even when module is disabled — a single cheap `exists()` check).
 /// If a previous run crashed while holding the system proxy, restores the user's network immediately.
 pub fn recover_crashed_system_proxy_if_needed(state: &AppState) {
+    // Always reset global fault injection to disabled on app startup so forgotten delays/errors
+    // never surprise users in a later session.
+    state.db().reset_proxy_fault_enabled();
     let (backup_path, temp_dir) = {
         let storage = state.storage.read();
         (
@@ -364,19 +368,23 @@ pub async fn start_proxy_internal(
     let rules = db.list_proxy_rules(None)?;
     let compiled_rules = CompiledRuleSet::compile(&groups, &rules);
     let filter_cfg = db.get_proxy_filter_config()?;
+    let fault_cfg = db.get_proxy_fault_config()?;
 
     let mut store = ExchangeStore::new(temp_dir, &proxy_cfg);
     for item in prev_store_items {
         store.push(item);
     }
 
+    let lan_ip = platform::detect_lan_ipv4().and_then(|s| s.parse().ok());
     let ctx = Arc::new(ProxySharedContext {
         app: app.clone(),
         port: proxy_cfg.port,
+        lan_ip,
         ca,
         settings: RwLock::new(proxy_cfg.clone()),
         rules: RwLock::new(compiled_rules),
         filter: RwLock::new(filter_cfg),
+        fault: RwLock::new(fault_cfg),
         store: Mutex::new(store),
         paused: AtomicBool::new(was_paused),
         ca_trusted: AtomicBool::new(ca_trusted_now),
@@ -672,13 +680,17 @@ pub async fn proxy_replay_request(
             let rules = db.list_proxy_rules(None)?;
             let compiled = CompiledRuleSet::compile(&groups, &rules);
             let filter_cfg = db.get_proxy_filter_config()?;
+            let fault_cfg = db.get_proxy_fault_config()?;
+            let lan_ip = platform::detect_lan_ipv4().and_then(|s| s.parse().ok());
             let ctx = Arc::new(ProxySharedContext {
                 app: app.clone(),
                 port: proxy_cfg.port,
+                lan_ip,
                 ca,
                 settings: RwLock::new(proxy_cfg.clone()),
                 rules: RwLock::new(compiled),
                 filter: RwLock::new(filter_cfg),
+                fault: RwLock::new(fault_cfg),
                 store: Mutex::new(ExchangeStore::new(temp_dir, &proxy_cfg)),
                 paused: AtomicBool::new(false),
                 ca_trusted: AtomicBool::new(ca_trusted_now),
@@ -899,6 +911,27 @@ pub fn proxy_save_filter_config(
         *rt.ctx.filter.write() = config.clone();
     }
     Ok(config)
+}
+
+#[tauri::command]
+pub fn proxy_get_fault_config(
+    state: tauri::State<'_, AppState>,
+) -> Result<ProxyFaultConfig, String> {
+    state.db().get_proxy_fault_config()
+}
+
+#[tauri::command]
+pub fn proxy_save_fault_config(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    config: ProxyFaultConfig,
+) -> Result<ProxyFaultConfig, String> {
+    let saved = state.db().save_proxy_fault_config(&config)?;
+    if let Some(rt) = state.proxy.lock().as_ref() {
+        *rt.ctx.fault.write() = saved.clone();
+    }
+    let _ = app.emit("proxy-fault-changed", &saved);
+    Ok(saved)
 }
 
 #[tauri::command]

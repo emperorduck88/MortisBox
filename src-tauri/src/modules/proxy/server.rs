@@ -1,8 +1,11 @@
 use crate::models::{
-    ProxyExchangeSummary, ProxyFilterConfig, ProxyHeaderEntry, ProxyReplayRequest,
-    ProxyRewriteDiff, ProxySettings,
+    ProxyExchangeSummary, ProxyFaultConfig, ProxyFilterConfig, ProxyHeaderEntry,
+    ProxyReplayRequest, ProxyRewriteDiff, ProxySettings,
 };
 use crate::modules::proxy::ca::CertificateAuthority;
+use crate::modules::proxy::fault::{
+    default_error_body_for_status, resolve_effective_fault, should_trigger_error,
+};
 use crate::modules::proxy::filter::{
     should_force_full_capture, should_mitm_connect, should_record_exchange,
 };
@@ -21,7 +24,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use parking_lot::{Mutex, RwLock};
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context as TaskContext, Poll};
@@ -39,10 +42,12 @@ pub type ProxyBoxBody = UnsyncBoxBody<Bytes, std::io::Error>;
 pub struct ProxySharedContext {
     pub app: AppHandle,
     pub port: u16,
+    pub lan_ip: Option<IpAddr>,
     pub ca: Arc<CertificateAuthority>,
     pub settings: RwLock<ProxySettings>,
     pub rules: RwLock<CompiledRuleSet>,
     pub filter: RwLock<ProxyFilterConfig>,
+    pub fault: RwLock<ProxyFaultConfig>,
     pub store: Mutex<ExchangeStore>,
     pub paused: AtomicBool,
     pub ca_trusted: AtomicBool,
@@ -192,6 +197,7 @@ async fn handle_tcp_connection(
     peer_addr: SocketAddr,
 ) {
     let port = ctx.port;
+    let local_ip = stream.local_addr().ok().map(|a| a.ip());
     let client_ip = peer_addr.ip().to_string();
     let client_app = tokio::task::spawn_blocking(move || {
         crate::platform::lookup_client_app_by_peer(peer_addr, port)
@@ -216,10 +222,10 @@ async fn handle_tcp_connection(
         let ip_s = ip_str.clone();
         async move {
             if req.method() == Method::CONNECT {
-                Ok::<_, Infallible>(handle_connect(c, req, app_n, ip_s).await)
+                Ok::<_, Infallible>(handle_connect(c, req, app_n, ip_s, local_ip).await)
             } else {
                 Ok::<_, Infallible>(
-                    handle_http_request(c, req, "http", None, app_n, ip_s).await,
+                    handle_http_request(c, req, "http", None, app_n, ip_s, local_ip).await,
                 )
             }
         }
@@ -250,6 +256,36 @@ fn plain_response(status: StatusCode, body: impl Into<Bytes>) -> Response<ProxyB
         .status(status)
         .header("Content-Type", "text/plain; charset=utf-8")
         .body(full_body(body))
+        .unwrap_or_else(|_| Response::new(empty_body()))
+}
+
+struct FailFirstStream {
+    failed: bool,
+}
+
+impl futures_util::Stream for FailFirstStream {
+    type Item = Result<Frame<Bytes>, std::io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        if self.failed {
+            Poll::Ready(None)
+        } else {
+            self.failed = true;
+            Poll::Ready(Some(Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "MortisBox simulated connection reset",
+            ))))
+        }
+    }
+}
+
+fn reset_connection_response() -> Response<ProxyBoxBody> {
+    // Declare a non-zero Content-Length then fail immediately so hyper aborts the socket
+    // and clients (fetch/axios/curl) reliably reject with a network error.
+    Response::builder()
+        .status(StatusCode::BAD_GATEWAY)
+        .header("Content-Length", "1")
+        .body(StreamBody::new(FailFirstStream { failed: false }).boxed_unsync())
         .unwrap_or_else(|_| Response::new(empty_body()))
 }
 
@@ -362,12 +398,43 @@ where
     }
 }
 
-fn is_self_target(host: &str, port: u16, proxy_port: u16) -> bool {
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+fn is_self_target(
+    host: &str,
+    port: u16,
+    proxy_port: u16,
+    local_ip: Option<IpAddr>,
+    lan_ip: Option<IpAddr>,
+) -> bool {
     if port != proxy_port {
         return false;
     }
-    let h = host.to_ascii_lowercase();
-    h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "0.0.0.0"
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "0.0.0.0" {
+        return true;
+    }
+    if let Ok(parsed) = h.parse::<IpAddr>() {
+        let target = canonical_ip(parsed);
+        if target.is_loopback() || target.is_unspecified() {
+            return true;
+        }
+        if local_ip.map(canonical_ip) == Some(target)
+            || lan_ip.map(canonical_ip) == Some(target)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 async fn handle_connect(
@@ -375,12 +442,13 @@ async fn handle_connect(
     req: Request<Incoming>,
     client_app: String,
     client_ip: String,
+    local_ip: Option<IpAddr>,
 ) -> Response<ProxyBoxBody> {
     let Some(authority) = req.uri().authority().map(|a| a.as_str().to_string()) else {
         return plain_response(StatusCode::BAD_REQUEST, "CONNECT requires host:port");
     };
     let (host, port) = split_host_port(&authority, 443);
-    if is_self_target(&host, port, ctx.port) {
+    if is_self_target(&host, port, ctx.port, local_ip, ctx.lan_ip) {
         return plain_response(StatusCode::BAD_GATEWAY, "Proxy loop prevented");
     }
 
@@ -401,7 +469,7 @@ async fn handle_connect(
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
                 if do_mitm {
-                    run_mitm_tunnel(ctx_clone, upgraded, host, port, client_app, client_ip).await;
+                    run_mitm_tunnel(ctx_clone, upgraded, host, port, client_app, client_ip, local_ip).await;
                 } else {
                     run_passthrough_tunnel(ctx_clone, upgraded, host, port).await;
                 }
@@ -474,6 +542,7 @@ async fn run_mitm_tunnel(
     port: u16,
     client_app: String,
     client_ip: String,
+    local_ip: Option<IpAddr>,
 ) {
     let Ok(server_cfg) = ctx.ca.server_config_for_host(&host) else {
         return;
@@ -498,7 +567,7 @@ async fn run_mitm_tunnel(
         let ip_s = client_ip.clone();
         async move {
             Ok::<_, Infallible>(
-                handle_http_request(c, req, "https", Some(auth), app_n, ip_s).await,
+                handle_http_request(c, req, "https", Some(auth), app_n, ip_s, local_ip).await,
             )
         }
     });
@@ -510,39 +579,78 @@ async fn run_mitm_tunnel(
         .await;
 }
 
-fn is_cert_portal_request(
-    req: &Request<Incoming>,
+fn is_cert_portal_target(
     scheme: &str,
+    uri: &Uri,
+    host_header: &str,
     connect_authority: Option<&str>,
     proxy_port: u16,
+    local_ip: Option<IpAddr>,
+    lan_ip: Option<IpAddr>,
 ) -> bool {
     if scheme != "http" || connect_authority.is_some() {
         return false;
     }
-    let host_header = req
-        .headers()
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let uri_host = req.uri().host().unwrap_or("");
-    if host_header.eq_ignore_ascii_case("mortisbox.proxy")
+    let uri_host = uri.host().unwrap_or("");
+    let (header_host, header_port) = split_host_port(host_header, 80);
+    if header_host.eq_ignore_ascii_case("mortisbox.proxy")
         || uri_host.eq_ignore_ascii_case("mortisbox.proxy")
     {
         return true;
     }
     // Direct HTTP visit to proxy listener IP:port (origin-form URI like `GET /ca.crt`)
-    if req.uri().scheme().is_none() {
-        let (_, hp) = split_host_port(host_header, 80);
-        if hp == proxy_port {
+    if uri.scheme().is_none() {
+        if header_port == proxy_port {
+            return true;
+        }
+    } else {
+        // Proxy-form absolute URI (e.g. `GET http://10.x.x.x:8888/`), when mobile configures Wi-Fi proxy before scanning QR
+        let target_port = uri.port_u16().unwrap_or(80);
+        if is_self_target(uri_host, target_port, proxy_port, local_ip, lan_ip) {
             return true;
         }
     }
     false
 }
 
+fn is_cert_portal_request(
+    req: &Request<Incoming>,
+    scheme: &str,
+    connect_authority: Option<&str>,
+    proxy_port: u16,
+    local_ip: Option<IpAddr>,
+    lan_ip: Option<IpAddr>,
+) -> bool {
+    let host_header = req
+        .headers()
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    is_cert_portal_target(
+        scheme,
+        req.uri(),
+        host_header,
+        connect_authority,
+        proxy_port,
+        local_ip,
+        lan_ip,
+    )
+}
+
 fn serve_cert_portal(ctx: &ProxySharedContext, path: &str) -> Response<ProxyBoxBody> {
+    if path.starts_with("/ca.pem") {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", "application/x-x509-ca-cert")
+            .header(
+                "Content-Disposition",
+                "attachment; filename=\"MortisBox-Root-CA.pem\"",
+            )
+            .header("Cache-Control", "no-store")
+            .body(full_body(ctx.ca.cert_pem.clone().into_bytes()))
+            .unwrap_or_else(|_| Response::new(empty_body()));
+    }
     if path.starts_with("/ca.crt")
-        || path.starts_with("/ca.pem")
         || path.starts_with("/cert")
         || path.starts_with("/ssl")
     {
@@ -554,11 +662,15 @@ fn serve_cert_portal(ctx: &ProxySharedContext, path: &str) -> Response<ProxyBoxB
                 "attachment; filename=\"MortisBox-Root-CA.crt\"",
             )
             .header("Cache-Control", "no-store")
-            .body(full_body(ctx.ca.cert_pem.clone().into_bytes()))
+            .body(full_body(ctx.ca.cert_der.clone()))
             .unwrap_or_else(|_| Response::new(empty_body()));
     }
 
-    let lan = crate::platform::detect_lan_ipv4().unwrap_or_else(|| "127.0.0.1".into());
+    let lan = ctx
+        .lan_ip
+        .map(|ip| ip.to_string())
+        .or_else(crate::platform::detect_lan_ipv4)
+        .unwrap_or_else(|| "127.0.0.1".into());
     let html = format!(
         r#"<!doctype html>
 <html lang="zh-CN">
@@ -676,8 +788,16 @@ async fn handle_http_request(
     connect_authority: Option<String>,
     client_app: String,
     client_ip: String,
+    local_ip: Option<IpAddr>,
 ) -> Response<ProxyBoxBody> {
-    if is_cert_portal_request(&req, scheme, connect_authority.as_deref(), ctx.port) {
+    if is_cert_portal_request(
+        &req,
+        scheme,
+        connect_authority.as_deref(),
+        ctx.port,
+        local_ip,
+        ctx.lan_ip,
+    ) {
         return serve_cert_portal(&ctx, req.uri().path());
     }
 
@@ -693,7 +813,7 @@ async fn handle_http_request(
         let p = parsed
             .port_u16()
             .unwrap_or(if scheme == "https" { 443 } else { 80 });
-        if is_self_target(parsed.host().unwrap_or(""), p, ctx.port) {
+        if is_self_target(parsed.host().unwrap_or(""), p, ctx.port, local_ip, ctx.lan_ip) {
             return plain_response(StatusCode::BAD_GATEWAY, "Proxy loop prevented");
         }
     }
@@ -729,9 +849,272 @@ async fn handle_http_request(
     let req_size = req_body_bytes.len() as u64;
 
     let exchange_id = Uuid::new_v4().to_string();
+    let mut matched_rule_names = eval.matched_rule_names.clone();
+
+    // Evaluate effective delay / fault injection (per-rule overrides global)
+    let effective_fault = {
+        let global_fault = ctx.fault.read();
+        resolve_effective_fault(
+            &global_fault,
+            eval.fault.as_ref(),
+            eval.fault_source.as_deref(),
+            eval.explicit_options_match,
+            &method,
+            &orig_host,
+            eval.short_circuit_is_mock,
+        )
+    };
+
+    let mut added_delay_ms: u64 = 0;
+    if let Some(eff) = effective_fault {
+        if !matched_rule_names.contains(&eff.source_label) {
+            matched_rule_names.push(eff.source_label.clone());
+        }
+        if eff.delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(eff.delay_ms)).await;
+            added_delay_ms = eff.delay_ms;
+        }
+        if should_trigger_error(&eff) {
+            match eff.error_mode.as_str() {
+                "timeout" => {
+                    tokio::time::sleep(Duration::from_millis(eff.timeout_ms)).await;
+                    added_delay_ms = added_delay_ms.saturating_add(eff.timeout_ms);
+                    let err_msg = "Simulated timeout".to_string();
+                    let body_bytes =
+                        format!("MortisBox Proxy simulated timeout ({}ms)", eff.timeout_ms)
+                            .into_bytes();
+                    let mut res_headers = vec![
+                        ProxyHeaderEntry {
+                            name: "Content-Type".into(),
+                            value: "text/plain; charset=utf-8".into(),
+                        },
+                        ProxyHeaderEntry {
+                            name: "X-MortisBox-Fault".into(),
+                            value: "timeout".into(),
+                        },
+                    ];
+                    apply_response_rewrites(&mut res_headers, &original_req_headers, &eval);
+                    res_headers.push(ProxyHeaderEntry {
+                        name: "Content-Length".into(),
+                        value: body_bytes.len().to_string(),
+                    });
+                    if should_record {
+                        let diff = Some(ProxyRewriteDiff {
+                            original_url: original_url.clone(),
+                            rewritten_url: eval.target_url.clone(),
+                            original_req_headers: original_req_headers.clone(),
+                            rewritten_req_headers: eval.headers.clone(),
+                            original_res_headers: Vec::new(),
+                            rewritten_res_headers: res_headers.clone(),
+                            matched_rules: matched_rule_names.clone(),
+                            is_mocked: false,
+                        });
+                        record_completed_exchange(
+                            &ctx,
+                            RecordParams {
+                                id: exchange_id,
+                                started_at,
+                                duration_ms: timer.elapsed().as_millis() as u64,
+                                method,
+                                scheme: scheme.to_string(),
+                                host: orig_host,
+                                path: orig_path,
+                                url: original_url,
+                                rewritten_url: (!eval.target_url.is_empty())
+                                    .then_some(eval.target_url),
+                                status: 504,
+                                content_type: "text/plain; charset=utf-8".into(),
+                                req_size,
+                                res_size: body_bytes.len() as u64,
+                                client_app,
+                                client_ip,
+                                is_https: scheme == "https",
+                                matched_rules: matched_rule_names,
+                                has_rewrite: true,
+                                is_mocked: false,
+                                error: Some(err_msg),
+                                req_headers: eval.headers,
+                                res_headers: res_headers.clone(),
+                                req_body_raw: req_body_bytes,
+                                req_ct,
+                                req_enc,
+                                res_body_raw: Some(body_bytes.clone()),
+                                res_enc: String::new(),
+                                force_full,
+                                diff,
+                                injected_fault: Some("timeout".into()),
+                                added_delay_ms,
+                            },
+                        );
+                    }
+                    let mut builder = Response::builder().status(StatusCode::GATEWAY_TIMEOUT);
+                    for h in &res_headers {
+                        if let (Ok(hn), Ok(hv)) = (
+                            HeaderName::from_bytes(h.name.as_bytes()),
+                            HeaderValue::from_str(&h.value),
+                        ) {
+                            builder = builder.header(hn, hv);
+                        }
+                    }
+                    return builder
+                        .body(full_body(body_bytes))
+                        .unwrap_or_else(|_| Response::new(empty_body()));
+                }
+                "reset" => {
+                    if should_record {
+                        let diff = Some(ProxyRewriteDiff {
+                            original_url: original_url.clone(),
+                            rewritten_url: eval.target_url.clone(),
+                            original_req_headers: original_req_headers.clone(),
+                            rewritten_req_headers: eval.headers.clone(),
+                            original_res_headers: Vec::new(),
+                            rewritten_res_headers: Vec::new(),
+                            matched_rules: matched_rule_names.clone(),
+                            is_mocked: false,
+                        });
+                        record_completed_exchange(
+                            &ctx,
+                            RecordParams {
+                                id: exchange_id,
+                                started_at,
+                                duration_ms: timer.elapsed().as_millis() as u64,
+                                method,
+                                scheme: scheme.to_string(),
+                                host: orig_host,
+                                path: orig_path,
+                                url: original_url,
+                                rewritten_url: (!eval.target_url.is_empty())
+                                    .then_some(eval.target_url),
+                                status: 0,
+                                content_type: String::new(),
+                                req_size,
+                                res_size: 0,
+                                client_app,
+                                client_ip,
+                                is_https: scheme == "https",
+                                matched_rules: matched_rule_names,
+                                has_rewrite: true,
+                                is_mocked: false,
+                                error: Some("Simulated connection reset".into()),
+                                req_headers: eval.headers,
+                                res_headers: Vec::new(),
+                                req_body_raw: req_body_bytes,
+                                req_ct,
+                                req_enc,
+                                res_body_raw: None,
+                                res_enc: String::new(),
+                                force_full,
+                                diff,
+                                injected_fault: Some("reset".into()),
+                                added_delay_ms,
+                            },
+                        );
+                    }
+                    return reset_connection_response();
+                }
+                _ => {
+                    let status_code = eff.error_status.clamp(100, 599);
+                    let fault_tag = format!("status={status_code}");
+                    let raw_body = if eff.error_body.trim().is_empty() {
+                        default_error_body_for_status(status_code)
+                    } else {
+                        eff.error_body.clone()
+                    };
+                    let ct = if raw_body.trim_start().starts_with('{')
+                        || raw_body.trim_start().starts_with('[')
+                    {
+                        "application/json; charset=utf-8"
+                    } else {
+                        "text/plain; charset=utf-8"
+                    };
+                    let body_bytes = raw_body.into_bytes();
+                    let mut res_headers = vec![
+                        ProxyHeaderEntry {
+                            name: "Content-Type".into(),
+                            value: ct.into(),
+                        },
+                        ProxyHeaderEntry {
+                            name: "X-MortisBox-Fault".into(),
+                            value: fault_tag.clone(),
+                        },
+                    ];
+                    apply_response_rewrites(&mut res_headers, &original_req_headers, &eval);
+                    res_headers.push(ProxyHeaderEntry {
+                        name: "Content-Length".into(),
+                        value: body_bytes.len().to_string(),
+                    });
+
+                    let mut builder = Response::builder().status(status_code);
+                    for h in &res_headers {
+                        if let (Ok(hn), Ok(hv)) = (
+                            HeaderName::from_bytes(h.name.as_bytes()),
+                            HeaderValue::from_str(&h.value),
+                        ) {
+                            builder = builder.header(hn, hv);
+                        }
+                    }
+                    let res_size = body_bytes.len() as u64;
+                    if should_record {
+                        let diff = Some(ProxyRewriteDiff {
+                            original_url: original_url.clone(),
+                            rewritten_url: eval.target_url.clone(),
+                            original_req_headers: original_req_headers.clone(),
+                            rewritten_req_headers: eval.headers.clone(),
+                            original_res_headers: Vec::new(),
+                            rewritten_res_headers: res_headers.clone(),
+                            matched_rules: matched_rule_names.clone(),
+                            is_mocked: false,
+                        });
+                        record_completed_exchange(
+                            &ctx,
+                            RecordParams {
+                                id: exchange_id,
+                                started_at,
+                                duration_ms: timer.elapsed().as_millis() as u64,
+                                method,
+                                scheme: scheme.to_string(),
+                                host: orig_host,
+                                path: orig_path,
+                                url: original_url,
+                                rewritten_url: (!eval.target_url.is_empty())
+                                    .then_some(eval.target_url),
+                                status: status_code,
+                                content_type: ct.into(),
+                                req_size,
+                                res_size,
+                                client_app,
+                                client_ip,
+                                is_https: scheme == "https",
+                                matched_rules: matched_rule_names,
+                                has_rewrite: true,
+                                is_mocked: false,
+                                error: None,
+                                req_headers: eval.headers,
+                                res_headers: res_headers.clone(),
+                                req_body_raw: req_body_bytes,
+                                req_ct,
+                                req_enc,
+                                res_body_raw: Some(body_bytes.clone()),
+                                res_enc: String::new(),
+                                force_full,
+                                diff,
+                                injected_fault: Some(fault_tag),
+                                added_delay_ms,
+                            },
+                        );
+                    }
+                    return builder
+                        .body(full_body(body_bytes))
+                        .unwrap_or_else(|_| Response::new(empty_body()));
+                }
+            }
+        }
+    }
+
     let has_rewrite = matched_any
         || eval.target_url != original_url
-        || eval.short_circuit.is_some();
+        || eval.short_circuit.is_some()
+        || added_delay_ms > 0;
 
     // 1. Short-circuit path: Mock / Map Local / Auto-CORS OPTIONS preflight
     if let Some(sc) = eval.short_circuit.clone() {
@@ -769,7 +1152,7 @@ async fn handle_http_request(
                 rewritten_req_headers: eval.headers.clone(),
                 original_res_headers: Vec::new(),
                 rewritten_res_headers: res_headers.clone(),
-                matched_rules: eval.matched_rule_names.clone(),
+                matched_rules: matched_rule_names.clone(),
                 is_mocked: true,
             });
             record_completed_exchange(
@@ -791,7 +1174,7 @@ async fn handle_http_request(
                     client_app,
                     client_ip,
                     is_https: scheme == "https",
-                    matched_rules: eval.matched_rule_names,
+                    matched_rules: matched_rule_names,
                     has_rewrite: true,
                     is_mocked: true,
                     error: None,
@@ -804,6 +1187,8 @@ async fn handle_http_request(
                     res_enc: String::new(),
                     force_full,
                     diff,
+                    injected_fault: None,
+                    added_delay_ms,
                 },
             );
         }
@@ -852,7 +1237,7 @@ async fn handle_http_request(
                     rewritten_req_headers: eval.headers.clone(),
                     original_res_headers: Vec::new(),
                     rewritten_res_headers: Vec::new(),
-                    matched_rules: eval.matched_rule_names.clone(),
+                    matched_rules: matched_rule_names.clone(),
                     is_mocked: false,
                 });
                 record_completed_exchange(
@@ -878,7 +1263,7 @@ async fn handle_http_request(
                         client_app,
                         client_ip,
                         is_https: scheme == "https",
-                        matched_rules: eval.matched_rule_names,
+                        matched_rules: matched_rule_names,
                         has_rewrite,
                         is_mocked: false,
                         error: Some(err_msg.clone()),
@@ -891,6 +1276,8 @@ async fn handle_http_request(
                         res_enc: String::new(),
                         force_full,
                         diff,
+                        injected_fault: None,
+                        added_delay_ms,
                     },
                 );
             }
@@ -953,7 +1340,7 @@ async fn handle_http_request(
                 rewritten_req_headers: eval.headers.clone(),
                 original_res_headers: original_res_headers.clone(),
                 rewritten_res_headers: final_res_headers.clone(),
-                matched_rules: eval.matched_rule_names.clone(),
+                matched_rules: matched_rule_names.clone(),
                 is_mocked: false,
             });
             record_completed_exchange(
@@ -975,7 +1362,7 @@ async fn handle_http_request(
                     client_app,
                     client_ip,
                     is_https: scheme == "https",
-                    matched_rules: eval.matched_rule_names,
+                    matched_rules: matched_rule_names,
                     has_rewrite,
                     is_mocked: false,
                     error: None,
@@ -988,6 +1375,8 @@ async fn handle_http_request(
                     res_enc,
                     force_full: false,
                     diff,
+                    injected_fault: None,
+                    added_delay_ms,
                 },
             );
         }
@@ -1056,7 +1445,7 @@ async fn handle_http_request(
             rewritten_req_headers: eval.headers.clone(),
             original_res_headers,
             rewritten_res_headers: final_res_headers.clone(),
-            matched_rules: eval.matched_rule_names.clone(),
+            matched_rules: matched_rule_names.clone(),
             is_mocked: false,
         });
         record_completed_exchange(
@@ -1078,7 +1467,7 @@ async fn handle_http_request(
                 client_app,
                 client_ip,
                 is_https: scheme == "https",
-                matched_rules: eval.matched_rule_names,
+                matched_rules: matched_rule_names,
                 has_rewrite,
                 is_mocked: false,
                 error: None,
@@ -1091,6 +1480,8 @@ async fn handle_http_request(
                 res_enc,
                 force_full,
                 diff,
+                injected_fault: None,
+                added_delay_ms,
             },
         );
     }
@@ -1130,6 +1521,8 @@ struct RecordParams {
     res_enc: String,
     force_full: bool,
     diff: Option<ProxyRewriteDiff>,
+    injected_fault: Option<String>,
+    added_delay_ms: u64,
 }
 
 fn record_completed_exchange(ctx: &ProxySharedContext, p: RecordParams) -> ProxyExchangeSummary {
@@ -1191,6 +1584,8 @@ fn record_completed_exchange(ctx: &ProxySharedContext, p: RecordParams) -> Proxy
         error: p.error,
         req_body_state: req_body.state_str().into(),
         res_body_state: res_body.state_str().into(),
+        injected_fault: p.injected_fault,
+        added_delay_ms: p.added_delay_ms,
     };
 
     let stored = StoredExchange {
@@ -1324,6 +1719,8 @@ pub async fn execute_replay(
                     res_enc,
                     force_full: req.force_full_capture,
                     diff: None,
+                    injected_fault: None,
+                    added_delay_ms: 0,
                 },
             );
             Ok(summary)
@@ -1362,10 +1759,123 @@ pub async fn execute_replay(
                     res_enc: String::new(),
                     force_full: false,
                     diff: None,
+                    injected_fault: None,
+                    added_delay_ms: 0,
                 },
             );
             let _ = summary;
             Err(err_msg)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cert_portal_matches_direct_and_proxy_form_lan_requests() {
+        let lan: IpAddr = "10.240.190.167".parse().unwrap();
+        let local: IpAddr = "10.240.190.167".parse().unwrap();
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+
+        // Direct origin-form request
+        let direct: Uri = "/ca.crt".parse().unwrap();
+        assert!(is_cert_portal_target(
+            "http",
+            &direct,
+            "10.240.190.167:8888",
+            None,
+            8888,
+            Some(local),
+            Some(lan),
+        ));
+
+        // Proxy-form absolute URI when phone configured Wi-Fi proxy before scanning QR
+        let proxy_root: Uri = "http://10.240.190.167:8888/".parse().unwrap();
+        assert!(is_cert_portal_target(
+            "http",
+            &proxy_root,
+            "10.240.190.167:8888",
+            None,
+            8888,
+            Some(local),
+            Some(lan),
+        ));
+
+        // PC visiting its own LAN cert URL via loopback proxy
+        let proxy_crt: Uri = "http://10.240.190.167:8888/ca.crt".parse().unwrap();
+        assert!(is_cert_portal_target(
+            "http",
+            &proxy_crt,
+            "10.240.190.167:8888",
+            None,
+            8888,
+            Some(loopback),
+            Some(lan),
+        ));
+
+        // Magic hostname (with or without explicit port)
+        let magic: Uri = "http://mortisbox.proxy/".parse().unwrap();
+        assert!(is_cert_portal_target(
+            "http",
+            &magic,
+            "mortisbox.proxy",
+            None,
+            8888,
+            Some(local),
+            Some(lan),
+        ));
+        assert!(is_cert_portal_target(
+            "http",
+            &direct,
+            "mortisbox.proxy:80",
+            None,
+            8888,
+            Some(local),
+            Some(lan),
+        ));
+
+        // Must NOT intercept different port on LAN IP or external host on same port
+        let other_port: Uri = "http://10.240.190.167:3000/api".parse().unwrap();
+        assert!(!is_cert_portal_target(
+            "http",
+            &other_port,
+            "10.240.190.167:3000",
+            None,
+            8888,
+            Some(local),
+            Some(lan),
+        ));
+        let external: Uri = "http://example.com:8888/".parse().unwrap();
+        assert!(!is_cert_portal_target(
+            "http",
+            &external,
+            "example.com:8888",
+            None,
+            8888,
+            Some(local),
+            Some(lan),
+        ));
+        // Must NOT intercept inside HTTPS MITM tunnel
+        assert!(!is_cert_portal_target(
+            "https",
+            &direct,
+            "10.240.190.167:8888",
+            Some("10.240.190.167:8888"),
+            8888,
+            Some(local),
+            Some(lan),
+        ));
+    }
+
+    #[test]
+    fn self_target_handles_ipv4_mapped_ipv6_and_ports() {
+        let lan: IpAddr = "10.240.190.167".parse().unwrap();
+        let mapped: IpAddr = "::ffff:10.240.190.167".parse().unwrap();
+        assert!(is_self_target("10.240.190.167", 8888, 8888, Some(mapped), None));
+        assert!(is_self_target("10.240.190.167", 8888, 8888, None, Some(lan)));
+        assert!(is_self_target("[::1]", 8888, 8888, None, None));
+        assert!(!is_self_target("10.240.190.167", 3000, 8888, Some(lan), Some(lan)));
     }
 }

@@ -1,4 +1,4 @@
-use crate::models::{ProxyHeaderEntry, ProxyHeaderOp, ProxyRule, ProxyRuleGroup};
+use crate::models::{ProxyHeaderEntry, ProxyHeaderOp, ProxyRule, ProxyRuleFault, ProxyRuleGroup};
 use crate::modules::proxy::filter::wildcard_match;
 use regex::Regex;
 use std::collections::HashSet;
@@ -25,6 +25,10 @@ pub struct RequestEvalOutcome {
     pub skip_tls_verify: bool,
     pub response_header_ops: Vec<ProxyHeaderOp>,
     pub short_circuit: Option<ShortCircuitResponse>,
+    pub short_circuit_is_mock: bool,
+    pub fault: Option<ProxyRuleFault>,
+    pub fault_source: Option<String>,
+    pub explicit_options_match: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +127,10 @@ impl CompiledRuleSet {
         let mut skip_tls_verify = false;
         let mut response_header_ops = Vec::new();
         let mut short_circuit: Option<ShortCircuitResponse> = None;
+        let mut short_circuit_is_mock = false;
+        let mut fault: Option<ProxyRuleFault> = None;
+        let mut fault_source: Option<String> = None;
+        let mut explicit_options_match = false;
 
         for cr in &self.rules {
             let rule = &cr.raw;
@@ -139,7 +147,7 @@ impl CompiledRuleSet {
                 rule.name.clone()
             };
             if !matched_rule_names.contains(&label) {
-                matched_rule_names.push(label);
+                matched_rule_names.push(label.clone());
             }
 
             if rule.auto_cors {
@@ -150,6 +158,18 @@ impl CompiledRuleSet {
             }
             if rule.rewrite_cookie {
                 rewrite_cookie = true;
+            }
+            if fault.is_none() {
+                if let Some(rf) = &rule.fault {
+                    if rf.enabled {
+                        fault = Some(rf.clone());
+                        fault_source = Some(label.clone());
+                        explicit_options_match = rule
+                            .methods
+                            .iter()
+                            .any(|m| m.eq_ignore_ascii_case("OPTIONS"));
+                    }
+                }
             }
 
             // Apply request header ops & collect response header ops
@@ -200,6 +220,7 @@ impl CompiledRuleSet {
                             body: rule.mock_body.as_bytes().to_vec(),
                             extra_headers: Vec::new(),
                         });
+                        short_circuit_is_mock = true;
                     }
                 }
                 "map_local" => {
@@ -222,6 +243,7 @@ impl CompiledRuleSet {
                                     body: bytes,
                                     extra_headers: Vec::new(),
                                 });
+                                short_circuit_is_mock = true;
                             }
                             Err(e) => {
                                 short_circuit = Some(ShortCircuitResponse {
@@ -230,6 +252,7 @@ impl CompiledRuleSet {
                                     body: format!("MortisBox Map Local failed: {e}").into_bytes(),
                                     extra_headers: Vec::new(),
                                 });
+                                short_circuit_is_mock = true;
                             }
                         }
                     }
@@ -287,6 +310,10 @@ impl CompiledRuleSet {
             skip_tls_verify,
             response_header_ops,
             short_circuit,
+            short_circuit_is_mock,
+            fault,
+            fault_source,
+            explicit_options_match,
         }
     }
 }

@@ -12,10 +12,18 @@ import {
   tryFormatBody,
   tryFormatJson,
 } from "@/utils/jsonHighlight";
+import {
+  createDefaultGlobalFault,
+  createDefaultRuleFault,
+  describeFaultBrief,
+  formatDelayMsLabel,
+  formatInjectedFaultLabel,
+} from "@/utils/faultFormat";
 import type {
   ProxyBodyPayload,
   ProxyExchangeDetail,
   ProxyExchangeSummary,
+  ProxyFaultConfig,
   ProxyFilterConfig,
   ProxyReplayRequest,
   ProxyRule,
@@ -26,6 +34,7 @@ import type { PreviewMediaPayload } from "@/components/ui/MediaLightbox.vue";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import ProxyCertModal from "@/components/proxy/ProxyCertModal.vue";
+import ProxyFaultModal from "@/components/proxy/ProxyFaultModal.vue";
 import ProxyRuleModal from "@/components/proxy/ProxyRuleModal.vue";
 import ProxyReplayModal from "@/components/proxy/ProxyReplayModal.vue";
 import ProxyRulesPane from "@/components/proxy/ProxyRulesPane.vue";
@@ -128,8 +137,21 @@ const filterConfig = ref<ProxyFilterConfig>({
   fullCapturePatterns: [],
 });
 
+// Global Delay / Fault Injection
+const faultConfig = ref<ProxyFaultConfig>(createDefaultGlobalFault());
+const faultActiveSummary = computed(() => {
+  if (!faultConfig.value.enabled) return "";
+  return (
+    describeFaultBrief(faultConfig.value, {
+      timeout: t("proxy.faultModeTimeout"),
+      reset: t("proxy.faultModeReset"),
+    }) || t("proxy.faultEnabledShort")
+  );
+});
+
 // Modals
 const showCertModal = ref(false);
+const showFaultModal = ref(false);
 const showRuleModal = ref(false);
 const editingRule = ref<ProxyRule | null>(null);
 const showReplayModal = ref(false);
@@ -163,6 +185,7 @@ const showProcessName = computed(() => appStore.settings.proxy.showProcessName =
 let unlistenBatch: (() => void) | null = null;
 let unlistenUpdated: (() => void) | null = null;
 let unlistenStatus: (() => void) | null = null;
+let unlistenFault: (() => void) | null = null;
 
 function triggerFlashForBatch(batch: ProxyExchangeSummary[]) {
   const nextIds = new Set(flashingIds.value);
@@ -475,9 +498,33 @@ function methodColorClass(m: string): string {
 }
 
 function rewriteBadgeText(item: ProxyExchangeSummary): string {
+  if (item.injectedFault) {
+    const label = formatInjectedFaultLabel(item.injectedFault, {
+      timeout: t("proxy.faultModeTimeout"),
+      reset: t("proxy.faultModeReset"),
+    });
+    return t("proxy.badgeFault", { fault: label });
+  }
   if (item.isMocked) return "Mock";
   if (item.rewrittenUrl) return t("proxy.badgeForwarded");
+  if ((item.addedDelayMs ?? 0) > 0) {
+    return `+${formatDelayMsLabel(item.addedDelayMs ?? 0)}`;
+  }
   return t("proxy.badgeRewritten");
+}
+
+function faultRowBadgeText(item: ProxyExchangeSummary): string | null {
+  if (item.injectedFault) {
+    const label = formatInjectedFaultLabel(item.injectedFault, {
+      timeout: t("proxy.faultModeTimeout"),
+      reset: t("proxy.faultModeReset"),
+    });
+    return t("proxy.badgeFault", { fault: label });
+  }
+  if ((item.addedDelayMs ?? 0) > 0) {
+    return `+${formatDelayMsLabel(item.addedDelayMs ?? 0)}`;
+  }
+  return null;
 }
 
 function renderBodyFormatted(payload: ProxyBodyPayload | undefined): {
@@ -603,12 +650,13 @@ function openImageLightbox(payload: ProxyBodyPayload | undefined) {
 
 async function refreshAllMeta() {
   try {
-    const [st, list, groups, allRules, fCfg] = await Promise.all([
+    const [st, list, groups, allRules, fCfg, faultCfg] = await Promise.all([
       api.proxyGetStatus(),
       api.proxyListExchanges(),
       api.proxyListRuleGroups(),
       api.proxyListRules(),
       api.proxyGetFilterConfig(),
+      api.proxyGetFaultConfig(),
     ]);
     status.value = st;
     portText.value = String(st.port);
@@ -619,6 +667,7 @@ async function refreshAllMeta() {
     }
     rules.value = allRules;
     filterConfig.value = fCfg;
+    faultConfig.value = faultCfg;
     // Restore previously selected exchange when returning from another tab (e.g. QR Code)
     if (
       appStore.proxySelectedId &&
@@ -959,7 +1008,7 @@ async function handleSendReplay(req: ProxyReplayRequest) {
 
 async function openQuickRuleFromExchange(
   item: ProxyExchangeSummary,
-  mode: "remote" | "local"
+  mode: "remote" | "local" | "fault"
 ) {
   closeContextMenu();
   const originAndPath = `${item.scheme}://${item.host}${item.path.split("?")[0]}`;
@@ -978,30 +1027,58 @@ async function openQuickRuleFromExchange(
       // fallback to default template
     }
   }
+  const basePath = item.path.split("?")[0];
   editingRule.value = {
     id: "",
     groupId: selectedGroupId.value || ruleGroups.value[0]?.id || "default",
-    name: `${mode === "remote" ? "Map Remote" : "Map Local"} ${item.path.split("?")[0]}`,
+    name:
+      mode === "remote"
+        ? `Map Remote ${basePath}`
+        : mode === "local"
+        ? `Map Local ${basePath}`
+        : `${t("proxy.kind.fault")} ${basePath}`,
     enabled: true,
     sortOrder: rules.value.length,
     matchPattern: mode === "remote" ? `${originAndPath}*` : originAndPath,
     matchType: "wildcard",
     methods: [],
-    ruleKind: mode === "remote" ? "map_remote" : "mock",
+    ruleKind: mode === "remote" ? "map_remote" : mode === "local" ? "mock" : "fault",
     mapRemoteUrl: mode === "remote" ? "http://127.0.0.1:3000" : "",
     rewriteHost: true,
     rewriteCookie: true,
-    autoCors: true,
+    autoCors: mode !== "fault",
     skipTlsVerify: false,
     headerOps: [],
     mockStatus: item.status || 200,
     mockContentType: item.contentType || "application/json; charset=utf-8",
     mockBody,
     mapLocalPath: "",
+    fault:
+      mode === "fault"
+        ? {
+            ...createDefaultRuleFault(),
+            enabled: true,
+            delaySec: 1,
+          }
+        : null,
     createdAt: 0,
     updatedAt: 0,
   };
   showRuleModal.value = true;
+}
+
+async function handleSaveFaultConfig(next: ProxyFaultConfig) {
+  try {
+    faultConfig.value = await api.proxySaveFaultConfig(next);
+    showFaultModal.value = false;
+    toast.success(
+      faultConfig.value.enabled
+        ? t("proxy.faultSavedOnToast")
+        : t("proxy.faultSavedOffToast")
+    );
+  } catch (err) {
+    toast.error(String(err));
+  }
 }
 
 // Rule Group & Rule CRUD handlers
@@ -1261,6 +1338,10 @@ onMounted(async () => {
     status.value = st;
   });
 
+  unlistenFault = await safeListen<ProxyFaultConfig>("proxy-fault-changed", (cfg) => {
+    if (cfg) faultConfig.value = cfg;
+  });
+
   if (listScrollRef.value && typeof ResizeObserver !== "undefined") {
     viewportHeight.value = listScrollRef.value.clientHeight || 500;
     resizeObserver = new ResizeObserver((entries) => {
@@ -1281,6 +1362,7 @@ onBeforeUnmount(() => {
   unlistenBatch?.();
   unlistenUpdated?.();
   unlistenStatus?.();
+  unlistenFault?.();
   resizeObserver?.disconnect();
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
   for (const timer of flashTimers.values()) clearTimeout(timer);
@@ -1366,6 +1448,26 @@ onBeforeUnmount(() => {
             :class="status.caTrusted ? 'text-[var(--success)]' : 'text-[var(--warning)]'"
           />
           <span>{{ t("proxy.certShort") }}</span>
+        </button>
+
+        <!-- Global Delay / Fault Injection Trigger -->
+        <button
+          type="button"
+          class="h-7 px-2 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          :class="
+            faultConfig.enabled
+              ? 'bg-[var(--warning)]/18 border-[var(--warning)]/55 text-[var(--warning)]'
+              : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+          "
+          :title="t('proxy.faultBtnTooltip')"
+          @click="showFaultModal = true"
+        >
+          <AppIcon
+            name="zap"
+            :size="12"
+            :class="faultConfig.enabled ? 'text-[var(--warning)]' : ''"
+          />
+          <span>{{ faultConfig.enabled ? faultActiveSummary : t("proxy.faultShort") }}</span>
         </button>
 
         <!-- Emergency Restore -->
@@ -1455,9 +1557,9 @@ onBeforeUnmount(() => {
 
     <!-- ==================== Traffic Sub-View ==================== -->
     <template v-if="subView === 'traffic'">
-      <!-- Filter Bar (Only Rewritten removed; added Host Grouping & Collapse toggle) -->
-      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-        <div class="relative flex-1 min-w-[180px]">
+      <!-- Filter Bar (single-line, search shrinks first) -->
+      <div class="flex flex-nowrap items-center gap-1.5 shrink-0 overflow-x-auto">
+        <div class="relative flex-1 min-w-[88px]">
           <AppIcon
             name="search"
             :size="14"
@@ -1471,12 +1573,12 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <div class="inline-flex items-center gap-1">
+        <div class="inline-flex items-center gap-1 shrink-0">
           <button
             v-for="tf in (['all', 'api', 'asset', 'image', 'error'] as const)"
             :key="tf"
             type="button"
-            class="h-7 px-2 rounded-lg text-[12px] border whitespace-nowrap cursor-pointer transition-colors"
+            class="h-7 px-2 rounded-lg text-[12px] border whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             :class="
               typeFilter === tf
                 ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)] font-medium'
@@ -1491,7 +1593,7 @@ onBeforeUnmount(() => {
         <!-- Group by Domain Toggle -->
         <button
           type="button"
-          class="h-7 px-2 rounded-lg text-[12px] border inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
+          class="h-7 px-2 rounded-lg text-[12px] border inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           :class="
             groupByHost
               ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)] font-medium'
@@ -1507,13 +1609,13 @@ onBeforeUnmount(() => {
         <button
           v-if="groupByHost && allHostsInView.length > 0"
           type="button"
-          class="h-7 px-2 rounded-lg text-[11.5px] border bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] whitespace-nowrap cursor-pointer"
+          class="h-7 px-2 rounded-lg text-[11.5px] border bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] whitespace-nowrap shrink-0 cursor-pointer"
           @click="toggleCollapseAll"
         >
           {{ allCollapsed ? t("proxy.expandAll") : t("proxy.collapseAll") }}
         </button>
 
-        <span class="text-[11px] font-mono text-[var(--text-muted)] ml-auto whitespace-nowrap">
+        <span class="text-[11px] font-mono text-[var(--text-muted)] ml-auto whitespace-nowrap shrink-0">
           {{ filteredExchanges.length }}/{{ exchanges.length }}
           <template v-if="status.memBodyBytes > 0">
             · {{ formatBytes(status.memBodyBytes) }}
@@ -1630,7 +1732,22 @@ onBeforeUnmount(() => {
                       <span v-if="!row.grouped" class="text-[var(--text-muted)]">{{ row.item.host }}</span>{{ row.item.path }}
                     </span>
                     <span
-                      v-if="row.item.hasRewrite || row.item.isMocked || row.item.matchedRules.length > 0"
+                      v-if="faultRowBadgeText(row.item)"
+                      class="px-1.5 py-0.5 rounded text-[11px] font-semibold shrink-0 leading-none"
+                      :class="
+                        row.item.injectedFault
+                          ? 'bg-[var(--danger)]/18 text-[var(--danger)]'
+                          : 'bg-[var(--warning)]/18 text-[var(--warning)]'
+                      "
+                      :title="row.item.matchedRules.join(', ')"
+                    >
+                      {{ faultRowBadgeText(row.item) }}
+                    </span>
+                    <span
+                      v-if="
+                        (row.item.hasRewrite || row.item.isMocked || row.item.matchedRules.length > 0) &&
+                        (row.item.isMocked || row.item.rewrittenUrl || !faultRowBadgeText(row.item))
+                      "
                       class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--warning)]/18 text-[var(--warning)] shrink-0 leading-none"
                       :title="row.item.matchedRules.join(', ')"
                     >
@@ -1909,6 +2026,23 @@ onBeforeUnmount(() => {
                   <template v-if="detail.summary.matchedRules.length > 0">
                     <span class="text-[var(--text-muted)]">{{ t("proxy.matchedRules") }}</span>
                     <span class="text-[var(--warning)]" v-html="hl(detail.summary.matchedRules.join(', '))" />
+                  </template>
+                  <template v-if="(detail.summary.addedDelayMs ?? 0) > 0">
+                    <span class="text-[var(--text-muted)]">{{ t("proxy.overviewAddedDelay") }}</span>
+                    <span class="font-mono text-[var(--warning)]">
+                      {{ formatDelayMsLabel(detail.summary.addedDelayMs ?? 0) }} ({{ detail.summary.addedDelayMs }}ms)
+                    </span>
+                  </template>
+                  <template v-if="detail.summary.injectedFault">
+                    <span class="text-[var(--text-muted)]">{{ t("proxy.overviewInjectedFault") }}</span>
+                    <span class="font-mono text-[var(--danger)]">
+                      {{
+                        formatInjectedFaultLabel(detail.summary.injectedFault, {
+                          timeout: t("proxy.faultModeTimeout"),
+                          reset: t("proxy.faultModeReset"),
+                        })
+                      }}
+                    </span>
                   </template>
                   <template v-if="detail.summary.error">
                     <span class="text-[var(--text-muted)]">Error</span>
@@ -2310,6 +2444,13 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="openQuickRuleFromExchange(ctxMenu.item, 'fault')"
+        >
+          {{ t("proxy.ctxFault") }}
+        </button>
+        <button
+          type="button"
+          class="block w-full px-3 py-1.5 text-left whitespace-nowrap truncate hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="quickCopyCurlFromCtx(ctxMenu.item)"
         >
           {{ t("proxy.ctxCopyCurl") }}
@@ -2353,6 +2494,13 @@ onBeforeUnmount(() => {
       @close="showCertModal = false"
       @updated="status = $event"
       @toggle-lan="handleToggleLan"
+    />
+
+    <ProxyFaultModal
+      :open="showFaultModal"
+      :config="faultConfig"
+      @close="showFaultModal = false"
+      @save="handleSaveFaultConfig"
     />
 
     <ProxyRuleModal
