@@ -1,0 +1,44 @@
+src-tauri/src/lib.rs
+  h_07c21ac515e6b6 1122-1123
+src-tauri/src/models.rs
+  h_07c21ac515e6b6 886-891,958-1058,1071,1083-1084
+src-tauri/src/modules/proxy/ca.rs
+  h_07c21ac515e6b6 1,125-131,225-228,232,244-246,250,262-282,295-334
+src-tauri/src/modules/proxy/fault.rs
+  h_07c21ac515e6b6 1-335
+src-tauri/src/modules/proxy/mod.rs
+  h_07c21ac515e6b6 2,9-11,81-83,371,378,382,387,683-684,688,693,916-936
+src-tauri/src/modules/proxy/rules.rs
+  h_07c21ac515e6b6 1,28-31,130-133,150,162-173,223,246,255,313-316
+src-tauri/src/modules/proxy/server.rs
+  h_07c21ac515e6b6 2-3,6-8,27,45,50,200,225,228,262-291,401-414,418-437,445,451,472,545,570,582,584-585,588-589,594-596,602-609,616-639,641-652,665,669-673,791,793-800,816,852-1113,1116-1117,1155,1177,1190-1191,1240,1266,1279-1280,1343,1365,1378-1379,1448,1470,1483-1484,1524-1525,1587-1588,1722-1723,1762-1763,1771-1881
+src-tauri/src/storage/db.rs
+  h_07c21ac515e6b6 133-155,974,979,986,990-994,1015,1050-1054,1059-1060,1080-1081,1104,1144-1186
+src/api/tauri.ts
+  h_07c21ac515e6b6 21,418-421
+src/components/proxy/ProxyFaultModal.vue
+  h_07c21ac515e6b6 1-276
+src/components/proxy/ProxyRuleModal.vue
+  h_07c21ac515e6b6 6-23,62-65,68-81,147-152,157-160,210-240,255-274,282-285,296,598-748
+src/components/proxy/ProxyRulesPane.vue
+  h_07c21ac515e6b6 4,48-50,72-78
+src/i18n/index.ts
+  h_07c21ac515e6b6 916-949,1856-1889
+src/types/models.ts
+  h_07c21ac515e6b6 518-519,572,574-599,621
+src/utils/faultFormat.ts
+  h_07c21ac515e6b6 1-117
+src/views/ProxyView.vue
+  h_07c21ac515e6b6 15-21,26,37,140-151,154,188,501-507,510-512,516-529,653,659,670,1011,1030,1034-1039,1045,1049,1056-1063,1070-1083,1341-1344,1365,1453-1472,1560-1562,1576,1581,1596,1612,1618,1735-1750,2030-2046,2444-2450,2499-2505
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "da5f91bede9773d880ee59b28b8bd3e853fa57f1",
+  "prompts": {},
+  "humans": {
+    "h_07c21ac515e6b6": {
+      "author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
