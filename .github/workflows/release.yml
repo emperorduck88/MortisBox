@@ -181,13 +181,15 @@ jobs:
           - name: macOS Apple Silicon (arm64)
             platform: macos-latest
             rust_target: aarch64-apple-darwin
-            tauri_args: --bundles dmg --target aarch64-apple-darwin
+            dmg_arch: aarch64
+            tauri_args: --bundles app --target aarch64-apple-darwin
             is_windows: false
             is_macos: true
           - name: macOS Intel (x64)
             platform: macos-latest
             rust_target: x86_64-apple-darwin
-            tauri_args: --bundles dmg --target x86_64-apple-darwin
+            dmg_arch: x64
+            tauri_args: --bundles app --target x86_64-apple-darwin
             is_windows: false
             is_macos: true
     name: Build (${{ matrix.name }})
@@ -195,8 +197,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -227,44 +227,47 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MACOSX_DEPLOYMENT_TARGET: '12.3'
+          CARGO_PROFILE_RELEASE_LTO: ${{ contains(github.ref_name, '-') && 'thin' || 'true' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ contains(github.ref_name, '-') && '8' || '1' }}
         with:
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          releaseDraft: ${{ needs.create-release.outputs.release_id != '' }}
+          releaseId: ${{ matrix.is_windows && needs.create-release.outputs.release_id || '' }}
+          releaseDraft: ${{ matrix.is_windows && needs.create-release.outputs.release_id != '' }}
           uploadUpdaterJson: false
           uploadWorkflowArtifacts: ${{ !matrix.is_macos && needs.create-release.outputs.release_id == '' }}
           retryAttempts: 2
           args: ${{ matrix.tauri_args }}
 
-      - name: Recompress macOS DMG with LZFSE (ULFO)
+      - name: Create macOS ULFO DMG
         if: matrix.is_macos
         id: macos_dmg
         shell: bash
         run: |
-          shopt -s nullglob
-          dmgs=(src-tauri/target/${{ matrix.rust_target }}/release/bundle/dmg/*.dmg)
-          if [ ${#dmgs[@]} -eq 0 ]; then
-            echo "::warning::No DMG found to recompress"
-            exit 0
+          version="${{ steps.tauri_build.outputs.appVersion }}"
+          if [ -z "$version" ]; then
+            version=$(node -p "require('./package.json').version")
           fi
-          dmg="${dmgs[0]}"
-          orig_sz=$(stat -f%z "$dmg")
-          tmp="${RUNNER_TEMP}/recompressed.dmg"
-          rm -f "$tmp"
-          hdiutil convert "$dmg" -format ULFO -ov -o "$tmp"
-          new_sz=$(stat -f%z "$tmp")
-          echo "DMG size: ${orig_sz} -> ${new_sz} bytes"
-          if [ "$new_sz" -lt "$orig_sz" ]; then
-            mv -f "$tmp" "$dmg"
-            echo "replaced=true" >> "$GITHUB_OUTPUT"
-          else
-            rm -f "$tmp"
-            echo "replaced=false" >> "$GITHUB_OUTPUT"
+          app_path="src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/MortisBox.app"
+          if [ ! -d "$app_path" ]; then
+            echo "::error::App bundle not found at $app_path"
+            exit 1
           fi
-          echo "dmg_name=$(basename "$dmg")" >> "$GITHUB_OUTPUT"
-          echo "dmg_path=$dmg" >> "$GITHUB_OUTPUT"
 
-      - name: Replace macOS DMG release asset with ULFO build
-        if: matrix.is_macos && steps.macos_dmg.outputs.replaced == 'true' && needs.create-release.outputs.release_id != ''
+          stage_dir="${RUNNER_TEMP}/dmg-stage"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+          ditto "$app_path" "$stage_dir/MortisBox.app"
+          ln -s /Applications "$stage_dir/Applications"
+
+          dmg_name="MortisBox_${version}_${{ matrix.dmg_arch }}.dmg"
+          dmg_path="${RUNNER_TEMP}/${dmg_name}"
+          rm -f "$dmg_path"
+          hdiutil create -volname "MortisBox" -srcfolder "$stage_dir" -ov -format ULFO "$dmg_path"
+
+          echo "dmg_name=$dmg_name" >> "$GITHUB_OUTPUT"
+          echo "dmg_path=$dmg_path" >> "$GITHUB_OUTPUT"
+
+      - name: Upload macOS DMG to draft release
+        if: matrix.is_macos && steps.macos_dmg.outputs.dmg_path != '' && needs.create-release.outputs.release_id != ''
         uses: actions/github-script@v8
         env:
           RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
@@ -304,7 +307,7 @@ jobs:
                 'content-length': data.length,
               },
             });
-            core.info(`Replaced ${name} with ULFO DMG on release #${release_id}`);
+            core.info(`Uploaded ${name} to release #${release_id}`);
 
       - name: Upload macOS DMG workflow artifact
         if: matrix.is_macos && steps.macos_dmg.outputs.dmg_path != '' && needs.create-release.outputs.release_id == ''
@@ -337,7 +340,7 @@ jobs:
           $zipPath = Join-Path $env:RUNNER_TEMP $zipName
           if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
           if (Get-Command 7z -ErrorAction SilentlyContinue) {
-            7z a -tzip -mx=9 $zipPath $portableExe | Out-Null
+            7z a -tzip -mx=6 $zipPath $portableExe | Out-Null
             if ($LASTEXITCODE -ne 0) {
               throw "7z failed with exit code $LASTEXITCODE"
             }
