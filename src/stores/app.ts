@@ -360,11 +360,11 @@ export const useAppStore = defineStore("app", () => {
     }
   }
 
-  async function checkForUpdates(): Promise<UpdateStatus> {
+  async function checkForUpdates(silent = false): Promise<UpdateStatus> {
     if (!isTauriEnv()) {
       return updateStatus.value;
     }
-    const res = await api.checkForUpdates();
+    const res = await api.checkForUpdates(silent);
     updateStatus.value = res;
     return res;
   }

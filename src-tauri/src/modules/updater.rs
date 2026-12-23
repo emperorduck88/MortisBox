@@ -1239,8 +1239,11 @@ pub fn dismiss_update_badge(app: AppHandle, state: tauri::State<'_, AppState>) -
 }
 
 #[tauri::command]
-pub async fn check_for_updates(app: AppHandle) -> Result<UpdateStatus, String> {
-    run_update_check(&app, false).await
+pub async fn check_for_updates(
+    app: AppHandle,
+    silent: Option<bool>,
+) -> Result<UpdateStatus, String> {
+    run_update_check(&app, silent.unwrap_or(false)).await
 }
 
 #[tauri::command]

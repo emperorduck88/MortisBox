@@ -355,7 +355,8 @@ export const api = {
   // App Updates
   getUpdateStatus: () => safeInvoke<UpdateStatus>("get_update_status"),
   dismissUpdateBadge: () => safeInvoke<UpdateStatus>("dismiss_update_badge"),
-  checkForUpdates: () => safeInvoke<UpdateStatus>("check_for_updates"),
+  checkForUpdates: (silent = false) =>
+    safeInvoke<UpdateStatus>("check_for_updates", { silent }),
   installLatestUpdate: () => safeInvoke<void>("install_latest_update"),
 
   // Network Proxy & MITM

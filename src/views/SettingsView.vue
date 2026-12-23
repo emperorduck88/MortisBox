@@ -113,6 +113,9 @@ async function loadMeta() {
 
 onMounted(() => {
   void loadMeta();
+  if (!appStore.updateStatus.checking && !appStore.updateStatus.updating) {
+    void appStore.checkForUpdates(true).catch(() => {});
+  }
 });
 
 async function commitSettings() {
@@ -514,6 +517,44 @@ async function openReleasePage() {
       </div>
     </section>
 
+    <!-- Modular switches -->
+    <section class="panel-card p-4.5 space-y-3">
+      <h3 class="text-[15px] font-semibold">{{ t("settings.modules") }}</h3>
+      <div class="grid grid-cols-2 gap-2.5 text-[13.5px]">
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modScreenshot") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.screenshot" @update:model-value="commitSettings" />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modRecorder") }}</span>
+          <AppSwitch
+            :model-value="appStore.settings.modules.screenRecorder || appStore.settings.modules.audioRecorder"
+            @update:model-value="toggleUnifiedRecorderModule"
+          />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modClipboard") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.clipboard" @update:model-value="commitSettings" />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modNotes") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.notes" @update:model-value="commitSettings" />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modReminders") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.reminders" @update:model-value="commitSettings" />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modQrcode") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.qrcode" @update:model-value="commitSettings" />
+        </label>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
+          <span>{{ t("settings.modProxy") }}</span>
+          <AppSwitch v-model="appStore.settings.modules.proxy" @update:model-value="commitSettings" />
+        </label>
+      </div>
+    </section>
+
     <!-- Hotkeys -->
     <section class="panel-card p-4.5 space-y-3.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -575,10 +616,31 @@ async function openReleasePage() {
           />
         </div>
         <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkOpenClipboard") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.openClipboard"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
           <span>{{ t("settings.hkOpenQrcode") }}</span>
           <HotkeyInput
             v-model="appStore.settings.hotkeys.openQrcode"
             placeholder="Ctrl+Q"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkQuickNote") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.quickNote"
+            @update:model-value="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[13.5px]">
+          <span>{{ t("settings.hkTogglePins") }}</span>
+          <HotkeyInput
+            v-model="appStore.settings.hotkeys.togglePinsVisibility"
             @update:model-value="commitSettings"
           />
         </div>
@@ -593,27 +655,6 @@ async function openReleasePage() {
           />
         </div>
         <div class="flex items-center justify-between gap-2 text-[13.5px]">
-          <span>{{ t("settings.hkTogglePins") }}</span>
-          <HotkeyInput
-            v-model="appStore.settings.hotkeys.togglePinsVisibility"
-            @update:model-value="commitSettings"
-          />
-        </div>
-        <div class="flex items-center justify-between gap-2 text-[13.5px]">
-          <span>{{ t("settings.hkQuickNote") }}</span>
-          <HotkeyInput
-            v-model="appStore.settings.hotkeys.quickNote"
-            @update:model-value="commitSettings"
-          />
-        </div>
-        <div class="flex items-center justify-between gap-2 text-[13.5px]">
-          <span>{{ t("settings.hkOpenClipboard") }}</span>
-          <HotkeyInput
-            v-model="appStore.settings.hotkeys.openClipboard"
-            @update:model-value="commitSettings"
-          />
-        </div>
-        <div class="flex items-center justify-between gap-2 text-[13.5px]">
           <span>{{ t("settings.hkToggleProxy") }}</span>
           <HotkeyInput
             v-model="appStore.settings.hotkeys.toggleProxy"
@@ -623,10 +664,13 @@ async function openReleasePage() {
       </div>
     </section>
 
-    <!-- Clipboard (& macOS Scroll Reverse) -->
-    <section class="panel-card p-4.5 space-y-3.5">
+    <!-- Clipboard (only rendered when module is enabled) -->
+    <section
+      v-if="appStore.settings.modules.clipboard"
+      class="panel-card p-4.5 space-y-3.5"
+    >
       <h3 class="text-[15px] font-semibold">
-        {{ appStore.supportsScrollReverse ? t("settings.clipboardAndMouse") : t("settings.clipboardSection") }}
+        {{ t("settings.clipboardSection") }}
       </h3>
 
       <div class="flex items-center justify-between gap-4">
@@ -720,16 +764,19 @@ async function openReleasePage() {
           {{ t("settings.clipboardBlacklistEmpty") }}
         </div>
       </div>
+    </section>
 
-      <div
-        v-if="appStore.supportsScrollReverse"
-        class="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)]"
-      >
+    <!-- macOS Scroll Reverse -->
+    <section
+      v-if="appStore.supportsScrollReverse && appStore.settings.modules.scrollReverse"
+      class="panel-card p-4.5"
+    >
+      <div class="flex items-center justify-between gap-4">
         <div>
           <div class="text-[14px] font-medium">{{ t("settings.scrollReverse") }}</div>
           <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.scrollReverseDesc") }}</div>
         </div>
-        <div class="flex items-center gap-3">
+        <div class="flex items-center gap-3 shrink-0">
           <label class="inline-flex items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)]">
             <input
               v-model="appStore.settings.scrollReverse.reverseHorizontal"
@@ -746,8 +793,11 @@ async function openReleasePage() {
       </div>
     </section>
 
-    <!-- Reminder ringtone -->
-    <section class="panel-card p-4.5 space-y-3">
+    <!-- Reminder ringtone (only rendered when module is enabled) -->
+    <section
+      v-if="appStore.settings.modules.reminders"
+      class="panel-card p-4.5 space-y-3"
+    >
       <h3 class="text-[15px] font-semibold">{{ t("settings.ringtone") }}</h3>
       <div class="grid grid-cols-2 gap-2.5">
         <div
@@ -780,44 +830,6 @@ async function openReleasePage() {
             <AppIcon name="volume" :size="15" />
           </button>
         </div>
-      </div>
-    </section>
-
-    <!-- Modular switches -->
-    <section class="panel-card p-4.5 space-y-3">
-      <h3 class="text-[15px] font-semibold">{{ t("settings.modules") }}</h3>
-      <div class="grid grid-cols-2 gap-2.5 text-[13.5px]">
-        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
-          <span>{{ t("settings.modScreenshot") }}</span>
-          <AppSwitch v-model="appStore.settings.modules.screenshot" @update:model-value="commitSettings" />
-        </label>
-        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
-          <span>{{ t("settings.modRecorder") }}</span>
-          <AppSwitch
-            :model-value="appStore.settings.modules.screenRecorder || appStore.settings.modules.audioRecorder"
-            @update:model-value="toggleUnifiedRecorderModule"
-          />
-        </label>
-        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
-          <span>{{ t("settings.modClipboard") }}</span>
-          <AppSwitch v-model="appStore.settings.modules.clipboard" @update:model-value="commitSettings" />
-        </label>
-        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
-          <span>{{ t("settings.modNotes") }}</span>
-          <AppSwitch v-model="appStore.settings.modules.notes" @update:model-value="commitSettings" />
-        </label>
-        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
-          <span>{{ t("settings.modReminders") }}</span>
-          <AppSwitch v-model="appStore.settings.modules.reminders" @update:model-value="commitSettings" />
-        </label>
-        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
-          <span>{{ t("settings.modQrcode") }}</span>
-          <AppSwitch v-model="appStore.settings.modules.qrcode" @update:model-value="commitSettings" />
-        </label>
-        <label class="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-elevated)]">
-          <span>{{ t("settings.modProxy") }}</span>
-          <AppSwitch v-model="appStore.settings.modules.proxy" @update:model-value="commitSettings" />
-        </label>
       </div>
     </section>
 
