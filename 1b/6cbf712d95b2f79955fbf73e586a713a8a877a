@@ -1,0 +1,14 @@
+.github/workflows/release.yml
+  h_07c21ac515e6b6 184-185,191-192,230-231,233-234,240,245-247,249-252,255-270,310,343
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1b6cbf712d95b2f79955fbf73e586a713a8a877a",
+  "prompts": {},
+  "humans": {
+    "h_07c21ac515e6b6": {
+      "author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
