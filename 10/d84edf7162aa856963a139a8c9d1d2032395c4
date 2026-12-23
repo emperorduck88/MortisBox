@@ -1,0 +1,20 @@
+src-tauri/src/modules/updater.rs
+  h_07c21ac515e6b6 1242-1246
+src/api/tauri.ts
+  h_07c21ac515e6b6 358-359
+src/stores/app.ts
+  h_07c21ac515e6b6 363,367
+src/views/SettingsView.vue
+  h_07c21ac515e6b6 116-118,520-557,619,621,625-626,628-629,634,636,641,643,647-651,653,667-671,673,767,769-774,779,796-800
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "10d84edf7162aa856963a139a8c9d1d2032395c4",
+  "prompts": {},
+  "humans": {
+    "h_07c21ac515e6b6": {
+      "author": "xuhaoran <xuhaoran02@corp.netease.com>"
+    }
+  }
+}
