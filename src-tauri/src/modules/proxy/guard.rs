@@ -53,6 +53,56 @@ pub fn is_proxy_pointing_to_port(snap: &SystemProxySnapshot, port: u16) -> bool 
     })
 }
 
+/// Strip our own `127.0.0.1:<port>` / `localhost:<port>` address out of a backup snapshot so a
+/// stale proxy left behind by a crashed run can never poison `sysproxy-backup.json` into a loop.
+pub fn sanitize_backup_snapshot(mut snap: SystemProxySnapshot, self_port: u16) -> SystemProxySnapshot {
+    if snap.platform == "macos" {
+        let mut primary_enabled = false;
+        let mut primary_server = String::new();
+        for svc in &mut snap.macos_services {
+            if svc.http_enabled
+                && svc.http_port == self_port
+                && (svc.http_server.eq_ignore_ascii_case("127.0.0.1")
+                    || svc.http_server.eq_ignore_ascii_case("localhost"))
+            {
+                svc.http_enabled = false;
+                svc.http_server.clear();
+                svc.http_port = 0;
+            }
+            if svc.https_enabled
+                && svc.https_port == self_port
+                && (svc.https_server.eq_ignore_ascii_case("127.0.0.1")
+                    || svc.https_server.eq_ignore_ascii_case("localhost"))
+            {
+                svc.https_enabled = false;
+                svc.https_server.clear();
+                svc.https_port = 0;
+            }
+            if !primary_enabled && svc.http_enabled && !svc.http_server.is_empty() && svc.http_port > 0 {
+                primary_enabled = true;
+                primary_server = format!("{}:{}", svc.http_server, svc.http_port);
+            } else if !primary_enabled
+                && svc.https_enabled
+                && !svc.https_server.is_empty()
+                && svc.https_port > 0
+            {
+                primary_enabled = true;
+                primary_server = format!("{}:{}", svc.https_server, svc.https_port);
+            }
+        }
+        snap.enabled = primary_enabled;
+        snap.server = primary_server;
+        return snap;
+    }
+
+    if is_proxy_pointing_to_port(&snap, self_port) {
+        snap.enabled = false;
+        snap.server.clear();
+        snap.override_list.clear();
+    }
+    snap
+}
+
 /// Restore system proxy from `backup_path` only if the backup still exists AND the current
 /// system proxy still points at `127.0.0.1:<port>` (so we never clobber a proxy changed later).
 pub fn restore_if_still_ours(port: u16, backup_path: &Path) -> bool {
@@ -67,6 +117,7 @@ pub fn restore_if_still_ours(port: u16, backup_path: &Path) -> bool {
         let backup = fs::read_to_string(backup_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<SystemProxySnapshot>(&raw).ok())
+            .map(|s| sanitize_backup_snapshot(s, port))
             .unwrap_or_default();
         let _ = platform::restore_system_proxy(&backup);
         let _ = fs::remove_file(backup_path);
@@ -311,5 +362,66 @@ mod tests {
         };
         assert!(is_proxy_pointing_to_port(&ours, 8888));
         assert!(!is_proxy_pointing_to_port(&ours, 7890));
+    }
+
+    #[test]
+    fn sanitizes_poisoned_self_loop_backup_snapshots() {
+        let win_poisoned = SystemProxySnapshot {
+            platform: "windows".into(),
+            enabled: true,
+            server: "127.0.0.1:8888".into(),
+            override_list: "<-loopback>".into(),
+            macos_services: Vec::new(),
+        };
+        let win_clean = sanitize_backup_snapshot(win_poisoned, 8888);
+        assert!(!win_clean.enabled);
+        assert!(win_clean.server.is_empty());
+        assert!(win_clean.override_list.is_empty());
+
+        let win_upstream = SystemProxySnapshot {
+            platform: "windows".into(),
+            enabled: true,
+            server: "127.0.0.1:7890".into(),
+            override_list: "localhost".into(),
+            macos_services: Vec::new(),
+        };
+        let win_kept = sanitize_backup_snapshot(win_upstream, 8888);
+        assert!(win_kept.enabled);
+        assert_eq!(win_kept.server, "127.0.0.1:7890");
+        assert_eq!(win_kept.override_list, "localhost");
+
+        let mac_poisoned = SystemProxySnapshot {
+            platform: "macos".into(),
+            enabled: true,
+            server: "127.0.0.1:8888".into(),
+            override_list: String::new(),
+            macos_services: vec![
+                MacOsServiceProxyState {
+                    service: "Wi-Fi".into(),
+                    http_enabled: true,
+                    http_server: "127.0.0.1".into(),
+                    http_port: 8888,
+                    https_enabled: true,
+                    https_server: "127.0.0.1".into(),
+                    https_port: 8888,
+                },
+                MacOsServiceProxyState {
+                    service: "Ethernet".into(),
+                    http_enabled: true,
+                    http_server: "127.0.0.1".into(),
+                    http_port: 7890,
+                    https_enabled: false,
+                    https_server: String::new(),
+                    https_port: 0,
+                },
+            ],
+        };
+        let mac_clean = sanitize_backup_snapshot(mac_poisoned, 8888);
+        assert!(!mac_clean.macos_services[0].http_enabled);
+        assert!(!mac_clean.macos_services[0].https_enabled);
+        assert!(mac_clean.macos_services[1].http_enabled);
+        assert_eq!(mac_clean.macos_services[1].http_port, 7890);
+        assert!(mac_clean.enabled);
+        assert_eq!(mac_clean.server, "127.0.0.1:7890");
     }
 }

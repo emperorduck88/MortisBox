@@ -42,7 +42,11 @@ impl ProxyRuntime {
             srv.stop();
         }
         if self.system_proxy_enabled {
-            let _ = restore_from_snapshot_or_disk(self.original_sysproxy.as_ref(), backup_path);
+            let _ = restore_from_snapshot_or_disk(
+                self.original_sysproxy.as_ref(),
+                backup_path,
+                self.ctx.port,
+            );
             self.system_proxy_enabled = false;
             self.original_sysproxy = None;
         }
@@ -66,11 +70,13 @@ fn write_backup_file(path: &Path, snap: &SystemProxySnapshot) -> Result<(), Stri
 fn restore_from_snapshot_or_disk(
     in_memory: Option<&SystemProxySnapshot>,
     backup_path: &Path,
+    self_port: u16,
 ) -> Result<(), String> {
-    let snap = in_memory
+    let raw_snap = in_memory
         .cloned()
         .or_else(|| read_backup_file(backup_path))
         .unwrap_or_default();
+    let snap = guard::sanitize_backup_snapshot(raw_snap, self_port);
     let res = platform::restore_system_proxy(&snap);
     let _ = fs::remove_file(backup_path);
     guard::deactivate_guard();
@@ -83,6 +89,7 @@ pub fn recover_crashed_system_proxy_if_needed(state: &AppState) {
     // Always reset global fault injection to disabled on app startup so forgotten delays/errors
     // never surprise users in a later session.
     state.db().reset_proxy_fault_enabled();
+    let self_port = state.settings.read().proxy.port;
     let (backup_path, temp_dir) = {
         let storage = state.storage.read();
         (
@@ -91,7 +98,7 @@ pub fn recover_crashed_system_proxy_if_needed(state: &AppState) {
         )
     };
     if backup_path.exists() {
-        let _ = restore_from_snapshot_or_disk(None, &backup_path);
+        let _ = restore_from_snapshot_or_disk(None, &backup_path, self_port);
     }
     // Also remove any stale spilled large-body temp files from a crashed run
     if temp_dir.exists() {
@@ -101,13 +108,14 @@ pub fn recover_crashed_system_proxy_if_needed(state: &AppState) {
 
 /// Called on graceful app exit or when the user disables the proxy module in Settings.
 pub fn shutdown_proxy_runtime(state: &AppState) {
+    let self_port = state.settings.read().proxy.port;
     let backup_path = state.storage.read().proxy_sysproxy_backup_path();
     let temp_dir = state.storage.read().proxy_temp_dir();
     let mut guard = state.proxy.lock();
     if let Some(mut rt) = guard.take() {
         rt.shutdown_and_restore(&backup_path);
     } else if backup_path.exists() {
-        let _ = restore_from_snapshot_or_disk(None, &backup_path);
+        let _ = restore_from_snapshot_or_disk(None, &backup_path, self_port);
     }
     if temp_dir.exists() {
         cleanup_proxy_temp_dir(&temp_dir);
@@ -429,8 +437,11 @@ pub async fn start_proxy_internal(
                 srv.stop();
             }
             if old.system_proxy_enabled {
-                let _ =
-                    restore_from_snapshot_or_disk(old.original_sysproxy.as_ref(), &backup_path);
+                let _ = restore_from_snapshot_or_disk(
+                    old.original_sysproxy.as_ref(),
+                    &backup_path,
+                    old.ctx.port,
+                );
             }
             let items = std::mem::take(&mut old.ctx.store.lock().items);
             (items, paused)
@@ -468,7 +479,10 @@ pub async fn start_proxy_internal(
     let ca_trusted_now = platform::is_root_ca_trusted(&ca.fingerprint);
 
     // Read existing system proxy BEFORE taking over so we can chain it as upstream!
-    let orig_snapshot = platform::read_system_proxy().ok();
+    // Sanitize out our own port in case a previous crashed run left `127.0.0.1:<port>` behind.
+    let orig_snapshot = platform::read_system_proxy()
+        .ok()
+        .map(|s| guard::sanitize_backup_snapshot(s, proxy_cfg.port));
     let effective_upstream =
         resolve_effective_upstream(&proxy_cfg, orig_snapshot.as_ref(), proxy_cfg.port);
     let clients = ProxySharedContext::build_clients(effective_upstream.as_deref())?;
@@ -551,8 +565,11 @@ pub fn stop_proxy_internal(app: &AppHandle, state: &AppState) -> ProxyStatus {
                 srv.stop();
             }
             if rt.system_proxy_enabled {
-                let _ =
-                    restore_from_snapshot_or_disk(rt.original_sysproxy.as_ref(), &backup_path);
+                let _ = restore_from_snapshot_or_disk(
+                    rt.original_sysproxy.as_ref(),
+                    &backup_path,
+                    rt.ctx.port,
+                );
                 rt.system_proxy_enabled = false;
                 rt.original_sysproxy = None;
             }
@@ -615,7 +632,10 @@ pub fn proxy_toggle_system_proxy(
             );
         }
         if enabled && !rt.system_proxy_enabled {
-            let snap = platform::read_system_proxy().unwrap_or_default();
+            let snap = platform::read_system_proxy()
+                .ok()
+                .map(|s| guard::sanitize_backup_snapshot(s, rt.ctx.port))
+                .unwrap_or_default();
             write_backup_file(&backup_path, &snap)?;
             platform::set_system_proxy(rt.ctx.port)?;
             rt.system_proxy_enabled = true;
@@ -629,7 +649,11 @@ pub fn proxy_toggle_system_proxy(
                 *rt.ctx.clients.write() = clients;
             }
         } else if !enabled && rt.system_proxy_enabled {
-            restore_from_snapshot_or_disk(rt.original_sysproxy.as_ref(), &backup_path)?;
+            restore_from_snapshot_or_disk(
+                rt.original_sysproxy.as_ref(),
+                &backup_path,
+                rt.ctx.port,
+            )?;
             rt.system_proxy_enabled = false;
             rt.original_sysproxy = None;
         }
@@ -647,16 +671,16 @@ pub fn proxy_emergency_restore_system_proxy(
     state: tauri::State<'_, AppState>,
 ) -> Result<ProxyStatus, String> {
     let backup_path = state.storage.read().proxy_sysproxy_backup_path();
-    let in_mem = {
+    let (in_mem, self_port) = {
         let mut guard = state.proxy.lock();
         if let Some(rt) = guard.as_mut() {
             rt.system_proxy_enabled = false;
-            rt.original_sysproxy.take()
+            (rt.original_sysproxy.take(), rt.ctx.port)
         } else {
-            None
+            (None, state.settings.read().proxy.port)
         }
     };
-    restore_from_snapshot_or_disk(in_mem.as_ref(), &backup_path)?;
+    restore_from_snapshot_or_disk(in_mem.as_ref(), &backup_path, self_port)?;
     let status = build_status(&state);
     let _ = app.emit("proxy-status-changed", &status);
     let full_settings = state.settings.read().clone();
