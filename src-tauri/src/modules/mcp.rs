@@ -1,7 +1,7 @@
 use crate::models::{
     McpSettings, McpStatus, ProxyBodyPayload, ProxyExchangeSummary, ProxyFaultConfig,
     ProxyHeaderEntry, ProxyHeaderOp, ProxyReplayRequest, ProxyRewriteDiff, ProxyRule,
-    ProxyRuleFault, ProxyRuleGroup,
+    ProxyRuleFault, ProxyRuleGroup, UpsertNotePayload,
 };
 use crate::modules::proxy;
 use crate::state::{tr, AppState};
@@ -518,7 +518,7 @@ async fn handle_jsonrpc_message(
                         "name": "mortisbox",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "MortisBox local MCP server exposing the HTTP/HTTPS MITM proxy (status, start/stop, running apps, capture filter allow/block lists, capture search/filter/inspect/clear/save body/save to note, mock/map_local/map_remote/header/fault rules & rule groups, replay, global fault injection) and read-only clipboard history."
+                    "instructions": "MortisBox local MCP server exposing the HTTP/HTTPS MITM proxy (status, start/stop, running apps, capture filter allow/block lists, capture search/filter/inspect/clear/save body/save to note, mock/map_local/map_remote/header/fault rules & rule groups, replay, global fault injection), notes (list/read, create/update, soft-delete to Trash), and read-only clipboard history."
                 }),
             ))
         }
@@ -840,6 +840,48 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "notes_list",
+            "description": "List or read MortisBox notes. Pass id to fetch a single note with pagination via contentOffset/contentLimit, or use query/tag to search.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional note ID to read a single note directly." },
+                    "query": { "type": "string", "description": "Optional keyword search across title, content, tags, and attachment names." },
+                    "tag": { "type": "string", "description": "Optional tag filter." },
+                    "includeTrash": { "type": "boolean", "description": "When true, list notes in Trash instead of active notes (default false)." },
+                    "includeContent": { "type": "boolean", "description": "Include note content body (default true)." },
+                    "contentOffset": { "type": "integer", "minimum": 0, "description": "Character offset into note content (default 0)." },
+                    "contentLimit": { "type": "integer", "minimum": 1, "maximum": 131072, "description": "Max characters of content per note (default 8192)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max notes to return when listing (default 20)." }
+                }
+            }
+        }),
+        json!({
+            "name": "notes_upsert",
+            "description": "Create a new MortisBox note or update an existing note by id (omitted fields keep their existing values). Syncs live to the Notes UI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Existing note ID to update; omit to create a new note." },
+                    "title": { "type": "string", "description": "Note title." },
+                    "content": { "type": "string", "description": "Note body (plain text or editor HTML)." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "List of tags." },
+                    "isPinned": { "type": "boolean", "description": "Whether the note is pinned." }
+                }
+            }
+        }),
+        json!({
+            "name": "notes_soft_delete",
+            "description": "Move a MortisBox note to Trash (reversible soft delete; permanent deletion is not exposed).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Note ID to move to Trash." }
+                },
+                "required": ["id"]
+            }
+        }),
+        json!({
             "name": "clipboard_list",
             "description": "Read-only access to MortisBox clipboard history items (text, files, and image metadata).",
             "inputSchema": {
@@ -894,6 +936,9 @@ async fn call_tool(
             serde_json::to_value(cfg).map_err(|e| e.to_string())
         }
         "proxy_set_fault_config" => tool_proxy_set_fault_config(app, state, args),
+        "notes_list" => tool_notes_list(state, args),
+        "notes_upsert" => tool_notes_upsert(app, state, args),
+        "notes_soft_delete" => tool_notes_soft_delete(app, state, args),
         "clipboard_list" => tool_clipboard_list(state, args),
         _ => Err(format!("Unknown tool: {name}")),
     }
@@ -1708,6 +1753,176 @@ fn tool_proxy_set_fault_config(
 
     let saved = proxy::save_fault_config_internal(app, state, cfg)?;
     serde_json::to_value(saved).map_err(|e| e.to_string())
+}
+
+fn tool_notes_list(state: &AppState, args: &Value) -> Result<Value, String> {
+    let note_id = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let tag = args.get("tag").and_then(|v| v.as_str()).unwrap_or("");
+    let include_trash = args
+        .get("includeTrash")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let include_content = args
+        .get("includeContent")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let content_offset = args
+        .get("contentOffset")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    let content_limit = args
+        .get("contentLimit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8_192)
+        .clamp(1, 131_072) as usize;
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 100) as usize;
+
+    let rows = if let Some(id) = note_id {
+        match state.db().get_note(id)? {
+            Some(note) => vec![note],
+            None => return Err(format!("Note not found: {id}")),
+        }
+    } else {
+        state.db().list_notes(query, tag, include_trash)?
+    };
+
+    let total = rows.len();
+    let items: Vec<Value> = rows
+        .into_iter()
+        .take(limit)
+        .map(|n| {
+            let mut obj = json!({
+                "id": n.id,
+                "title": n.title,
+                "tags": n.tags,
+                "isPinned": n.is_pinned,
+                "isDeleted": n.is_deleted,
+                "attachmentCount": n.attachments.len(),
+                "createdAt": n.created_at,
+                "updatedAt": n.updated_at,
+            });
+            if include_content {
+                let (slice, total_chars, has_more, next_offset) =
+                    slice_text_window(&n.content, content_offset, content_limit);
+                if let Some(m) = obj.as_object_mut() {
+                    m.insert("content".into(), Value::String(slice));
+                    m.insert("contentOffset".into(), json!(content_offset));
+                    m.insert("totalContentChars".into(), json!(total_chars));
+                    m.insert("hasMoreContent".into(), json!(has_more));
+                    m.insert("nextContentOffset".into(), json!(next_offset));
+                }
+            }
+            obj
+        })
+        .collect();
+
+    Ok(json!({
+        "total": total,
+        "returned": items.len(),
+        "items": items,
+    }))
+}
+
+fn tool_notes_upsert(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, String> {
+    let req_id = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let existing = if let Some(id) = req_id {
+        state.db().get_note(id)?
+    } else {
+        None
+    };
+
+    let mut payload = match existing {
+        Some(n) => UpsertNotePayload {
+            id: Some(n.id),
+            title: n.title,
+            content: n.content,
+            tags: n.tags,
+            is_pinned: n.is_pinned,
+        },
+        None => UpsertNotePayload {
+            id: req_id.map(str::to_string),
+            title: String::new(),
+            content: String::new(),
+            tags: Vec::new(),
+            is_pinned: false,
+        },
+    };
+
+    if let Some(v) = args.get("title").and_then(|v| v.as_str()) {
+        payload.title = v.to_string();
+    }
+    if let Some(v) = args.get("content").and_then(|v| v.as_str()) {
+        payload.content = v.to_string();
+    }
+    if let Some(v) = args.get("tags") {
+        let tags: Vec<String> = serde_json::from_value(v.clone())
+            .map_err(|e| format!("Invalid 'tags': {e}"))?;
+        payload.tags = tags
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    if let Some(v) = args.get("isPinned").and_then(|v| v.as_bool()) {
+        payload.is_pinned = v;
+    }
+
+    if payload.title.trim().is_empty() && payload.content.trim().is_empty() {
+        return Err("At least one of 'title' or 'content' must be non-empty".to_string());
+    }
+
+    let saved = state.db().upsert_note(&payload)?;
+    let _ = app.emit("notes-updated", ());
+    Ok(json!({
+        "id": saved.id,
+        "title": saved.title,
+        "tags": saved.tags,
+        "isPinned": saved.is_pinned,
+        "contentChars": saved.content.chars().count(),
+        "createdAt": saved.created_at,
+        "updatedAt": saved.updated_at,
+    }))
+}
+
+fn tool_notes_soft_delete(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, String> {
+    let id = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing required argument 'id'".to_string())?;
+    if state.db().get_note(id)?.is_none() {
+        return Err(format!("Note not found: {id}"));
+    }
+    state.db().soft_delete_note(id)?;
+    let _ = app.emit("notes-updated", ());
+    Ok(json!({
+        "deleted": true,
+        "movedToTrash": true,
+        "id": id,
+    }))
 }
 
 fn tool_clipboard_list(state: &AppState, args: &Value) -> Result<Value, String> {
