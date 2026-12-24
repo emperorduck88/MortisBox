@@ -1,0 +1,50 @@
+package.json
+  h_15ad1206ad6a02 4
+src-tauri/Cargo.lock
+  h_15ad1206ad6a02 2685,5020
+src-tauri/Cargo.toml
+  h_15ad1206ad6a02 3,26,71
+src-tauri/src/lib.rs
+  h_15ad1206ad6a02 839,896-897,1128-1130
+src-tauri/src/main.rs
+  h_15ad1206ad6a02 5-7
+src-tauri/src/models.rs
+  h_15ad1206ad6a02 271-307,362-363,384
+src-tauri/src/modules/mcp.rs
+  h_15ad1206ad6a02 1-1977
+src-tauri/src/modules/mod.rs
+  h_15ad1206ad6a02 5
+src-tauri/src/modules/proxy/guard.rs
+  h_15ad1206ad6a02 1-315
+src-tauri/src/modules/proxy/mod.rs
+  h_15ad1206ad6a02 4,76,183,195-302,528,623,673,731-735,737-743,752,756,763,765,769-772,778,824-906,974,983,1000,1009,1019-1021,1028,1032-1040,1054,1059
+src-tauri/src/modules/settings.rs
+  h_15ad1206ad6a02 69-71,117-120
+src-tauri/src/state.rs
+  h_15ad1206ad6a02 67-68,103
+src-tauri/tauri.conf.json
+  h_15ad1206ad6a02 4
+src/api/tauri.ts
+  h_15ad1206ad6a02 12,425-428
+src/i18n/index.ts
+  h_15ad1206ad6a02 176-194,1135-1153
+src/stores/app.ts
+  h_15ad1206ad6a02 122-127,270-275,327-332
+src/types/models.ts
+  h_15ad1206ad6a02 95-108,125
+src/views/ProxyView.vue
+  h_15ad1206ad6a02 189-191,1348-1370,1392-1394
+src/views/SettingsView.vue
+  h_15ad1206ad6a02 2,4,13,28-34,37,112,115,119,125,130-136,139-186,1048-1165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e92e30ff07098dbce095aac7c2c3f682686338b0",
+  "prompts": {},
+  "humans": {
+    "h_15ad1206ad6a02": {
+      "author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
