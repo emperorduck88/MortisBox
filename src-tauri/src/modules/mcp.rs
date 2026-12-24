@@ -603,7 +603,8 @@ fn tool_definitions() -> Vec<Value> {
                     "statusMin": { "type": "integer", "description": "Minimum HTTP status code (inclusive)." },
                     "statusMax": { "type": "integer", "description": "Maximum HTTP status code (inclusive)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Max items to return (default 50)." },
-                    "newestFirst": { "type": "boolean", "description": "Sort newest exchanges first (default true)." }
+                    "newestFirst": { "type": "boolean", "description": "Sort newest exchanges first (default true)." },
+                    "waitMs": { "type": "integer", "minimum": 0, "maximum": 15000, "description": "Optional wait in milliseconds (0-15000). Polls every 200ms and returns immediately once at least one matching exchange is found." }
                 }
             }
         }),
@@ -865,7 +866,7 @@ async fn call_tool(
     match name {
         "proxy_get_status" => serde_json::to_value(proxy::build_status(state)).map_err(|e| e.to_string()),
         "proxy_set_running" => tool_proxy_set_running(app, state, args).await,
-        "proxy_search_exchanges" => tool_proxy_search_exchanges(state, args),
+        "proxy_search_exchanges" => tool_proxy_search_exchanges(state, args).await,
         "proxy_get_exchange" => tool_proxy_get_exchange(state, mask_sensitive_headers, args),
         "proxy_list_running_apps" => {
             let items = proxy::list_running_apps_internal(state);
@@ -1013,7 +1014,7 @@ fn matches_exchange_filters(s: &ProxyExchangeSummary, f: &ExchangeSearchFilters)
     true
 }
 
-fn tool_proxy_search_exchanges(state: &AppState, args: &Value) -> Result<Value, String> {
+async fn tool_proxy_search_exchanges(state: &AppState, args: &Value) -> Result<Value, String> {
     let query = args
         .get("query")
         .and_then(|v| v.as_str())
@@ -1077,11 +1078,39 @@ fn tool_proxy_search_exchanges(state: &AppState, args: &Value) -> Result<Value, 
         .get("newestFirst")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    let wait_ms = args
+        .get("waitMs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .clamp(0, 15_000);
 
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+    loop {
+        let result = run_proxy_search(state, query, &filters, limit, newest_first);
+        let returned = result
+            .get("returned")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if returned > 0 || wait_ms == 0 || tokio::time::Instant::now() >= deadline {
+            return Ok(result);
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let step = remaining.min(std::time::Duration::from_millis(200));
+        tokio::time::sleep(step).await;
+    }
+}
+
+fn run_proxy_search(
+    state: &AppState,
+    query: &str,
+    filters: &ExchangeSearchFilters,
+    limit: usize,
+    newest_first: bool,
+) -> Value {
     let mut matched: Vec<ProxyExchangeSummary> = {
         let guard = state.proxy.lock();
         let Some(rt) = guard.as_ref() else {
-            return Ok(json!({ "total": 0, "returned": 0, "items": [] }));
+            return json!({ "total": 0, "returned": 0, "items": [] });
         };
         let store = rt.ctx.store.lock();
         let id_filter: Option<std::collections::HashSet<String>> = if query.is_empty() {
@@ -1099,7 +1128,7 @@ fn tool_proxy_search_exchanges(state: &AppState, args: &Value) -> Result<Value, 
                         return None;
                     }
                 }
-                if !matches_exchange_filters(s, &filters) {
+                if !matches_exchange_filters(s, filters) {
                     return None;
                 }
                 Some(s.clone())
@@ -1114,11 +1143,11 @@ fn tool_proxy_search_exchanges(state: &AppState, args: &Value) -> Result<Value, 
     matched.truncate(limit);
     let returned = matched.len();
 
-    Ok(json!({
+    json!({
         "total": total,
         "returned": returned,
         "items": matched,
-    }))
+    })
 }
 
 fn tool_proxy_save_body_to_file(state: &AppState, args: &Value) -> Result<Value, String> {
@@ -1622,7 +1651,16 @@ fn tool_proxy_save_filter_config(
     }
 
     let saved = proxy::save_filter_config_internal(app, state, cfg)?;
-    serde_json::to_value(saved).map_err(|e| e.to_string())
+    let mut val = serde_json::to_value(saved).map_err(|e| e.to_string())?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "note".into(),
+            Value::String(
+                "Filter changes apply immediately to new connections. Existing TLS/HTTP2 keep-alive connections must reload the page or open a new tab to re-run HTTPS CONNECT filtering.".into(),
+            ),
+        );
+    }
+    Ok(val)
 }
 
 fn tool_proxy_set_fault_config(

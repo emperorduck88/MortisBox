@@ -136,6 +136,11 @@ const filterConfig = ref<ProxyFilterConfig>({
   rulesOverrideFilter: true,
   fullCapturePatterns: [],
 });
+const hasActiveFilter = computed(
+  () =>
+    (filterConfig.value.appMode !== "all" && filterConfig.value.appList.length > 0) ||
+    (filterConfig.value.urlMode !== "all" && filterConfig.value.urlList.length > 0)
+);
 
 // Global Delay / Fault Injection
 const faultConfig = ref<ProxyFaultConfig>(createDefaultGlobalFault());
@@ -1548,7 +1553,14 @@ onBeforeUnmount(() => {
             "
             @click="subView = 'filters'"
           >
-            {{ t("proxy.tabFilters") }}
+            <span class="inline-flex items-center gap-1">
+              {{ t("proxy.tabFilters") }}
+              <span
+                v-if="hasActiveFilter"
+                class="w-1.5 h-1.5 rounded-full shrink-0"
+                :class="subView === 'filters' ? 'bg-white' : 'bg-[var(--warning)]'"
+              />
+            </span>
           </button>
         </div>
 

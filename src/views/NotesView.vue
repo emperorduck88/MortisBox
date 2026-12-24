@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { api, fallbackToOriginalImage, isTauriEnv, toMediaUrl } from "@/api/tauri";
+import { api, fallbackToOriginalImage, isTauriEnv, safeListen, toMediaUrl } from "@/api/tauri";
 import { useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { useI18n } from "@/i18n";
@@ -661,6 +661,8 @@ const SUPPORTED_MEDIA_EXTS = new Set([
   "mp3", "m4a", "wav", "ogg", "flac", "aac",
 ]);
 
+let unlistenNotesUpdated: (() => void) | null = null;
+
 onMounted(async () => {
   window.addEventListener("pointerdown", closeColorMenuOutside);
   document.addEventListener("selectionchange", updateActiveFormattingState);
@@ -669,6 +671,12 @@ onMounted(async () => {
   } else {
     void refresh(false);
   }
+  unlistenNotesUpdated = await safeListen("notes-updated", () => {
+    void (async () => {
+      await flushPendingAutoSave();
+      await refresh(true);
+    })();
+  });
   if (isTauriEnv()) {
     try {
       unlistenDragDrop = await getCurrentWindow().onDragDropEvent(async (ev) => {
@@ -702,6 +710,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("pointerdown", closeColorMenuOutside);
   document.removeEventListener("selectionchange", updateActiveFormattingState);
   unlistenDragDrop?.();
+  unlistenNotesUpdated?.();
   void flushPendingAutoSave();
 });
 
