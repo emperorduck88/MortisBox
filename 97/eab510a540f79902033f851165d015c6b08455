@@ -1,0 +1,24 @@
+package.json
+  h_15ad1206ad6a02 4
+src-tauri/Cargo.lock
+  h_15ad1206ad6a02 2685
+src-tauri/Cargo.toml
+  h_15ad1206ad6a02 3
+src-tauri/src/modules/mcp.rs
+  h_15ad1206ad6a02 4,521,842-883,939-941,1758-1927
+src-tauri/tauri.conf.json
+  h_15ad1206ad6a02 4
+src/i18n/index.ts
+  h_15ad1206ad6a02 177,1136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "97eab510a540f79902033f851165d015c6b08455",
+  "prompts": {},
+  "humans": {
+    "h_15ad1206ad6a02": {
+      "author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
