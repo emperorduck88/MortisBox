@@ -1,0 +1,26 @@
+package.json
+  h_15ad1206ad6a02 4
+src-tauri/Cargo.lock
+  h_15ad1206ad6a02 2685
+src-tauri/Cargo.toml
+  h_15ad1206ad6a02 3
+src-tauri/src/modules/mcp.rs
+  h_15ad1206ad6a02 606-607,869,1017,1081-1101,1103-1109,1113,1131,1146,1150,1654-1663
+src-tauri/tauri.conf.json
+  h_15ad1206ad6a02 4
+src/views/NotesView.vue
+  h_15ad1206ad6a02 5,664-665,674-679,713
+src/views/ProxyView.vue
+  h_15ad1206ad6a02 139-143,1556-1563
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0a0759012aa96f1a8030f25f40c7e6f95dd0ab87",
+  "prompts": {},
+  "humans": {
+    "h_15ad1206ad6a02": {
+      "author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
