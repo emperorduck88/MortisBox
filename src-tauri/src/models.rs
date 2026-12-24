@@ -268,6 +268,43 @@ impl Default for ProxySettings {
     }
 }
 
+fn default_mcp_port() -> u16 {
+    18888
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_mcp_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default = "default_true")]
+    pub mask_sensitive_headers: bool,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_mcp_port(),
+            token: String::new(),
+            mask_sensitive_headers: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpStatus {
+    pub running: bool,
+    pub port: u16,
+    pub endpoint_url: String,
+    pub last_error: Option<String>,
+}
+
 fn default_language() -> String {
     "zh".into()
 }
@@ -322,6 +359,8 @@ pub struct AppSettings {
     pub reminders: ReminderSettings,
     #[serde(default)]
     pub proxy: ProxySettings,
+    #[serde(default)]
+    pub mcp: McpSettings,
 }
 
 impl Default for AppSettings {
@@ -342,6 +381,7 @@ impl Default for AppSettings {
             scroll_reverse: ScrollReverseSettings::default(),
             reminders: ReminderSettings::default(),
             proxy: ProxySettings::default(),
+            mcp: McpSettings::default(),
         }
     }
 }

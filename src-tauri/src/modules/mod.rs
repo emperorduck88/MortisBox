@@ -2,6 +2,7 @@ pub mod asr;
 pub mod capture;
 pub mod clipboard;
 pub mod hotkeys;
+pub mod mcp;
 pub mod notes;
 pub mod proxy;
 pub mod recorder;

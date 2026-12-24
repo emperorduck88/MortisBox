@@ -92,6 +92,20 @@ export interface ProxySettings {
   showProcessName: boolean;
 }
 
+export interface McpSettings {
+  enabled: boolean;
+  port: number;
+  token: string;
+  maskSensitiveHeaders: boolean;
+}
+
+export interface McpStatus {
+  running: boolean;
+  port: number;
+  endpointUrl: string;
+  lastError: string | null;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   language: LanguageMode;
@@ -108,6 +122,7 @@ export interface AppSettings {
   scrollReverse: ScrollReverseSettings;
   reminders: ReminderSettings;
   proxy: ProxySettings;
+  mcp: McpSettings;
 }
 
 export interface StorageInitStatus {

@@ -186,6 +186,9 @@ let unlistenBatch: (() => void) | null = null;
 let unlistenUpdated: (() => void) | null = null;
 let unlistenStatus: (() => void) | null = null;
 let unlistenFault: (() => void) | null = null;
+let unlistenRules: (() => void) | null = null;
+let unlistenCleared: (() => void) | null = null;
+let unlistenFilter: (() => void) | null = null;
 
 function triggerFlashForBatch(batch: ProxyExchangeSummary[]) {
   const nextIds = new Set(flashingIds.value);
@@ -1342,6 +1345,29 @@ onMounted(async () => {
     if (cfg) faultConfig.value = cfg;
   });
 
+  unlistenRules = await safeListen("proxy-rules-changed", () => {
+    void Promise.all([api.proxyListRuleGroups(), api.proxyListRules()])
+      .then(([groups, allRules]) => {
+        ruleGroups.value = groups;
+        if (!groups.some((g) => g.id === selectedGroupId.value) && groups[0]) {
+          selectedGroupId.value = groups[0].id;
+        }
+        rules.value = allRules;
+      })
+      .catch(() => {});
+  });
+
+  unlistenCleared = await safeListen("proxy-exchanges-cleared", () => {
+    exchanges.value = [];
+    selectedId.value = null;
+    detail.value = null;
+    status.value.capturedCount = 0;
+  });
+
+  unlistenFilter = await safeListen<ProxyFilterConfig>("proxy-filter-changed", (cfg) => {
+    if (cfg) filterConfig.value = cfg;
+  });
+
   if (listScrollRef.value && typeof ResizeObserver !== "undefined") {
     viewportHeight.value = listScrollRef.value.clientHeight || 500;
     resizeObserver = new ResizeObserver((entries) => {
@@ -1363,6 +1389,9 @@ onBeforeUnmount(() => {
   unlistenUpdated?.();
   unlistenStatus?.();
   unlistenFault?.();
+  unlistenRules?.();
+  unlistenCleared?.();
+  unlistenFilter?.();
   resizeObserver?.disconnect();
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
   for (const timer of flashTimers.values()) clearTimeout(timer);

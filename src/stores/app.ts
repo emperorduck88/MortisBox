@@ -119,6 +119,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
     customUpstream: "",
     showProcessName: false,
   },
+  mcp: {
+    enabled: false,
+    port: 18888,
+    token: "",
+    maskSensitiveHeaders: true,
+  },
 };
 
 export function cloneSettings(source: AppSettings): AppSettings {
@@ -261,6 +267,12 @@ export const useAppStore = defineStore("app", () => {
       if (typeof loadedSettings.proxy.showProcessName !== "boolean") {
         loadedSettings.proxy.showProcessName = false;
       }
+      if (!loadedSettings.mcp) {
+        loadedSettings.mcp = cloneSettings(DEFAULT_SETTINGS).mcp;
+      }
+      if (typeof loadedSettings.mcp.maskSensitiveHeaders !== "boolean") {
+        loadedSettings.mcp.maskSensitiveHeaders = true;
+      }
       loadedSettings.workspaceOrder = normalizeWorkspaceOrder(
         loadedSettings.workspaceOrder
       );
@@ -311,6 +323,12 @@ export const useAppStore = defineStore("app", () => {
       }
       if (typeof updated.proxy.showProcessName !== "boolean") {
         updated.proxy.showProcessName = false;
+      }
+      if (!updated.mcp) {
+        updated.mcp = cloneSettings(DEFAULT_SETTINGS).mcp;
+      }
+      if (typeof updated.mcp.maskSensitiveHeaders !== "boolean") {
+        updated.mcp.maskSensitiveHeaders = true;
       }
       updated.workspaceOrder = normalizeWorkspaceOrder(updated.workspaceOrder);
       if (!updated.modules.proxy) {

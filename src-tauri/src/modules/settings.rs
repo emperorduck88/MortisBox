@@ -66,6 +66,9 @@ pub fn apply_runtime_settings(app: &AppHandle, settings: &AppSettings) -> Result
     // 4.5 Sync proxy runtime (shuts down & frees all RAM/temp files immediately if module disabled)
     crate::modules::proxy::sync_settings(app, &state, settings.modules.proxy, &settings.proxy);
 
+    // 4.6 Sync local MCP server (disabled by default; binds 127.0.0.1 only when enabled)
+    crate::modules::mcp::sync_settings(app, &state, &settings.mcp);
+
     // 5. Refresh system tray labels & checkmarks (syncs language, screenshot hotkey, and toggles)
     crate::refresh_system_tray(app, settings);
 
@@ -111,6 +114,10 @@ pub async fn save_settings(
 ) -> Result<AppSettings, String> {
     settings.clipboard.max_items = settings.clipboard.max_items.clamp(1, 50);
     settings.workspace_order = crate::models::normalize_workspace_order(&settings.workspace_order);
+    settings.mcp.port = settings.mcp.port.clamp(1024, 65535);
+    if settings.mcp.enabled && settings.mcp.token.trim().is_empty() {
+        settings.mcp.token = crate::modules::mcp::generate_mcp_token();
+    }
     let path = state.storage.read().settings_path();
     write_settings_to_disk(&path, &settings)?;
     *state.settings.write() = settings.clone();

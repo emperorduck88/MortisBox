@@ -9,6 +9,7 @@ import type {
   DisplayInfo,
   ExportMediaRequest,
   ExtensionStatus,
+  McpStatus,
   MediaRecord,
   NoteAttachment,
   NoteItem,
@@ -421,4 +422,8 @@ export const api = {
     safeInvoke<ProxyFaultConfig>("proxy_save_fault_config", { config }),
   proxyListRunningApps: () =>
     safeInvoke<RunningAppInfo[]>("proxy_list_running_apps"),
+
+  // Local MCP Server
+  mcpGetStatus: () => safeInvoke<McpStatus>("mcp_get_status"),
+  mcpRegenerateToken: () => safeInvoke<AppSettings>("mcp_regenerate_token"),
 };

@@ -836,6 +836,7 @@ fn cleanup_on_exit(app: &AppHandle) {
     platform::stop_system_wake_listener();
     platform::stop_clipboard_listener();
     if let Some(st) = app.try_state::<AppState>() {
+        modules::mcp::shutdown_mcp_runtime(&st);
         modules::proxy::shutdown_proxy_runtime(&st);
     }
     let (scroll_handle, active_rec) = {
@@ -892,6 +893,8 @@ pub fn run() {
             let state = app.state::<AppState>();
             // Fast single-stat check: if a previous crash left system proxy modified, restore it cleanly
             modules::proxy::recover_crashed_system_proxy_if_needed(&state);
+            // Install Ctrl+C / console close / SIGTERM handlers to restore system proxy on exit
+            modules::proxy::guard::install_signal_handlers_once();
             let settings = state.settings.read().clone();
 
             // Silent autostart: skip creating the main WebView window entirely when launched with --silent
@@ -1122,6 +1125,9 @@ pub fn run() {
             modules::proxy::proxy_get_fault_config,
             modules::proxy::proxy_save_fault_config,
             modules::proxy::proxy_list_running_apps,
+            // Local MCP Server
+            modules::mcp::mcp_get_status,
+            modules::mcp::mcp_regenerate_token,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MortisBox")

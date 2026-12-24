@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { api } from "@/api/tauri";
+import { api, safeListen } from "@/api/tauri";
 import { useI18n, type MessageKey } from "@/i18n";
 import { cloneSettings, useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
@@ -10,6 +10,7 @@ import { playRingtone, RINGTONE_OPTIONS } from "@/utils/sound";
 import type {
   BuiltinRingtone,
   ExtensionStatus,
+  McpStatus,
   PermissionItem,
   PlatformPermissions,
 } from "@/types/models";
@@ -24,8 +25,16 @@ const { t } = useI18n();
 
 const extensions = ref<ExtensionStatus[]>([]);
 const permissions = ref<PlatformPermissions | null>(null);
+const mcpStatus = ref<McpStatus>({
+  running: false,
+  port: appStore.settings.mcp?.port || 18888,
+  endpointUrl: `http://127.0.0.1:${appStore.settings.mcp?.port || 18888}/mcp`,
+  lastError: null,
+});
+const regeneratingMcpToken = ref(false);
 const downloadingExt = ref<string | null>(null);
 const blacklistInput = ref("");
+let unlistenMcpStatus: (() => void) | null = null;
 
 async function addIgnoredApp() {
   const name = blacklistInput.value.trim();
@@ -100,23 +109,80 @@ function ringtoneDesc(key: BuiltinRingtone): string {
 
 async function loadMeta() {
   try {
-    const [exts, perms] = await Promise.all([
+    const [exts, perms, mcp] = await Promise.all([
       api.listExtensions(),
       api.getPermissions(),
+      api.mcpGetStatus(),
     ]);
     extensions.value = exts;
     permissions.value = perms;
+    mcpStatus.value = mcp;
   } catch {
     // ignore in browser preview
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   void loadMeta();
   if (!appStore.updateStatus.checking && !appStore.updateStatus.updating) {
     void appStore.checkForUpdates(true).catch(() => {});
   }
+  unlistenMcpStatus = await safeListen<McpStatus>("mcp-status-changed", (st) => {
+    if (st) mcpStatus.value = st;
+  });
 });
+
+onBeforeUnmount(() => {
+  unlistenMcpStatus?.();
+});
+
+async function handleRegenerateMcpToken() {
+  regeneratingMcpToken.value = true;
+  try {
+    appStore.settings = await api.mcpRegenerateToken();
+    toast.success(t("settings.mcpTokenRegenerated"));
+  } catch (err) {
+    toast.error(t("settings.saveFailed", { err: String(err) }));
+  } finally {
+    regeneratingMcpToken.value = false;
+  }
+}
+
+async function copyMcpToken() {
+  const token = appStore.settings.mcp.token;
+  if (!token) return;
+  try {
+    await navigator.clipboard.writeText(token);
+    toast.success(t("settings.mcpCopiedToken"));
+  } catch (err) {
+    toast.error(t("settings.mcpCopyFailed", { err: String(err) }));
+  }
+}
+
+async function copyMcpConfig() {
+  const port = mcpStatus.value.port || appStore.settings.mcp.port || 18888;
+  const token = appStore.settings.mcp.token || "";
+  const config = JSON.stringify(
+    {
+      mcpServers: {
+        mortisbox: {
+          url: `http://127.0.0.1:${port}/mcp`,
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+  try {
+    await navigator.clipboard.writeText(config);
+    toast.success(t("settings.mcpCopiedConfig"));
+  } catch (err) {
+    toast.error(t("settings.mcpCopyFailed", { err: String(err) }));
+  }
+}
 
 async function commitSettings() {
   try {
@@ -976,6 +1042,124 @@ async function openReleasePage() {
             @change="commitSettings"
           />
         </div>
+      </div>
+    </section>
+
+    <!-- Local MCP Server -->
+    <section class="panel-card p-4.5 space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-[15px] font-semibold">{{ t("settings.mcpSection") }}</h3>
+            <span
+              class="px-2 py-0.5 rounded-full text-[11.5px] font-medium"
+              :class="
+                mcpStatus.running
+                  ? 'bg-[var(--success)]/15 text-[var(--success)]'
+                  : mcpStatus.lastError
+                    ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+              "
+            >
+              {{
+                mcpStatus.running
+                  ? t("settings.mcpRunning")
+                  : mcpStatus.lastError
+                    ? t("settings.mcpError")
+                    : t("settings.mcpStopped")
+              }}
+            </span>
+          </div>
+          <p class="text-[12.5px] text-[var(--text-muted)] mt-0.5">
+            {{ t("settings.mcpSectionDesc") }}
+          </p>
+        </div>
+        <AppButton
+          v-if="appStore.settings.mcp.token"
+          size="xs"
+          variant="primary"
+          @click="copyMcpConfig"
+        >
+          <AppIcon name="copy" :size="13" /> {{ t("settings.mcpCopyConfig") }}
+        </AppButton>
+      </div>
+
+      <p v-if="mcpStatus.lastError" class="text-[12.5px] text-[var(--danger)]">
+        {{ mcpStatus.lastError }}
+      </p>
+
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.mcpEnable") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.mcpEnableDesc") }}
+          </div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.mcp.enabled"
+          @update:model-value="commitSettings"
+        />
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13.5px] pt-2 border-t border-[var(--border-subtle)]">
+        <div class="flex items-center justify-between gap-2">
+          <span>{{ t("settings.mcpPort") }}</span>
+          <input
+            v-model.number="appStore.settings.mcp.port"
+            type="number"
+            min="1024"
+            max="65535"
+            class="no-spin w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[13px] outline-none"
+            @change="commitSettings"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 min-w-0">
+          <span class="shrink-0">{{ t("settings.mcpEndpoint") }}</span>
+          <span class="font-mono text-[12.5px] text-[var(--text-secondary)] truncate selectable">
+            http://127.0.0.1:{{ appStore.settings.mcp.port || 18888 }}/mcp
+          </span>
+        </div>
+      </div>
+
+      <div class="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+        <div class="text-[14px] font-medium">{{ t("settings.mcpToken") }}</div>
+        <div class="flex items-center gap-2">
+          <input
+            :value="appStore.settings.mcp.token"
+            type="text"
+            readonly
+            placeholder="—"
+            class="flex-1 min-w-0 h-8.5 px-3 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[12.5px] text-[var(--text-secondary)] outline-none selectable"
+          />
+          <AppButton
+            size="xs"
+            :disabled="!appStore.settings.mcp.token"
+            @click="copyMcpToken"
+          >
+            <AppIcon name="copy" :size="13" /> {{ t("settings.mcpCopyToken") }}
+          </AppButton>
+          <AppButton
+            size="xs"
+            :disabled="regeneratingMcpToken"
+            @click="handleRegenerateMcpToken"
+          >
+            <AppIcon name="rotate-cw" :size="13" :class="regeneratingMcpToken ? 'animate-spin' : ''" />
+            {{ t("settings.mcpRegenerate") }}
+          </AppButton>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-4 pt-2 border-t border-[var(--border-subtle)]">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.mcpMaskHeaders") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.mcpMaskHeadersDesc") }}
+          </div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.mcp.maskSensitiveHeaders"
+          @update:model-value="commitSettings"
+        />
       </div>
     </section>
 

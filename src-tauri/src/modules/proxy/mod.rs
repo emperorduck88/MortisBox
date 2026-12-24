@@ -1,6 +1,7 @@
 pub mod ca;
 pub mod fault;
 pub mod filter;
+pub mod guard;
 pub mod rules;
 pub mod server;
 pub mod store;
@@ -72,6 +73,7 @@ fn restore_from_snapshot_or_disk(
         .unwrap_or_default();
     let res = platform::restore_system_proxy(&snap);
     let _ = fs::remove_file(backup_path);
+    guard::deactivate_guard();
     res
 }
 
@@ -178,7 +180,7 @@ fn resolve_effective_upstream(
     })
 }
 
-fn reload_compiled_rules_into_runtime(state: &AppState) -> usize {
+pub(crate) fn reload_compiled_rules_into_runtime(state: &AppState) -> usize {
     let db = state.db();
     let groups = db.list_proxy_rule_groups().unwrap_or_default();
     let rules = db.list_proxy_rules(None).unwrap_or_default();
@@ -188,6 +190,114 @@ fn reload_compiled_rules_into_runtime(state: &AppState) -> usize {
         *rt.ctx.rules.write() = compiled;
     }
     active
+}
+
+pub fn set_paused_internal(app: &AppHandle, state: &AppState, paused: bool) -> ProxyStatus {
+    if let Some(rt) = state.proxy.lock().as_ref() {
+        rt.ctx.paused.store(paused, Ordering::Relaxed);
+    }
+    let status = build_status(state);
+    let _ = app.emit("proxy-status-changed", &status);
+    status
+}
+
+pub fn upsert_rule_internal(
+    app: &AppHandle,
+    state: &AppState,
+    rule: ProxyRule,
+) -> Result<ProxyRule, String> {
+    let saved = state.db().upsert_proxy_rule(rule)?;
+    reload_compiled_rules_into_runtime(state);
+    let _ = app.emit("proxy-status-changed", build_status(state));
+    let _ = app.emit("proxy-rules-changed", ());
+    Ok(saved)
+}
+
+pub fn delete_rule_internal(app: &AppHandle, state: &AppState, id: &str) -> Result<(), String> {
+    state.db().delete_proxy_rule(id)?;
+    reload_compiled_rules_into_runtime(state);
+    let _ = app.emit("proxy-status-changed", build_status(state));
+    let _ = app.emit("proxy-rules-changed", ());
+    Ok(())
+}
+
+pub fn save_fault_config_internal(
+    app: &AppHandle,
+    state: &AppState,
+    config: ProxyFaultConfig,
+) -> Result<ProxyFaultConfig, String> {
+    let saved = state.db().save_proxy_fault_config(&config)?;
+    if let Some(rt) = state.proxy.lock().as_ref() {
+        *rt.ctx.fault.write() = saved.clone();
+    }
+    let _ = app.emit("proxy-fault-changed", &saved);
+    Ok(saved)
+}
+
+pub async fn replay_request_internal(
+    app: &AppHandle,
+    state: &AppState,
+    request: ProxyReplayRequest,
+) -> Result<ProxyExchangeSummary, String> {
+    // Ensure a runtime context exists even if listener is stopped so user can compose/replay anytime
+    let ctx = {
+        let mut guard = state.proxy.lock();
+        if let Some(rt) = guard.as_ref() {
+            rt.ctx.clone()
+        } else {
+            let proxy_cfg = state.settings.read().proxy.clone();
+            let (config_dir, temp_dir) = {
+                let st = state.storage.read();
+                (st.proxy_config_dir(), st.proxy_temp_dir())
+            };
+            let ca = CertificateAuthority::load_or_create(&config_dir)?;
+            let ca_trusted_now = platform::is_root_ca_trusted(&ca.fingerprint);
+            let orig_snap = platform::read_system_proxy().ok();
+            let eff = resolve_effective_upstream(&proxy_cfg, orig_snap.as_ref(), proxy_cfg.port);
+            let clients = ProxySharedContext::build_clients(eff.as_deref())?;
+            let db = state.db();
+            let groups = db.ensure_default_proxy_group()?;
+            let rules = db.list_proxy_rules(None)?;
+            let compiled = CompiledRuleSet::compile(&groups, &rules);
+            let filter_cfg = db.get_proxy_filter_config()?;
+            let fault_cfg = db.get_proxy_fault_config()?;
+            let lan_ip = platform::detect_lan_ipv4().and_then(|s| s.parse().ok());
+            let ctx = Arc::new(ProxySharedContext {
+                app: app.clone(),
+                port: proxy_cfg.port,
+                lan_ip,
+                ca,
+                settings: RwLock::new(proxy_cfg.clone()),
+                rules: RwLock::new(compiled),
+                filter: RwLock::new(filter_cfg),
+                fault: RwLock::new(fault_cfg),
+                store: Mutex::new(ExchangeStore::new(temp_dir, &proxy_cfg)),
+                paused: AtomicBool::new(false),
+                ca_trusted: AtomicBool::new(ca_trusted_now),
+                upstream_url: RwLock::new(eff),
+                clients: RwLock::new(clients),
+                pending_emit: Mutex::new(Vec::new()),
+            });
+            *guard = Some(ProxyRuntime {
+                ctx: ctx.clone(),
+                server: None,
+                system_proxy_enabled: false,
+                original_sysproxy: None,
+            });
+            ctx
+        }
+    };
+
+    let summary = execute_replay(ctx.clone(), request).await?;
+    // Flush batch immediately for responsive Replay UX
+    let batch: Vec<ProxyExchangeSummary> = {
+        let mut q = ctx.pending_emit.lock();
+        std::mem::take(&mut *q)
+    };
+    if !batch.is_empty() {
+        let _ = app.emit("proxy-exchanges-batch", &batch);
+    }
+    Ok(summary)
 }
 
 pub fn build_status(state: &AppState) -> ProxyStatus {
@@ -415,6 +525,7 @@ pub async fn start_proxy_internal(
         }
         sysproxy_active = true;
         saved_snapshot = Some(snap);
+        guard::activate_guard(proxy_cfg.port, &backup_path);
     }
 
     *state.proxy.lock() = Some(ProxyRuntime {
@@ -509,6 +620,7 @@ pub fn proxy_toggle_system_proxy(
             platform::set_system_proxy(rt.ctx.port)?;
             rt.system_proxy_enabled = true;
             rt.original_sysproxy = Some(snap.clone());
+            guard::activate_guard(rt.ctx.port, &backup_path);
             // Refresh upstream chain based on newly captured snapshot
             let cfg = rt.ctx.settings.read().clone();
             let eff = resolve_effective_upstream(&cfg, Some(&snap), rt.ctx.port);
@@ -558,12 +670,7 @@ pub fn proxy_set_paused(
     state: tauri::State<'_, AppState>,
     paused: bool,
 ) -> ProxyStatus {
-    if let Some(rt) = state.proxy.lock().as_ref() {
-        rt.ctx.paused.store(paused, Ordering::Relaxed);
-    }
-    let status = build_status(&state);
-    let _ = app.emit("proxy-status-changed", &status);
-    status
+    set_paused_internal(&app, &state, paused)
 }
 
 #[tauri::command]
@@ -621,13 +728,19 @@ pub fn proxy_load_body(
     res
 }
 
-#[tauri::command]
-pub fn proxy_save_body_to_file(
-    state: tauri::State<'_, AppState>,
-    id: String,
-    side: String,
-    target_path: String,
+pub fn save_body_to_file_internal(
+    state: &AppState,
+    id: &str,
+    side: &str,
+    target_path: &str,
 ) -> Result<u64, String> {
+    if side != "request" && side != "response" {
+        return Err(tr(
+            "side 参数必须是 'request' 或 'response'",
+            "Argument 'side' must be 'request' or 'response'",
+        )
+        .into());
+    }
     let guard = state.proxy.lock();
     let rt = guard
         .as_ref()
@@ -636,101 +749,33 @@ pub fn proxy_save_body_to_file(
         .ctx
         .store
         .lock()
-        .save_body_to_path(&id, &side, Path::new(&target_path));
+        .save_body_to_path(id, side, Path::new(target_path));
     res
 }
 
-#[tauri::command]
-pub fn proxy_clear_exchanges(app: AppHandle, state: tauri::State<'_, AppState>) -> ProxyStatus {
+pub fn clear_exchanges_internal(app: &AppHandle, state: &AppState) -> ProxyStatus {
     if let Some(rt) = state.proxy.lock().as_ref() {
         rt.ctx.store.lock().clear();
     } else {
         let temp_dir = state.storage.read().proxy_temp_dir();
         cleanup_proxy_temp_dir(&temp_dir);
     }
-    let status = build_status(&state);
+    let status = build_status(state);
     let _ = app.emit("proxy-status-changed", &status);
+    let _ = app.emit("proxy-exchanges-cleared", ());
     status
 }
 
-#[tauri::command]
-pub async fn proxy_replay_request(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    request: ProxyReplayRequest,
-) -> Result<ProxyExchangeSummary, String> {
-    // Ensure a runtime context exists even if listener is stopped so user can compose/replay anytime
-    let ctx = {
-        let mut guard = state.proxy.lock();
-        if let Some(rt) = guard.as_ref() {
-            rt.ctx.clone()
-        } else {
-            let proxy_cfg = state.settings.read().proxy.clone();
-            let (config_dir, temp_dir) = {
-                let st = state.storage.read();
-                (st.proxy_config_dir(), st.proxy_temp_dir())
-            };
-            let ca = CertificateAuthority::load_or_create(&config_dir)?;
-            let ca_trusted_now = platform::is_root_ca_trusted(&ca.fingerprint);
-            let orig_snap = platform::read_system_proxy().ok();
-            let eff = resolve_effective_upstream(&proxy_cfg, orig_snap.as_ref(), proxy_cfg.port);
-            let clients = ProxySharedContext::build_clients(eff.as_deref())?;
-            let db = state.db();
-            let groups = db.ensure_default_proxy_group()?;
-            let rules = db.list_proxy_rules(None)?;
-            let compiled = CompiledRuleSet::compile(&groups, &rules);
-            let filter_cfg = db.get_proxy_filter_config()?;
-            let fault_cfg = db.get_proxy_fault_config()?;
-            let lan_ip = platform::detect_lan_ipv4().and_then(|s| s.parse().ok());
-            let ctx = Arc::new(ProxySharedContext {
-                app: app.clone(),
-                port: proxy_cfg.port,
-                lan_ip,
-                ca,
-                settings: RwLock::new(proxy_cfg.clone()),
-                rules: RwLock::new(compiled),
-                filter: RwLock::new(filter_cfg),
-                fault: RwLock::new(fault_cfg),
-                store: Mutex::new(ExchangeStore::new(temp_dir, &proxy_cfg)),
-                paused: AtomicBool::new(false),
-                ca_trusted: AtomicBool::new(ca_trusted_now),
-                upstream_url: RwLock::new(eff),
-                clients: RwLock::new(clients),
-                pending_emit: Mutex::new(Vec::new()),
-            });
-            *guard = Some(ProxyRuntime {
-                ctx: ctx.clone(),
-                server: None,
-                system_proxy_enabled: false,
-                original_sysproxy: None,
-            });
-            ctx
-        }
-    };
-
-    let summary = execute_replay(ctx.clone(), request).await?;
-    // Flush batch immediately for responsive Replay UX
-    let batch: Vec<ProxyExchangeSummary> = {
-        let mut q = ctx.pending_emit.lock();
-        std::mem::take(&mut *q)
-    };
-    if !batch.is_empty() {
-        let _ = app.emit("proxy-exchanges-batch", &batch);
-    }
-    Ok(summary)
-}
-
-#[tauri::command]
-pub fn proxy_exchange_to_note(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    id: String,
+pub fn exchange_to_note_internal(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
 ) -> Result<crate::models::NoteItem, String> {
     let detail = state
         .proxy
         .lock()
         .as_ref()
-        .and_then(|rt| rt.ctx.store.lock().get_detail(&id))
+        .and_then(|rt| rt.ctx.store.lock().get_detail(id))
         .ok_or_else(|| tr("未找到该抓包记录", "Captured exchange not found").to_string())?;
 
     let s = &detail.summary;
@@ -774,6 +819,89 @@ pub fn proxy_exchange_to_note(
     })?;
     let _ = app.emit("notes-updated", ());
     Ok(note)
+}
+
+pub fn upsert_rule_group_internal(
+    app: &AppHandle,
+    state: &AppState,
+    group: ProxyRuleGroup,
+) -> Result<ProxyRuleGroup, String> {
+    let saved = state.db().upsert_proxy_rule_group(group)?;
+    reload_compiled_rules_into_runtime(state);
+    let _ = app.emit("proxy-status-changed", build_status(state));
+    let _ = app.emit("proxy-rules-changed", ());
+    Ok(saved)
+}
+
+pub fn delete_rule_group_internal(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+) -> Result<(), String> {
+    state.db().delete_proxy_rule_group(id)?;
+    let _ = state.db().ensure_default_proxy_group();
+    reload_compiled_rules_into_runtime(state);
+    let _ = app.emit("proxy-status-changed", build_status(state));
+    let _ = app.emit("proxy-rules-changed", ());
+    Ok(())
+}
+
+pub fn list_running_apps_internal(state: &AppState) -> Vec<RunningAppInfo> {
+    let mut map: BTreeMap<String, bool> = BTreeMap::new();
+    for name in platform::list_running_app_names() {
+        map.entry(name).or_insert(false);
+    }
+    if let Some(rt) = state.proxy.lock().as_ref() {
+        for seen in &rt.ctx.store.lock().seen_apps {
+            map.insert(seen.clone(), true);
+        }
+    }
+    let mut list: Vec<RunningAppInfo> = map
+        .into_iter()
+        .map(|(name, seen_in_proxy)| RunningAppInfo {
+            name,
+            seen_in_proxy,
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.seen_in_proxy
+            .cmp(&a.seen_in_proxy)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    list
+}
+
+#[tauri::command]
+pub fn proxy_save_body_to_file(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    side: String,
+    target_path: String,
+) -> Result<u64, String> {
+    save_body_to_file_internal(&state, &id, &side, &target_path)
+}
+
+#[tauri::command]
+pub fn proxy_clear_exchanges(app: AppHandle, state: tauri::State<'_, AppState>) -> ProxyStatus {
+    clear_exchanges_internal(&app, &state)
+}
+
+#[tauri::command]
+pub async fn proxy_replay_request(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: ProxyReplayRequest,
+) -> Result<ProxyExchangeSummary, String> {
+    replay_request_internal(&app, &state, request).await
+}
+
+#[tauri::command]
+pub fn proxy_exchange_to_note(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<crate::models::NoteItem, String> {
+    exchange_to_note_internal(&app, &state, &id)
 }
 
 #[tauri::command]
@@ -843,10 +971,7 @@ pub fn proxy_upsert_rule_group(
     state: tauri::State<'_, AppState>,
     group: ProxyRuleGroup,
 ) -> Result<ProxyRuleGroup, String> {
-    let saved = state.db().upsert_proxy_rule_group(group)?;
-    reload_compiled_rules_into_runtime(&state);
-    let _ = app.emit("proxy-status-changed", build_status(&state));
-    Ok(saved)
+    upsert_rule_group_internal(&app, &state, group)
 }
 
 #[tauri::command]
@@ -855,11 +980,7 @@ pub fn proxy_delete_rule_group(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    state.db().delete_proxy_rule_group(&id)?;
-    let _ = state.db().ensure_default_proxy_group();
-    reload_compiled_rules_into_runtime(&state);
-    let _ = app.emit("proxy-status-changed", build_status(&state));
-    Ok(())
+    delete_rule_group_internal(&app, &state, &id)
 }
 
 #[tauri::command]
@@ -876,10 +997,7 @@ pub fn proxy_upsert_rule(
     state: tauri::State<'_, AppState>,
     rule: ProxyRule,
 ) -> Result<ProxyRule, String> {
-    let saved = state.db().upsert_proxy_rule(rule)?;
-    reload_compiled_rules_into_runtime(&state);
-    let _ = app.emit("proxy-status-changed", build_status(&state));
-    Ok(saved)
+    upsert_rule_internal(&app, &state, rule)
 }
 
 #[tauri::command]
@@ -888,10 +1006,7 @@ pub fn proxy_delete_rule(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    state.db().delete_proxy_rule(&id)?;
-    reload_compiled_rules_into_runtime(&state);
-    let _ = app.emit("proxy-status-changed", build_status(&state));
-    Ok(())
+    delete_rule_internal(&app, &state, &id)
 }
 
 #[tauri::command]
@@ -901,16 +1016,26 @@ pub fn proxy_get_filter_config(
     state.db().get_proxy_filter_config()
 }
 
-#[tauri::command]
-pub fn proxy_save_filter_config(
-    state: tauri::State<'_, AppState>,
+pub fn save_filter_config_internal(
+    app: &AppHandle,
+    state: &AppState,
     config: ProxyFilterConfig,
 ) -> Result<ProxyFilterConfig, String> {
     state.db().save_proxy_filter_config(&config)?;
     if let Some(rt) = state.proxy.lock().as_ref() {
         *rt.ctx.filter.write() = config.clone();
     }
+    let _ = app.emit("proxy-filter-changed", &config);
     Ok(config)
+}
+
+#[tauri::command]
+pub fn proxy_save_filter_config(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    config: ProxyFilterConfig,
+) -> Result<ProxyFilterConfig, String> {
+    save_filter_config_internal(&app, &state, config)
 }
 
 #[tauri::command]
@@ -926,36 +1051,10 @@ pub fn proxy_save_fault_config(
     state: tauri::State<'_, AppState>,
     config: ProxyFaultConfig,
 ) -> Result<ProxyFaultConfig, String> {
-    let saved = state.db().save_proxy_fault_config(&config)?;
-    if let Some(rt) = state.proxy.lock().as_ref() {
-        *rt.ctx.fault.write() = saved.clone();
-    }
-    let _ = app.emit("proxy-fault-changed", &saved);
-    Ok(saved)
+    save_fault_config_internal(&app, &state, config)
 }
 
 #[tauri::command]
 pub fn proxy_list_running_apps(state: tauri::State<'_, AppState>) -> Vec<RunningAppInfo> {
-    let mut map: BTreeMap<String, bool> = BTreeMap::new();
-    for name in platform::list_running_app_names() {
-        map.entry(name).or_insert(false);
-    }
-    if let Some(rt) = state.proxy.lock().as_ref() {
-        for seen in &rt.ctx.store.lock().seen_apps {
-            map.insert(seen.clone(), true);
-        }
-    }
-    let mut list: Vec<RunningAppInfo> = map
-        .into_iter()
-        .map(|(name, seen_in_proxy)| RunningAppInfo {
-            name,
-            seen_in_proxy,
-        })
-        .collect();
-    list.sort_by(|a, b| {
-        b.seen_in_proxy
-            .cmp(&a.seen_in_proxy)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
-    });
-    list
+    list_running_apps_internal(&state)
 }

@@ -64,6 +64,8 @@ pub struct AppState {
     pub update_badge_dismissed_tag: Mutex<Option<String>>,
     /// Lazy-initialized network proxy & MITM runtime (`None` until first started; zero overhead when off)
     pub proxy: Mutex<Option<crate::modules::proxy::ProxyRuntime>>,
+    /// Optional local MCP HTTP server runtime (`None` when disabled)
+    pub mcp: Mutex<Option<crate::modules::mcp::McpRuntime>>,
 }
 
 impl AppState {
@@ -98,6 +100,7 @@ impl AppState {
             update_status: Mutex::new(crate::modules::updater::default_update_status()),
             update_badge_dismissed_tag: Mutex::new(None),
             proxy: Mutex::new(None),
+            mcp: Mutex::new(None),
         })
     }
 
