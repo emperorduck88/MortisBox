@@ -1,0 +1,24 @@
+package.json
+  h_15ad1206ad6a02 4
+src-tauri/Cargo.lock
+  h_15ad1206ad6a02 2685
+src-tauri/Cargo.toml
+  h_15ad1206ad6a02 3
+src-tauri/src/modules/proxy/guard.rs
+  h_15ad1206ad6a02 56-105,120,366-426
+src-tauri/src/modules/proxy/mod.rs
+  h_15ad1206ad6a02 45-49,73,75,79,92,101,111,118,440-444,482-485,568-572,635-638,652-656,674,678,680,683
+src-tauri/tauri.conf.json
+  h_15ad1206ad6a02 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dbf41443df1810e3b9ef1b23be67b37f73443394",
+  "prompts": {},
+  "humans": {
+    "h_15ad1206ad6a02": {
+      "author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
