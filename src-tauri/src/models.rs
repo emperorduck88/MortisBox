@@ -224,7 +224,7 @@ fn default_upstream_mode() -> String {
 pub struct ProxySettings {
     #[serde(default = "default_proxy_port")]
     pub port: u16,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub allow_lan: bool,
     #[serde(default)]
     pub decrypt_https: bool,
@@ -253,7 +253,7 @@ impl Default for ProxySettings {
     fn default() -> Self {
         Self {
             port: default_proxy_port(),
-            allow_lan: false,
+            allow_lan: true,
             decrypt_https: false,
             auto_system_proxy: true,
             max_items: default_proxy_max_items(),

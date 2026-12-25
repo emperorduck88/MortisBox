@@ -107,7 +107,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   proxy: {
     port: 8888,
-    allowLan: false,
+    allowLan: true,
     decryptHttps: false,
     autoSystemProxy: true,
     maxItems: 2000,

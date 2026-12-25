@@ -7,6 +7,7 @@ const props = withDefaults(
     open: boolean;
     title: string;
     widthClass?: string;
+    maxWidth?: string;
     zClass?: string;
     closable?: boolean;
   }>(),
@@ -45,8 +46,11 @@ onBeforeUnmount(() => {
     >
       <div
         class="panel-card w-full overflow-hidden flex flex-col max-h-[88vh]"
-        style="box-shadow: var(--shadow-popover)"
-        :class="widthClass || 'max-w-lg'"
+        :style="[
+          { boxShadow: 'var(--shadow-popover)' },
+          maxWidth ? { maxWidth } : undefined,
+        ]"
+        :class="widthClass || (!maxWidth ? 'max-w-lg' : '')"
       >
         <div
           class="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-subtle)]"
