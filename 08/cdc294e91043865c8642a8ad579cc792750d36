@@ -1,0 +1,30 @@
+package.json
+  h_15ad1206ad6a02 4
+src-tauri/Cargo.lock
+  h_15ad1206ad6a02 2685
+src-tauri/Cargo.toml
+  h_15ad1206ad6a02 3
+src-tauri/src/models.rs
+  h_15ad1206ad6a02 227,256
+src-tauri/tauri.conf.json
+  h_15ad1206ad6a02 4
+src/components/proxy/ProxyCertModal.vue
+  h_15ad1206ad6a02 28-29,38-51,112,118-119,125,127,143,146,168,176-177,179,183,192-211,213-257,259-286,288-333,339,341-358,360-376
+src/components/ui/AppModal.vue
+  h_15ad1206ad6a02 10,49-53
+src/i18n/index.ts
+  h_15ad1206ad6a02 967,969-989,2067,2069-2089
+src/stores/app.ts
+  h_15ad1206ad6a02 110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "08cdc294e91043865c8642a8ad579cc792750d36",
+  "prompts": {},
+  "humans": {
+    "h_15ad1206ad6a02": {
+      "author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
