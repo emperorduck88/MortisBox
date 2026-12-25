@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { api, safeListen } from "@/api/tauri";
 import { useI18n, type MessageKey } from "@/i18n";
@@ -321,16 +321,99 @@ async function openReleasePage() {
     toast.error(t("clipboard.openUrlFailed", { err: String(err) }));
   }
 }
+
+// Sticky quick-jump directory (matches rendered top-to-bottom section order)
+const scrollContainerRef = ref<HTMLDivElement | null>(null);
+const activeSectionId = ref("sec-update");
+
+const settingsNavItems = computed(() => {
+  const items: { id: string; label: string }[] = [
+    { id: "sec-update", label: t("settings.navUpdate") },
+    { id: "sec-general", label: t("settings.navGeneral") },
+    { id: "sec-hotkeys", label: t("settings.navHotkeys") },
+  ];
+  if (appStore.settings.modules.clipboard) {
+    items.push({ id: "sec-clipboard", label: t("settings.navClipboard") });
+  }
+  if (appStore.supportsScrollReverse && appStore.settings.modules.scrollReverse) {
+    items.push({ id: "sec-scroll", label: t("settings.navScrollReverse") });
+  }
+  if (appStore.settings.modules.reminders) {
+    items.push({ id: "sec-reminders", label: t("settings.navReminders") });
+  }
+  if (appStore.settings.modules.proxy) {
+    items.push({ id: "sec-proxy", label: t("settings.navProxy") });
+  }
+  items.push(
+    { id: "sec-mcp", label: t("settings.navMcp") },
+    { id: "sec-extensions", label: t("settings.navExtensions") }
+  );
+  return items;
+});
+
+function jumpToSection(id: string) {
+  const container = scrollContainerRef.value;
+  if (!container) return;
+  const el = container.querySelector<HTMLElement>(`#${id}`);
+  if (!el) return;
+  activeSectionId.value = id;
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function updateActiveSectionOnScroll() {
+  const container = scrollContainerRef.value;
+  if (!container) return;
+  const list = settingsNavItems.value;
+  if (list.length === 0) return;
+  if (container.scrollTop + container.clientHeight >= container.scrollHeight - 12) {
+    activeSectionId.value = list[list.length - 1].id;
+    return;
+  }
+  const topLine = container.getBoundingClientRect().top + 88;
+  let current = list[0].id;
+  for (const item of list) {
+    const el = container.querySelector<HTMLElement>(`#${item.id}`);
+    if (!el) continue;
+    if (el.getBoundingClientRect().top <= topLine) {
+      current = item.id;
+    }
+  }
+  activeSectionId.value = current;
+}
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto space-y-4 pr-1 pb-6">
+  <div
+    ref="scrollContainerRef"
+    class="h-full overflow-y-auto space-y-4 pr-1 pb-6"
+    @scroll="updateActiveSectionOnScroll"
+  >
     <h1 class="text-[20px] font-bold tracking-tight text-[var(--text-primary)]">
       {{ t("settings.title") }}
     </h1>
 
+    <!-- Sticky Quick-Jump Directory -->
+    <nav
+      class="sticky top-0 z-20 -mx-1 px-1 py-1.5 bg-[var(--bg-base)]/90 backdrop-blur-md border-b border-[var(--border-subtle)]/70 flex items-center gap-1.5 overflow-x-auto"
+    >
+      <button
+        v-for="item in settingsNavItems"
+        :key="item.id"
+        type="button"
+        class="shrink-0 px-2.5 py-1 rounded-full text-[12px] font-medium transition-colors cursor-pointer"
+        :class="
+          activeSectionId === item.id
+            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+        "
+        @click="jumpToSection(item.id)"
+      >
+        {{ item.label }}
+      </button>
+    </nav>
+
     <!-- Version & Updates (Top) -->
-    <section class="panel-card p-4.5 space-y-3">
+    <section id="sec-update" class="panel-card p-4.5 space-y-3 scroll-mt-14">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0 space-y-1">
           <div class="flex flex-wrap items-center gap-2">
@@ -512,7 +595,7 @@ async function openReleasePage() {
     </section>
 
     <!-- General & Startup -->
-    <section class="panel-card p-4.5 space-y-3.5">
+    <section id="sec-general" class="panel-card p-4.5 space-y-3.5 scroll-mt-14">
       <h3 class="text-[15px] font-semibold text-[var(--text-primary)]">
         {{ t("settings.general") }}
       </h3>
@@ -627,7 +710,7 @@ async function openReleasePage() {
     </section>
 
     <!-- Hotkeys -->
-    <section class="panel-card p-4.5 space-y-3.5">
+    <section id="sec-hotkeys" class="panel-card p-4.5 space-y-3.5 scroll-mt-14">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="text-[15px] font-semibold">{{ t("settings.hotkeys") }}</h3>
         <div class="flex items-center gap-3">
@@ -737,8 +820,9 @@ async function openReleasePage() {
 
     <!-- Clipboard (only rendered when module is enabled) -->
     <section
+      id="sec-clipboard"
       v-if="appStore.settings.modules.clipboard"
-      class="panel-card p-4.5 space-y-3.5"
+      class="panel-card p-4.5 space-y-3.5 scroll-mt-14"
     >
       <h3 class="text-[15px] font-semibold">
         {{ t("settings.clipboardSection") }}
@@ -839,8 +923,9 @@ async function openReleasePage() {
 
     <!-- macOS Scroll Reverse -->
     <section
+      id="sec-scroll"
       v-if="appStore.supportsScrollReverse && appStore.settings.modules.scrollReverse"
-      class="panel-card p-4.5"
+      class="panel-card p-4.5 scroll-mt-14"
     >
       <div class="flex items-center justify-between gap-4">
         <div>
@@ -866,8 +951,9 @@ async function openReleasePage() {
 
     <!-- Reminder ringtone (only rendered when module is enabled) -->
     <section
+      id="sec-reminders"
       v-if="appStore.settings.modules.reminders"
-      class="panel-card p-4.5 space-y-3"
+      class="panel-card p-4.5 space-y-3 scroll-mt-14"
     >
       <h3 class="text-[15px] font-semibold">{{ t("settings.ringtone") }}</h3>
       <div class="grid grid-cols-2 gap-2.5">
@@ -906,8 +992,9 @@ async function openReleasePage() {
 
     <!-- Network Proxy Settings (only rendered when module is enabled) -->
     <section
+      id="sec-proxy"
       v-if="appStore.settings.modules.proxy"
-      class="panel-card p-4.5 space-y-3.5"
+      class="panel-card p-4.5 space-y-3.5 scroll-mt-14"
     >
       <div>
         <h3 class="text-[15px] font-semibold">{{ t("settings.proxySection") }}</h3>
@@ -1046,7 +1133,7 @@ async function openReleasePage() {
     </section>
 
     <!-- Local MCP Server -->
-    <section class="panel-card p-4.5 space-y-3.5">
+    <section id="sec-mcp" class="panel-card p-4.5 space-y-3.5 scroll-mt-14">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
@@ -1070,9 +1157,6 @@ async function openReleasePage() {
               }}
             </span>
           </div>
-          <p class="text-[12.5px] text-[var(--text-muted)] mt-0.5">
-            {{ t("settings.mcpSectionDesc") }}
-          </p>
         </div>
         <AppButton
           v-if="appStore.settings.mcp.token"
@@ -1091,9 +1175,6 @@ async function openReleasePage() {
       <div class="flex items-center justify-between gap-4">
         <div>
           <div class="text-[14px] font-medium">{{ t("settings.mcpEnable") }}</div>
-          <div class="text-[12.5px] text-[var(--text-muted)]">
-            {{ t("settings.mcpEnableDesc") }}
-          </div>
         </div>
         <AppSwitch
           v-model="appStore.settings.mcp.enabled"
@@ -1161,10 +1242,44 @@ async function openReleasePage() {
           @update:model-value="commitSettings"
         />
       </div>
+
+      <div
+        v-if="appStore.settings.mcp.enabled"
+        class="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]"
+      >
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.mcpToolGroups") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">
+            {{ t("settings.mcpToolGroupsDesc") }}
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-2">
+          <div
+            v-for="grp in [
+              { key: 'proxy', title: 'settings.mcpGroupProxy', desc: 'settings.mcpGroupProxyDesc' },
+              { key: 'media', title: 'settings.mcpGroupMedia', desc: 'settings.mcpGroupMediaDesc' },
+              { key: 'reminders', title: 'settings.mcpGroupReminders', desc: 'settings.mcpGroupRemindersDesc' },
+              { key: 'notes', title: 'settings.mcpGroupNotes', desc: 'settings.mcpGroupNotesDesc' },
+              { key: 'clipboard', title: 'settings.mcpGroupClipboard', desc: 'settings.mcpGroupClipboardDesc' },
+            ] as const"
+            :key="grp.key"
+            class="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] flex items-center justify-between gap-4"
+          >
+            <div class="min-w-0">
+              <div class="text-[13px] font-medium">{{ t(grp.title) }}</div>
+              <div class="text-[11.5px] text-[var(--text-muted)] truncate">{{ t(grp.desc) }}</div>
+            </div>
+            <AppSwitch
+              v-model="appStore.settings.mcp.toolGroups[grp.key]"
+              @update:model-value="commitSettings"
+            />
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- Optional On-Demand Extensions (FFmpeg & SenseVoice ASR) -->
-    <section class="panel-card p-4.5 space-y-3">
+    <section id="sec-extensions" class="panel-card p-4.5 space-y-3 scroll-mt-14">
       <div>
         <h3 class="text-[15px] font-semibold">{{ t("settings.extensions") }}</h3>
         <p class="text-[12.5px] text-[var(--text-muted)] mt-0.5">

@@ -1,11 +1,14 @@
 use crate::models::{
-    McpSettings, McpStatus, ProxyBodyPayload, ProxyExchangeSummary, ProxyFaultConfig,
-    ProxyHeaderEntry, ProxyHeaderOp, ProxyReplayRequest, ProxyRewriteDiff, ProxyRule,
-    ProxyRuleFault, ProxyRuleGroup, UpsertNotePayload,
+    McpSettings, McpStatus, McpToolGroups, MediaRecord, ProxyBodyPayload, ProxyExchangeSummary,
+    ProxyFaultConfig, ProxyHeaderEntry, ProxyHeaderOp, ProxyReplayRequest, ProxyRewriteDiff,
+    ProxyRule, ProxyRuleFault, ProxyRuleGroup, UpsertNotePayload, UpsertReminderPayload,
 };
-use crate::modules::proxy;
+use crate::modules::{proxy, recorder};
+use crate::platform;
 use crate::state::{tr, AppState};
+use base64::Engine as _;
 use bytes::Bytes;
+use chrono::Utc;
 use http::{header, HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -15,15 +18,19 @@ use hyper_util::rt::TokioIo;
 use parking_lot::RwLock;
 use regex::Regex;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::convert::Infallible;
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REQUEST_BYTES: usize = 12 * 1024 * 1024;
 const DEFAULT_BODY_LIMIT_CHARS: usize = 16_384;
 const MAX_BODY_LIMIT_CHARS: usize = 262_144;
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -465,6 +472,57 @@ fn jsonrpc_error(id: Value, code: i32, message: &str) -> Value {
     })
 }
 
+fn tool_group_of(name: &str) -> Option<&'static str> {
+    if name.starts_with("proxy_") {
+        Some("proxy")
+    } else if name.starts_with("media_") {
+        Some("media")
+    } else if name.starts_with("reminders_") {
+        Some("reminders")
+    } else if name.starts_with("notes_") {
+        Some("notes")
+    } else if name.starts_with("clipboard_") {
+        Some("clipboard")
+    } else {
+        None
+    }
+}
+
+fn is_group_enabled(groups: &McpToolGroups, group: &str) -> bool {
+    match group {
+        "proxy" => groups.proxy,
+        "media" => groups.media,
+        "reminders" => groups.reminders,
+        "notes" => groups.notes,
+        "clipboard" => groups.clipboard,
+        _ => false,
+    }
+}
+
+fn build_instructions(groups: &McpToolGroups) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if groups.proxy {
+        parts.push("HTTP/HTTPS MITM proxy capture, inspection, replay, rewrite/mock/map_local, and fault injection");
+    }
+    if groups.media {
+        parts.push("media library search/import/move");
+    }
+    if groups.reminders {
+        parts.push("reminders");
+    }
+    if groups.notes {
+        parts.push("notes");
+    }
+    if groups.clipboard {
+        parts.push("read-only clipboard history");
+    }
+    if parts.is_empty() {
+        return "MortisBox local MCP server (all tool groups are currently disabled in Settings)."
+            .to_string();
+    }
+    format!("MortisBox local MCP server exposing {}.", parts.join("; "))
+}
+
 async fn handle_jsonrpc_message(
     app: &AppHandle,
     state: &AppState,
@@ -495,6 +553,7 @@ async fn handle_jsonrpc_message(
     }
 
     let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+    let tool_groups = state.settings.read().mcp.tool_groups.clone();
 
     match method {
         "initialize" => {
@@ -518,16 +577,42 @@ async fn handle_jsonrpc_message(
                         "name": "mortisbox",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "MortisBox local MCP server exposing the HTTP/HTTPS MITM proxy (status, start/stop, running apps, capture filter allow/block lists, capture search/filter/inspect/clear/save body/save to note, mock/map_local/map_remote/header/fault rules & rule groups, replay, global fault injection), notes (list/read, create/update, soft-delete to Trash), and read-only clipboard history."
+                    "instructions": build_instructions(&tool_groups)
                 }),
             ))
         }
         "ping" => Some(jsonrpc_ok(id, json!({}))),
-        "tools/list" => Some(jsonrpc_ok(id, json!({ "tools": tool_definitions() }))),
+        "tools/list" => {
+            let filtered: Vec<Value> = tool_definitions()
+                .into_iter()
+                .filter(|tool| {
+                    tool.get("name")
+                        .and_then(|v| v.as_str())
+                        .and_then(tool_group_of)
+                        .map(|g| is_group_enabled(&tool_groups, g))
+                        .unwrap_or(false)
+                })
+                .collect();
+            Some(jsonrpc_ok(id, json!({ "tools": filtered })))
+        }
         "tools/call" => {
             let Some(name) = params.get("name").and_then(|v| v.as_str()) else {
                 return Some(jsonrpc_error(id, -32602, "Missing tool name"));
             };
+            if let Some(group) = tool_group_of(name) {
+                if !is_group_enabled(&tool_groups, group) {
+                    return Some(jsonrpc_ok(
+                        id,
+                        json!({
+                            "content": [{
+                                "type": "text",
+                                "text": format!("MCP tool group '{group}' is disabled in MortisBox Settings.")
+                            }],
+                            "isError": true
+                        }),
+                    ));
+                }
+            }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             match call_tool(app, state, mask_sensitive_headers, name, &args).await {
                 Ok(val) => {
@@ -570,15 +655,15 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_set_running",
-            "description": "Start/stop the MortisBox proxy server or toggle capture pause state.",
+            "description": "Start/stop the proxy server or toggle capture pause. If already running and port/allowLan/enableSystemProxy is passed, restarts listener while preserving captured exchanges.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "running": { "type": "boolean", "description": "Whether the proxy listener should be running." },
-                    "port": { "type": "integer", "minimum": 1024, "maximum": 65535, "description": "Optional port override when starting." },
-                    "allowLan": { "type": "boolean", "description": "Optional LAN bind override when starting." },
-                    "enableSystemProxy": { "type": "boolean", "description": "Optional override to enable or skip taking over the OS system proxy." },
-                    "paused": { "type": "boolean", "description": "Optional capture pause toggle." }
+                    "running": { "type": "boolean" },
+                    "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+                    "allowLan": { "type": "boolean" },
+                    "enableSystemProxy": { "type": "boolean", "description": "Override OS system proxy takeover on start." },
+                    "paused": { "type": "boolean" }
                 },
                 "required": ["running"]
             }
@@ -634,24 +719,24 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_upsert_rule",
-            "description": "Create or update a proxy rule (hot-reloaded immediately). Supports mock, map_local, map_remote, header, and fault rules. When updating an existing rule by id, omitted fields keep their previous values.",
+            "description": "Create or update a proxy rule (hot-reloaded immediately). When updating by id, omitted fields keep previous values (matchPattern is only required on create). Field mapping by ruleKind: mock -> mockStatus/mockContentType/mockBody; map_local -> mapLocalPath (plus optional mockStatus/mockContentType); map_remote -> mapRemoteUrl (plus rewriteHost/rewriteCookie); header -> headerOps; fault -> fault (pass null to clear).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Existing rule ID to update; omit to create a new rule." },
-                    "groupId": { "type": "string", "description": "Rule group ID (defaults to first/default group)." },
-                    "name": { "type": "string", "description": "Human-readable rule label." },
-                    "enabled": { "type": "boolean", "description": "Whether the rule is active (default true)." },
-                    "sortOrder": { "type": "integer", "description": "Evaluation order." },
-                    "matchPattern": { "type": "string", "description": "URL match pattern (e.g. '*://example.com/api/*'). Required when creating." },
-                    "matchType": { "type": "string", "enum": ["wildcard", "regex", "contains"], "description": "Pattern matching mode (default wildcard)." },
-                    "methods": { "type": "array", "items": { "type": "string" }, "description": "Allowed HTTP methods; empty array matches all methods." },
-                    "ruleKind": { "type": "string", "enum": ["mock", "map_local", "map_remote", "header", "fault"], "description": "Rule action type." },
-                    "mapRemoteUrl": { "type": "string", "description": "Target URL for map_remote." },
-                    "rewriteHost": { "type": "boolean", "description": "Rewrite Host/Origin/Referer headers on map_remote." },
-                    "rewriteCookie": { "type": "boolean", "description": "Rewrite Cookie Domain on map_remote." },
-                    "autoCors": { "type": "boolean", "description": "Inject permissive CORS headers." },
-                    "skipTlsVerify": { "type": "boolean", "description": "Skip upstream TLS verification for this rule." },
+                    "id": { "type": "string", "description": "Existing rule ID to update; omit to create." },
+                    "groupId": { "type": "string", "description": "Defaults to first/default group." },
+                    "name": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "sortOrder": { "type": "integer" },
+                    "matchPattern": { "type": "string", "description": "e.g. '*://example.com/api/*'. Required on create." },
+                    "matchType": { "type": "string", "enum": ["wildcard", "regex", "contains"] },
+                    "methods": { "type": "array", "items": { "type": "string" }, "description": "Case-insensitive; empty matches all." },
+                    "ruleKind": { "type": "string", "enum": ["mock", "map_local", "map_remote", "header", "fault"] },
+                    "mapRemoteUrl": { "type": "string" },
+                    "rewriteHost": { "type": "boolean" },
+                    "rewriteCookie": { "type": "boolean" },
+                    "autoCors": { "type": "boolean" },
+                    "skipTlsVerify": { "type": "boolean" },
                     "headerOps": {
                         "type": "array",
                         "items": {
@@ -665,13 +750,12 @@ fn tool_definitions() -> Vec<Value> {
                             "required": ["target", "action", "name"]
                         }
                     },
-                    "mockStatus": { "type": "integer", "minimum": 100, "maximum": 599, "description": "HTTP status for mock or map_local (default 200)." },
-                    "mockContentType": { "type": "string", "description": "Content-Type header for mock or optional override for map_local." },
-                    "mockBody": { "type": "string", "description": "Inline response body for mock rules." },
-                    "mapLocalPath": { "type": "string", "description": "Absolute local file path for map_local rules." },
+                    "mockStatus": { "type": "integer", "minimum": 100, "maximum": 599 },
+                    "mockContentType": { "type": "string" },
+                    "mockBody": { "type": "string" },
+                    "mapLocalPath": { "type": "string", "description": "Absolute local file path." },
                     "fault": {
                         "type": ["object", "null"],
-                        "description": "Optional rule-level delay/error fault injection.",
                         "properties": {
                             "enabled": { "type": "boolean" },
                             "delaySec": { "type": "number", "minimum": 0, "maximum": 60 },
@@ -688,11 +772,11 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_delete_rule",
-            "description": "Delete a proxy rule by ID and hot-reload the active rule set.",
+            "description": "Delete a proxy rule by ID and hot-reload active rules.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Rule ID to delete." }
+                    "id": { "type": "string" }
                 },
                 "required": ["id"]
             }
@@ -733,17 +817,17 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_save_filter_config",
-            "description": "Update capture-layer filter config (omitted fields keep current values). Use appMode='whitelist' with appList (e.g. ['chrome.exe']) to decrypt and capture only specific browsers/apps without touching other clients.",
+            "description": "Update capture-layer filter config. Omitted fields keep current values, but array fields (appList/urlList/fullCapturePatterns) replace the existing list wholesale—call proxy_get_filter_config first if preserving entries. Use appMode='whitelist' with appList (e.g. ['chrome.exe']) to decrypt/capture only specific apps.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "appMode": { "type": "string", "enum": ["all", "whitelist", "blacklist"] },
-                    "appList": { "type": "array", "items": { "type": "string" } },
+                    "appList": { "type": "array", "items": { "type": "string" }, "description": "Replaces existing list; supports wildcards (*, ?), .exe suffix optional." },
                     "urlMode": { "type": "string", "enum": ["all", "whitelist", "blacklist"] },
-                    "urlList": { "type": "array", "items": { "type": "string" } },
+                    "urlList": { "type": "array", "items": { "type": "string" }, "description": "Replaces existing list." },
                     "builtinPassthroughEnabled": { "type": "boolean" },
                     "rulesOverrideFilter": { "type": "boolean" },
-                    "fullCapturePatterns": { "type": "array", "items": { "type": "string" } }
+                    "fullCapturePatterns": { "type": "array", "items": { "type": "string" }, "description": "Replaces existing list." }
                 }
             }
         }),
@@ -806,14 +890,14 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_upsert_rule_group",
-            "description": "Create or update a proxy rule group (e.g. rename, toggle entire group on/off, reorder). Omitted fields keep existing values when id matches an existing group.",
+            "description": "Create or update a proxy rule group (rename, toggle entire group on/off, reorder). Omitted fields keep existing values when id matches.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Existing group ID to update; omit to create a new group." },
-                    "name": { "type": "string", "description": "Group display name (required when creating)." },
-                    "enabled": { "type": "boolean", "description": "Whether rules in this group are active (default true)." },
-                    "sortOrder": { "type": "integer", "description": "Sort order." }
+                    "id": { "type": "string", "description": "Omit to create." },
+                    "name": { "type": "string", "description": "Required on create." },
+                    "enabled": { "type": "boolean" },
+                    "sortOrder": { "type": "integer" }
                 }
             }
         }),
@@ -823,7 +907,7 @@ fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Group ID to delete." }
+                    "id": { "type": "string" }
                 },
                 "required": ["id"]
             }
@@ -840,33 +924,100 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "notes_list",
-            "description": "List or read MortisBox notes. Pass id to fetch a single note with pagination via contentOffset/contentLimit, or use query/tag to search.",
+            "name": "media_list",
+            "description": "List MortisBox media library records (screenshots, recordings, audio) and folders. Returns local absPath, folderName, dimensions, durationMs, and transcript preview.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Optional note ID to read a single note directly." },
-                    "query": { "type": "string", "description": "Optional keyword search across title, content, tags, and attachment names." },
-                    "tag": { "type": "string", "description": "Optional tag filter." },
-                    "includeTrash": { "type": "boolean", "description": "When true, list notes in Trash instead of active notes (default false)." },
-                    "includeContent": { "type": "boolean", "description": "Include note content body (default true)." },
-                    "contentOffset": { "type": "integer", "minimum": 0, "description": "Character offset into note content (default 0)." },
-                    "contentLimit": { "type": "integer", "minimum": 1, "maximum": 131072, "description": "Max characters of content per note (default 8192)." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max notes to return when listing (default 20)." }
+                    "query": { "type": "string", "description": "Matches title or transcript text." },
+                    "kind": { "type": "string", "enum": ["all", "screenshot", "recording", "audio"], "description": "Default all." },
+                    "folder": { "type": "string", "description": "Folder name filter, or 'ungrouped' for items without a folder." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20." }
+                }
+            }
+        }),
+        json!({
+            "name": "media_save",
+            "description": "Copy a local image/video/audio file (or base64 image) into MortisBox Media Library with optional display title and folder (reuses existing folder or creates it if new; omit for ungrouped).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "filePath": { "type": "string", "description": "Absolute local file path (source file is copied, not removed)." },
+                    "imageBase64": { "type": "string", "description": "Raw or data-URL base64 image bytes (prefer filePath for large images)." },
+                    "ext": { "type": "string", "description": "Image extension for imageBase64 (default png)." },
+                    "title": { "type": "string", "description": "Display name shown in Media Library." },
+                    "folder": { "type": "string", "description": "Target folder name (auto-created if missing; omit or empty for ungrouped)." }
+                }
+            }
+        }),
+        json!({
+            "name": "media_move",
+            "description": "Move one or more Media Library items to a target folder (reuses existing or creates new folder; omit/empty folder moves to ungrouped).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "folder": { "type": "string", "description": "Target folder name (auto-created if missing; omit or empty for ungrouped)." }
+                },
+                "required": ["ids"]
+            }
+        }),
+        json!({
+            "name": "reminders_list",
+            "description": "List MortisBox reminders by status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["pending", "snoozed", "done", "all"], "description": "Default pending." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 50." }
+                }
+            }
+        }),
+        json!({
+            "name": "reminders_upsert",
+            "description": "Create or update a MortisBox reminder (omitted fields keep existing values on update). Syncs live to the Reminders UI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Omit to create." },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "noteId": { "type": "string" },
+                    "triggerAt": { "type": "integer", "description": "Unix timestamp in milliseconds." },
+                    "repeatRule": { "type": "string", "enum": ["none", "daily", "workday", "weekly", "monthly", "interval"] },
+                    "intervalMinutes": { "type": "integer", "minimum": 0 },
+                    "status": { "type": "string", "enum": ["pending", "snoozed", "done"] }
+                }
+            }
+        }),
+        json!({
+            "name": "notes_list",
+            "description": "List or read notes. Pass id for one note with contentOffset/contentLimit pagination, or query/tag to search. Use includeContent=false to scan titles/tags cheaply.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "query": { "type": "string", "description": "Searches title, content, tags, attachment names." },
+                    "tag": { "type": "string" },
+                    "includeTrash": { "type": "boolean", "description": "True lists Trash only (default false)." },
+                    "includeContent": { "type": "boolean", "description": "Default true." },
+                    "contentOffset": { "type": "integer", "minimum": 0 },
+                    "contentLimit": { "type": "integer", "minimum": 1, "maximum": 131072, "description": "Default 8192." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20." }
                 }
             }
         }),
         json!({
             "name": "notes_upsert",
-            "description": "Create a new MortisBox note or update an existing note by id (omitted fields keep their existing values). Syncs live to the Notes UI.",
+            "description": "Create or update a note by id (omitted fields keep existing values). Warning: content and tags replace the existing value wholesale (not append)—read via notes_list first if appending. Syncs live to the Notes UI.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Existing note ID to update; omit to create a new note." },
-                    "title": { "type": "string", "description": "Note title." },
-                    "content": { "type": "string", "description": "Note body (plain text or editor HTML)." },
-                    "tags": { "type": "array", "items": { "type": "string" }, "description": "List of tags." },
-                    "isPinned": { "type": "boolean", "description": "Whether the note is pinned." }
+                    "id": { "type": "string", "description": "Omit to create." },
+                    "title": { "type": "string" },
+                    "content": { "type": "string", "description": "Plain text or editor HTML; replaces full body." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Replaces existing tags." },
+                    "isPinned": { "type": "boolean" }
                 }
             }
         }),
@@ -936,6 +1087,11 @@ async fn call_tool(
             serde_json::to_value(cfg).map_err(|e| e.to_string())
         }
         "proxy_set_fault_config" => tool_proxy_set_fault_config(app, state, args),
+        "media_list" => tool_media_list(state, args),
+        "media_save" => tool_media_save(app, state, args),
+        "media_move" => tool_media_move(app, state, args),
+        "reminders_list" => tool_reminders_list(state, args),
+        "reminders_upsert" => tool_reminders_upsert(app, state, args),
         "notes_list" => tool_notes_list(state, args),
         "notes_upsert" => tool_notes_upsert(app, state, args),
         "notes_soft_delete" => tool_notes_soft_delete(app, state, args),
@@ -1923,6 +2079,423 @@ fn tool_notes_soft_delete(
         "movedToTrash": true,
         "id": id,
     }))
+}
+
+fn resolve_or_create_media_folder(
+    db: &crate::storage::db::Database,
+    raw_folder: Option<&str>,
+) -> Result<(Option<String>, Option<String>), String> {
+    let trimmed = raw_folder.map(str::trim).unwrap_or("");
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("ungrouped")
+        || trimmed.eq_ignore_ascii_case("__ungrouped__")
+    {
+        return Ok((None, None));
+    }
+    let folders = db.list_media_folders()?;
+    if let Some(existing) = folders
+        .into_iter()
+        .find(|f| f.name.eq_ignore_ascii_case(trimmed))
+    {
+        return Ok((Some(existing.id), Some(existing.name)));
+    }
+    let created = db.create_media_folder(trimmed)?;
+    Ok((Some(created.id), Some(created.name)))
+}
+
+fn tool_media_list(state: &AppState, args: &Value) -> Result<Value, String> {
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("all");
+    if !matches!(kind, "all" | "screenshot" | "recording" | "audio") {
+        return Err(format!("Invalid kind '{kind}'"));
+    }
+    let folder_filter = args
+        .get("folder")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 100) as usize;
+
+    let folders = state.db().list_media_folders()?;
+    let folder_map: HashMap<String, String> = folders
+        .iter()
+        .map(|f| (f.id.clone(), f.name.clone()))
+        .collect();
+    let target_folder_id: Option<Option<String>> = match folder_filter {
+        None => None,
+        Some(f) if f.eq_ignore_ascii_case("ungrouped") || f.eq_ignore_ascii_case("__ungrouped__") => {
+            Some(None)
+        }
+        Some(name) => {
+            let found = folders
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(name))
+                .map(|f| f.id.clone());
+            match found {
+                Some(fid) => Some(Some(fid)),
+                None => {
+                    return Ok(json!({
+                        "folders": folders.iter().map(|f| json!({ "id": f.id, "name": f.name })).collect::<Vec<_>>(),
+                        "returned": 0,
+                        "items": []
+                    }));
+                }
+            }
+        }
+    };
+
+    let data_root = state.storage.read().data_root.clone();
+    let rows = state.db().list_media_records(kind, query)?;
+    let mut items = Vec::new();
+    for rec in rows {
+        if let Some(ref want) = target_folder_id {
+            if rec.folder_id.as_ref() != want.as_ref() {
+                continue;
+            }
+        }
+        let abs_path = data_root.join(&rec.rel_path).to_string_lossy().to_string();
+        let folder_name = rec
+            .folder_id
+            .as_ref()
+            .and_then(|fid| folder_map.get(fid).cloned());
+        let transcript_preview: String = rec.transcript_text.chars().take(400).collect();
+        items.push(json!({
+            "id": rec.id,
+            "kind": rec.kind,
+            "title": rec.title,
+            "folderId": rec.folder_id,
+            "folderName": folder_name,
+            "absPath": abs_path,
+            "width": rec.width,
+            "height": rec.height,
+            "fps": rec.fps,
+            "durationMs": rec.duration_ms,
+            "byteSize": rec.byte_size,
+            "transcriptPreview": transcript_preview,
+            "createdAt": rec.created_at,
+        }));
+        if items.len() >= limit {
+            break;
+        }
+    }
+
+    Ok(json!({
+        "folders": folders.iter().map(|f| json!({ "id": f.id, "name": f.name })).collect::<Vec<_>>(),
+        "returned": items.len(),
+        "items": items,
+    }))
+}
+
+fn tool_media_save(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, String> {
+    let file_path = args
+        .get("filePath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let image_b64 = args
+        .get("imageBase64")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if file_path.is_none() && image_b64.is_none() {
+        return Err("Provide either 'filePath' or 'imageBase64'".to_string());
+    }
+    let title_arg = args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let folder_arg = args.get("folder").and_then(|v| v.as_str());
+
+    let data_root = state.storage.read().data_root.clone();
+    let (kind, dir, prefix, ext, rel_path, abs_out, stem, default_title, width, height, fps, duration_ms, byte_size) =
+        if let Some(fp) = file_path {
+            let src = Path::new(fp);
+            if !src.is_file() {
+                return Err(format!("File not found: {fp}"));
+            }
+            let ext = src
+                .extension()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let (kind, dir, prefix) = match ext.as_str() {
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" => ("screenshot", "screenshots", "shot"),
+                "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "flv" | "ts" | "wmv" => {
+                    ("recording", "recordings", "video")
+                }
+                "mp3" | "m4a" | "wav" | "ogg" | "flac" | "aac" => ("audio", "audio", "audio"),
+                _ => return Err(format!("Unsupported media extension '.{ext}'")),
+            };
+            let (rel, stem) =
+                crate::storage::allocate_timestamped_rel_path(&data_root, dir, prefix, &ext);
+            let abs = data_root.join(&rel);
+            fs::copy(src, &abs).map_err(|e| format!("Failed to copy media file: {e}"))?;
+            let size = fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+            let default_title = src
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| stem.clone());
+            let (w, h, fps, dur) = if kind == "screenshot" {
+                let (iw, ih) = image::image_dimensions(&abs).unwrap_or((0, 0));
+                (iw, ih, 0, 0)
+            } else {
+                let meta = recorder::probe_media_meta(&data_root, &abs);
+                (meta.width, meta.height, meta.fps, meta.duration_ms)
+            };
+            (kind, dir, prefix, ext, rel, abs, stem, default_title, w, h, fps, dur, size)
+        } else {
+            let raw = image_b64.unwrap();
+            let (inferred_ext, payload) = if let Some(rest) = raw.strip_prefix("data:") {
+                let (hdr, b64) = rest
+                    .split_once(",")
+                    .ok_or_else(|| "Invalid data URL in 'imageBase64'".to_string())?;
+                let ie = if hdr.contains("jpeg") || hdr.contains("jpg") {
+                    "jpg"
+                } else if hdr.contains("webp") {
+                    "webp"
+                } else if hdr.contains("bmp") {
+                    "bmp"
+                } else if hdr.contains("gif") {
+                    "gif"
+                } else {
+                    "png"
+                };
+                (ie.to_string(), b64.trim())
+            } else {
+                ("png".to_string(), raw)
+            };
+            let ext = args
+                .get("ext")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().trim_start_matches('.').to_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(inferred_ext);
+            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif") {
+                return Err(format!("Unsupported image extension '.{ext}'"));
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(payload)
+                .map_err(|e| format!("Failed to decode 'imageBase64': {e}"))?;
+            let (w, h) = image::load_from_memory(&bytes)
+                .map(|img| (img.width(), img.height()))
+                .unwrap_or((0, 0));
+            let (rel, stem) = crate::storage::allocate_timestamped_rel_path(
+                &data_root,
+                "screenshots",
+                "shot",
+                &ext,
+            );
+            let abs = data_root.join(&rel);
+            fs::write(&abs, &bytes).map_err(|e| format!("Failed to save image: {e}"))?;
+            let size = bytes.len() as u64;
+            ("screenshot", "screenshots", "shot", ext, rel, abs, stem.clone(), stem, w, h, 0, 0, size)
+        };
+
+    let _ = (dir, ext);
+
+    let mut thumb_rel = String::new();
+    if kind == "recording" {
+        if let Some(ffmpeg) = crate::modules::asr::find_ffmpeg_binary(&data_root) {
+            let (t_rel, _) =
+                crate::storage::allocate_timestamped_rel_path(&data_root, "thumbs", prefix, "jpg");
+            let t_abs = data_root.join(&t_rel);
+            let mut th_cmd = Command::new(ffmpeg);
+            platform::configure_background_command(&mut th_cmd);
+            let _ = th_cmd
+                .args(["-y", "-i"])
+                .arg(&abs_out)
+                .args(["-vframes", "1", "-vf", "scale=480:-2", "-q:v", "4"])
+                .arg(&t_abs)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if t_abs.exists() {
+                thumb_rel = t_rel;
+            }
+        }
+    }
+
+    let (folder_id, folder_name) = resolve_or_create_media_folder(&state.db(), folder_arg)?;
+    let id = Uuid::new_v4().to_string();
+    let title = title_arg.unwrap_or(default_title);
+    let rec = MediaRecord {
+        id: id.clone(),
+        kind: kind.to_string(),
+        title: title.clone(),
+        rel_path,
+        thumb_rel_path: thumb_rel,
+        width,
+        height,
+        fps,
+        duration_ms,
+        byte_size,
+        transcript_text: String::new(),
+        folder_id: folder_id.clone(),
+        created_at: Utc::now().timestamp_millis(),
+    };
+    let _ = stem;
+    state.db().insert_media_record(&rec)?;
+    let _ = app.emit("media-updated", ());
+
+    Ok(json!({
+        "id": rec.id,
+        "kind": rec.kind,
+        "title": rec.title,
+        "folderId": folder_id,
+        "folderName": folder_name,
+        "absPath": abs_out.to_string_lossy(),
+        "width": rec.width,
+        "height": rec.height,
+        "fps": rec.fps,
+        "durationMs": rec.duration_ms,
+        "byteSize": rec.byte_size,
+        "createdAt": rec.created_at,
+    }))
+}
+
+fn tool_media_move(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, String> {
+    let ids: Vec<String> = args
+        .get("ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return Err("Missing required non-empty array 'ids'".to_string());
+    }
+    let folder_arg = args.get("folder").and_then(|v| v.as_str());
+    let (folder_id, folder_name) = resolve_or_create_media_folder(&state.db(), folder_arg)?;
+    let moved = state
+        .db()
+        .move_media_records_to_folder(&ids, folder_id.as_deref())?;
+    let _ = app.emit("media-updated", ());
+    Ok(json!({
+        "moved": moved,
+        "folderId": folder_id,
+        "folderName": folder_name,
+    }))
+}
+
+fn tool_reminders_list(state: &AppState, args: &Value) -> Result<Value, String> {
+    let status = args
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("pending");
+    if !matches!(status, "pending" | "snoozed" | "done" | "all") {
+        return Err(format!("Invalid status '{status}'"));
+    }
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50)
+        .clamp(1, 100) as usize;
+    let mut items = state.db().list_reminders(status)?;
+    items.truncate(limit);
+    let returned = items.len();
+    Ok(json!({
+        "returned": returned,
+        "items": items,
+    }))
+}
+
+fn tool_reminders_upsert(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, String> {
+    let id_opt = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let existing = if let Some(ref id) = id_opt {
+        state.db().get_reminder(id)?
+    } else {
+        None
+    };
+
+    let title = args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| existing.as_ref().map(|r| r.title.clone()))
+        .ok_or_else(|| "Missing required string argument 'title'".to_string())?;
+    let description = args
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| existing.as_ref().map(|r| r.description.clone()))
+        .unwrap_or_default();
+    let note_id = if args.get("noteId").is_some() {
+        args.get("noteId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    } else {
+        existing.as_ref().and_then(|r| r.note_id.clone())
+    };
+    let trigger_at = args
+        .get("triggerAt")
+        .and_then(|v| v.as_i64())
+        .or_else(|| existing.as_ref().map(|r| r.trigger_at))
+        .ok_or_else(|| "Missing required integer argument 'triggerAt' (unix ms)".to_string())?;
+    let repeat_rule = args
+        .get("repeatRule")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| existing.as_ref().map(|r| r.repeat_rule.clone()))
+        .unwrap_or_else(|| "none".to_string());
+    if !matches!(
+        repeat_rule.as_str(),
+        "none" | "daily" | "workday" | "weekly" | "monthly" | "interval"
+    ) {
+        return Err(format!("Invalid repeatRule '{repeat_rule}'"));
+    }
+    let interval_minutes = args
+        .get("intervalMinutes")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32)
+        .or_else(|| existing.as_ref().map(|r| r.interval_minutes))
+        .unwrap_or(0);
+
+    let mut saved = state.db().upsert_reminder(&UpsertReminderPayload {
+        id: id_opt,
+        title,
+        description,
+        note_id,
+        trigger_at,
+        repeat_rule,
+        interval_minutes,
+    })?;
+
+    if let Some(st) = args.get("status").and_then(|v| v.as_str()) {
+        if !matches!(st, "pending" | "snoozed" | "done") {
+            return Err(format!("Invalid status '{st}'"));
+        }
+        saved = state
+            .db()
+            .update_reminder_schedule(&saved.id, saved.trigger_at, st)?;
+    }
+
+    state.reminder_notify.notify_one();
+    let _ = app.emit("reminders-updated", ());
+    serde_json::to_value(saved).map_err(|e| e.to_string())
 }
 
 fn tool_clipboard_list(state: &AppState, args: &Value) -> Result<Value, String> {

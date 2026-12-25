@@ -14,13 +14,14 @@ import {
   noteContentToEditorHtml,
   serializeEditorHtml,
 } from "@/utils/noteEditor";
-import type { NoteAttachment, NoteItem } from "@/types/models";
+import type { ImageEditRequest, NoteAttachment, NoteItem } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import type { PreviewMediaPayload } from "@/components/ui/MediaLightbox.vue";
 
 const emit = defineEmits<{
   preview: [media: PreviewMediaPayload];
+  editImage: [req: ImageEditRequest];
   createReminderFromNote: [note: NoteItem];
 }>();
 
@@ -650,8 +651,66 @@ function handleEditorInput() {
   syncNoteContentFromDom();
 }
 
+const attCtxMenu = ref<{ x: number; y: number; att: NoteAttachment } | null>(null);
+const attCtxMenuRef = ref<HTMLElement | null>(null);
+
 function closeColorMenuOutside() {
   showColorMenu.value = false;
+  attCtxMenu.value = null;
+}
+
+function openAttContextMenu(ev: MouseEvent, att: NoteAttachment) {
+  if (!activeNote.value || activeNote.value.isDeleted || att.kind !== "image") return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const estW = 152;
+  const estH = 140;
+  const pad = 10;
+  const clickX = ev.clientX;
+  const clickY = ev.clientY;
+  attCtxMenu.value = {
+    x:
+      clickX + estW > window.innerWidth - pad
+        ? Math.max(pad, window.innerWidth - estW - pad)
+        : clickX,
+    y:
+      clickY + estH > window.innerHeight - pad
+        ? Math.max(pad, clickY - estH)
+        : clickY,
+    att,
+  };
+  void nextTick(() => {
+    const el = attCtxMenuRef.value;
+    if (!el || !attCtxMenu.value) return;
+    const rect = el.getBoundingClientRect();
+    let x = clickX;
+    let y = clickY;
+    if (x + rect.width > window.innerWidth - pad) {
+      x = Math.max(pad, window.innerWidth - rect.width - pad);
+    }
+    if (y + rect.height > window.innerHeight - pad) {
+      y = Math.max(pad, clickY - rect.height);
+    }
+    attCtxMenu.value = { ...attCtxMenu.value, x, y };
+  });
+}
+
+function handleEditAttachment(att: NoteAttachment) {
+  if (!activeNote.value || activeNote.value.isDeleted || att.kind !== "image") return;
+  attCtxMenu.value = null;
+  emit("editImage", {
+    relPath: att.relPath,
+    title: att.fileName,
+    source: { kind: "noteAttachment", id: att.id },
+  });
+}
+
+function onAttWindowKeyDown(ev: KeyboardEvent) {
+  if (ev.key === "Escape" && attCtxMenu.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    attCtxMenu.value = null;
+  }
 }
 
 let unlistenDragDrop: (() => void) | null = null;
@@ -665,6 +724,8 @@ let unlistenNotesUpdated: (() => void) | null = null;
 
 onMounted(async () => {
   window.addEventListener("pointerdown", closeColorMenuOutside);
+  window.addEventListener("keydown", onAttWindowKeyDown, true);
+  window.addEventListener("resize", closeColorMenuOutside);
   document.addEventListener("selectionchange", updateActiveFormattingState);
   if (appStore.pendingNoteId) {
     await focusPendingNoteIfNeeded();
@@ -708,6 +769,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (deleteHoverTimer) window.clearTimeout(deleteHoverTimer);
   window.removeEventListener("pointerdown", closeColorMenuOutside);
+  window.removeEventListener("keydown", onAttWindowKeyDown, true);
+  window.removeEventListener("resize", closeColorMenuOutside);
   document.removeEventListener("selectionchange", updateActiveFormattingState);
   unlistenDragDrop?.();
   unlistenNotesUpdated?.();
@@ -1487,11 +1550,16 @@ async function emptyTrash() {
                 :src="toMediaUrl(att.thumbRelPath || att.relPath)"
                 class="w-full h-32 object-cover rounded-lg cursor-pointer bg-black/25"
                 @error="fallbackToOriginalImage($event, att.relPath)"
+                @contextmenu="openAttContextMenu($event, att)"
                 @click="
                   emit('preview', {
                     kind: 'image',
                     relPath: att.relPath,
                     title: att.fileName,
+                    editSource: activeNote.isDeleted
+                      ? undefined
+                      : { kind: 'noteAttachment', id: att.id },
+                    readonly: activeNote.isDeleted,
                   })
                 "
               />
@@ -1541,15 +1609,28 @@ async function emptyTrash() {
                 <span>{{ formatBytes(att.byteSize) }}</span>
               </div>
 
-              <button
+              <div
                 v-if="!activeNote.isDeleted"
-                type="button"
-                :title="t('notes.removeAttachmentTitle')"
-                class="absolute top-2 right-2 p-1.5 rounded-lg bg-black/65 text-white/85 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                @click.stop="removeAttachment(att)"
+                class="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
               >
-                <AppIcon name="trash" :size="12" />
-              </button>
+                <button
+                  v-if="att.kind === 'image'"
+                  type="button"
+                  :title="t('notes.editAttachmentTitle')"
+                  class="p-1.5 rounded-lg bg-black/65 text-white/85 hover:text-[var(--accent)] cursor-pointer"
+                  @click.stop="handleEditAttachment(att)"
+                >
+                  <AppIcon name="edit" :size="12" />
+                </button>
+                <button
+                  type="button"
+                  :title="t('notes.removeAttachmentTitle')"
+                  class="p-1.5 rounded-lg bg-black/65 text-white/85 hover:text-red-400 cursor-pointer"
+                  @click.stop="removeAttachment(att)"
+                >
+                  <AppIcon name="trash" :size="12" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1563,5 +1644,66 @@ async function emptyTrash() {
       <AppIcon name="note" :size="34" class="opacity-45" />
       <p class="text-[14px]">{{ t("notes.emptyState") }}</p>
     </div>
+
+    <!-- Image Attachment Context Menu -->
+    <Teleport to="body">
+      <div
+        v-if="attCtxMenu"
+        ref="attCtxMenuRef"
+        class="fixed z-50 w-max min-w-[144px] max-w-[calc(100vw-20px)] py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[12.5px] text-[var(--text-primary)]"
+        style="box-shadow: var(--shadow-popover)"
+        :style="{ left: `${attCtxMenu.x}px`, top: `${attCtxMenu.y}px` }"
+        @pointerdown.stop
+        @click.stop
+        @contextmenu.prevent
+      >
+        <button
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="
+            () => {
+              const att = attCtxMenu?.att;
+              attCtxMenu = null;
+              if (!att || !activeNote) return;
+              emit('preview', {
+                kind: 'image',
+                relPath: att.relPath,
+                title: att.fileName,
+                editSource: activeNote.isDeleted
+                  ? undefined
+                  : { kind: 'noteAttachment', id: att.id },
+                readonly: activeNote.isDeleted,
+              });
+            }
+          "
+        >
+          <AppIcon name="media" :size="13" />
+          <span>{{ t("common.preview") }}</span>
+        </button>
+        <button
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="attCtxMenu && handleEditAttachment(attCtxMenu.att)"
+        >
+          <AppIcon name="edit" :size="13" />
+          <span>{{ t("notes.editAttachmentTitle") }}</span>
+        </button>
+        <div class="my-1 border-t border-[var(--border-subtle)]" />
+        <button
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="
+            () => {
+              const att = attCtxMenu?.att;
+              attCtxMenu = null;
+              if (att) void removeAttachment(att);
+            }
+          "
+        >
+          <AppIcon name="trash" :size="13" />
+          <span>{{ t("notes.removeAttachmentTitle") }}</span>
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>

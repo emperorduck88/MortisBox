@@ -5,13 +5,14 @@ import { cloneSettings, useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { useI18n } from "@/i18n";
 import { formatBytes, formatRelativeTime } from "@/utils/format";
-import type { ClipboardItem } from "@/types/models";
+import type { ClipboardItem, ImageEditRequest } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import type { PreviewMediaPayload } from "@/components/ui/MediaLightbox.vue";
 
 const emit = defineEmits<{
   preview: [media: PreviewMediaPayload];
+  editImage: [req: ImageEditRequest];
   createReminderFromText: [text: string];
   scanQr: [relPath: string];
 }>();
@@ -164,6 +165,17 @@ async function handleToNote(item: ClipboardItem) {
   }
 }
 
+function handleEditImage(item: ClipboardItem) {
+  if (item.kind !== "image" || !item.fileRelPath) return;
+  emit("editImage", {
+    relPath: item.fileRelPath,
+    title: item.contentText
+      ? `${t("clipboard.imagePreviewTitle")} (${item.contentText})`
+      : t("clipboard.imagePreviewTitle"),
+    source: { kind: "clipboard", id: item.id },
+  });
+}
+
 async function handlePinToScreen(item: ClipboardItem) {
   try {
     if (item.kind === "image" && item.fileRelPath) {
@@ -305,6 +317,7 @@ async function togglePaused() {
                     title: item.contentText
                       ? `${t('clipboard.imagePreviewTitle')} (${item.contentText})`
                       : t('clipboard.imagePreviewTitle'),
+                    editSource: { kind: 'clipboard', id: item.id },
                   })
                 "
               />
@@ -352,6 +365,15 @@ async function togglePaused() {
               @click="handleCopy(item)"
             >
               <AppIcon name="copy" :size="13" /> {{ t("common.copy") }}
+            </AppButton>
+            <AppButton
+              v-if="item.kind === 'image' && item.fileRelPath"
+              size="xs"
+              variant="ghost"
+              :title="t('clipboard.editTitle')"
+              @click="handleEditImage(item)"
+            >
+              <AppIcon name="edit" :size="14" />
             </AppButton>
             <AppButton
               v-if="item.kind === 'image' && item.fileRelPath"
@@ -438,6 +460,15 @@ async function togglePaused() {
         >
           <AppIcon name="copy" :size="13" />
           <span>{{ t("clipboard.copyTitle") }}</span>
+        </button>
+        <button
+          v-if="ctxMenu.item.kind === 'image' && ctxMenu.item.fileRelPath"
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => handleEditImage(target))"
+        >
+          <AppIcon name="edit" :size="13" />
+          <span>{{ t("clipboard.editTitle") }}</span>
         </button>
         <button
           v-if="ctxMenu.item.kind === 'image' && ctxMenu.item.fileRelPath"

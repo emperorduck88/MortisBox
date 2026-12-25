@@ -25,6 +25,11 @@
   --warning: #ff9f0a;
   --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.24);
   --shadow-popover: 0 18px 40px rgba(0, 0, 0, 0.48);
+  --clip-violet-text: #ede9fe;
+  --clip-rose-text: #ffe4e6;
+  --clip-amber-text: #fef3c7;
+  --clip-sky-text: #e0f2fe;
+  --clip-emerald-text: #d1fae5;
 }
 
 :root[data-theme="light"] {
@@ -47,6 +52,21 @@
   --warning: #c97a18;
   --shadow-card: 0 2px 8px rgba(60, 40, 20, 0.055);
   --shadow-popover: 0 14px 32px rgba(60, 40, 20, 0.13);
+  --clip-violet-text: #4c1d95;
+  --clip-rose-text: #881337;
+  --clip-amber-text: #78350f;
+  --clip-sky-text: #0c4a6e;
+  --clip-emerald-text: #064e3b;
+}
+
+.no-spin {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.no-spin::-webkit-outer-spin-button,
+.no-spin::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 html,

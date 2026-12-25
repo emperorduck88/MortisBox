@@ -466,6 +466,8 @@ pub fn stop_recording_internal(app: &AppHandle) -> Result<RecordingDraft, String
         height: stopped.height.max(prev_state.height),
         fps: stopped.fps.max(prev_state.fps),
         has_audio: stopped.has_audio,
+        target_folder_id: None,
+        title: None,
     };
     state
         .recording_drafts
@@ -538,13 +540,13 @@ fn resolve_editor_media_path(state: &AppState, rel_or_ext: &str) -> Result<PathB
     state.storage.read().resolve_media_path(rel_or_ext)
 }
 
-struct ProbedMeta {
-    is_video: bool,
-    duration_ms: u64,
-    width: u32,
-    height: u32,
-    fps: u32,
-    has_audio: bool,
+pub(crate) struct ProbedMeta {
+    pub(crate) is_video: bool,
+    pub(crate) duration_ms: u64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) fps: u32,
+    pub(crate) has_audio: bool,
 }
 
 fn parse_hms_duration_ms(s: &str) -> Option<u64> {
@@ -558,7 +560,7 @@ fn parse_hms_duration_ms(s: &str) -> Option<u64> {
     Some(((h * 3600.0 + m * 60.0 + sec) * 1000.0).round().max(0.0) as u64)
 }
 
-fn probe_media_meta(data_root: &Path, abs_path: &Path) -> ProbedMeta {
+pub(crate) fn probe_media_meta(data_root: &Path, abs_path: &Path) -> ProbedMeta {
     let ext = abs_path
         .extension()
         .map(|s| s.to_string_lossy().to_lowercase())
@@ -658,6 +660,7 @@ fn probe_media_meta(data_root: &Path, abs_path: &Path) -> ProbedMeta {
 pub async fn import_local_media_for_editor(
     app: AppHandle,
     source_path: String,
+    target_folder_id: Option<String>,
 ) -> Result<RecordingDraft, String> {
     let abs = PathBuf::from(&source_path);
     if !abs.is_file() {
@@ -684,6 +687,8 @@ pub async fn import_local_media_for_editor(
         height: meta.height,
         fps: meta.fps,
         has_audio: meta.has_audio,
+        target_folder_id: target_folder_id.filter(|s| !s.trim().is_empty()),
+        title: None,
     };
     open_media_editor_window(&app, draft.clone())?;
     Ok(draft)
@@ -769,6 +774,25 @@ pub fn stage_overlay_image(
     })
 }
 
+/// Write a canvas-rendered overlay PNG (solid color block or text layer) into `temp/`
+/// so FFmpeg can composite it via the exact same `overlays` pipeline.
+#[tauri::command]
+pub fn stage_overlay_png_base64(
+    state: tauri::State<'_, AppState>,
+    png_base64: String,
+) -> Result<String, String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png_base64.trim())
+        .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+    let data_root = state.storage.read().data_root.clone();
+    let (rel, _) =
+        crate::storage::allocate_timestamped_rel_path(&data_root, "temp", "overlay", "png");
+    let dst = data_root.join(&rel);
+    fs::write(&dst, bytes).map_err(|e| e.to_string())?;
+    Ok(rel)
+}
+
 /// Export recorded video or audio:
 /// - Fast Native Save (no trim, no image overlays, native spec) -> instant `fs::rename`, 0 wait
 /// - Trim / Image Overlays / Downscale / FPS change / GIF / Audio format -> FFmpeg filter_complex pipeline
@@ -806,9 +830,24 @@ pub async fn export_recorded_media(
     } else {
         "video"
     };
+    let custom_dest = request
+        .dest_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     let (rel_out, stem) =
         crate::storage::allocate_timestamped_rel_path(&data_root, folder, prefix, &ext);
-    let abs_out = data_root.join(&rel_out);
+    let abs_out = if let Some(ref dest) = custom_dest {
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        dest.clone()
+    } else {
+        data_root.join(&rel_out)
+    };
 
     let effective_dur_sec = (request.trim_end_sec - request.trim_start_sec).max(0.1);
     let has_multitrack_or_audio_edits = !resolved_video_tracks.is_empty()
@@ -822,6 +861,9 @@ pub async fn export_recorded_media(
         .unwrap_or_default();
     let can_direct_copy = request.fast_native_save
         && request.overlays.is_empty()
+        && request.main_offset_sec.abs() < 0.01
+        && request.main_trim_in_sec.abs() < 0.01
+        && request.main_duration_sec <= 0.01
         && !has_multitrack_or_audio_edits
         && src_ext == ext;
 
@@ -834,17 +876,25 @@ pub async fn export_recorded_media(
                 stage: crate::state::tr("原生秒存移动中...", "Fast-saving native file...").into(),
             },
         );
-        // Only rename transient temp/ drafts; never move external or library source files!
-        if request.temp_rel_path.starts_with("temp/") {
+        // Only rename transient temp/ drafts when saving into library; Save As always copies.
+        if custom_dest.is_none() && request.temp_rel_path.starts_with("temp/") {
             fs::rename(&src_abs, &abs_out)
                 .or_else(|_| fs::copy(&src_abs, &abs_out).map(|_| ()))
                 .map_err(|e| {
                     format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file"))
                 })?;
         } else {
-            fs::copy(&src_abs, &abs_out).map_err(|e| {
-                format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file"))
-            })?;
+            let same_file = abs_out
+                .canonicalize()
+                .ok()
+                .zip(src_abs.canonicalize().ok())
+                .map(|(a, b)| a == b)
+                .unwrap_or(false);
+            if !same_file {
+                fs::copy(&src_abs, &abs_out).map_err(|e| {
+                    format!("{}: {e}", crate::state::tr("保存文件失败", "Failed to save file"))
+                })?;
+            }
         }
     } else {
         let app_c = app.clone();
@@ -869,6 +919,36 @@ pub async fn export_recorded_media(
         })??;
     }
 
+    if let Some(dest) = custom_dest {
+        let byte_size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        let _ = app.emit(
+            "export-progress",
+            ExportProgressEvent {
+                session_id: request.session_id,
+                percent: 100.0,
+                stage: crate::state::tr("导出完成", "Export complete").into(),
+            },
+        );
+        return Ok(MediaRecord {
+            id,
+            kind: if is_screen { "recording".into() } else { "audio".into() },
+            title: request
+                .title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(stem),
+            rel_path: dest.to_string_lossy().to_string(),
+            thumb_rel_path: String::new(),
+            width: request.target_width.unwrap_or(0),
+            height: request.target_height.unwrap_or(0),
+            fps: request.target_fps.unwrap_or(0),
+            duration_ms: (effective_dur_sec * 1000.0) as u64,
+            byte_size,
+            transcript_text: String::new(),
+            folder_id: None,
+            created_at: Utc::now().timestamp_millis(),
+        });
+    }
+
     // Generate lightweight thumbnail for video recordings
     let mut thumb_rel = String::new();
     if is_screen {
@@ -882,8 +962,13 @@ pub async fn export_recorded_media(
             let t_abs = data_root.join(&t_rel);
             let mut th_cmd = Command::new(ffmpeg);
             platform::configure_background_command(&mut th_cmd);
+            th_cmd.arg("-y");
+            if request.main_offset_sec > 0.05 && request.main_offset_sec < effective_dur_sec - 0.1 {
+                let thumb_ss = (request.main_offset_sec + 0.05).min(effective_dur_sec - 0.05);
+                th_cmd.args(["-ss", &format!("{:.3}", thumb_ss)]);
+            }
             let _ = th_cmd
-                .args(["-y", "-i"])
+                .arg("-i")
                 .arg(&abs_out)
                 .args(["-vframes", "1", "-vf", "scale=480:-2", "-q:v", "4"])
                 .arg(&t_abs)
@@ -897,6 +982,20 @@ pub async fn export_recorded_media(
     }
 
     let byte_size = fs::metadata(&abs_out).map(|m| m.len()).unwrap_or(0);
+    let valid_folder_id = request
+        .folder_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|fid| {
+            state
+                .db()
+                .get_media_folder(fid)
+                .ok()
+                .flatten()
+                .map(|f| f.id)
+        });
+
     let rec = MediaRecord {
         id,
         kind: if is_screen { "recording".into() } else { "audio".into() },
@@ -912,6 +1011,7 @@ pub async fn export_recorded_media(
         duration_ms: (effective_dur_sec * 1000.0) as u64,
         byte_size,
         transcript_text: String::new(),
+        folder_id: valid_folder_id,
         created_at: Utc::now().timestamp_millis(),
     };
 
@@ -946,19 +1046,41 @@ fn run_ffmpeg_export(
     })?;
 
     let main_meta = probe_media_meta(data_root, src_abs);
+    let main_offset = req.main_offset_sec.max(0.0);
+    let main_src_dur = if main_meta.duration_ms > 0 {
+        (main_meta.duration_ms as f64 / 1000.0).max(0.1)
+    } else {
+        (req.trim_end_sec - main_offset).max(0.1)
+    };
+    let main_trim_in = req.main_trim_in_sec.clamp(0.0, (main_src_dur - 0.05).max(0.0));
+    let main_avail_after_in = (main_src_dur - main_trim_in).max(0.05);
+    let main_clip_dur = if req.main_duration_sec > 0.01 {
+        req.main_duration_sec.clamp(0.05, main_avail_after_in)
+    } else {
+        main_avail_after_in
+    };
+    let main_end = main_offset + main_clip_dur;
     let effective_dur_sec = (req.trim_end_sec - req.trim_start_sec).max(0.1);
+    let main_ss = (main_trim_in + (req.trim_start_sec - main_offset).max(0.0))
+        .clamp(0.0, (main_src_dur - 0.05).max(0.0));
+    let main_t = (main_end.min(req.trim_end_sec) - main_offset.max(req.trim_start_sec))
+        .clamp(0.05, main_avail_after_in);
+    let lead_pad_sec = (main_offset - req.trim_start_sec).max(0.0);
+    let trail_pad_sec = (req.trim_end_sec - main_end).max(0.0);
+    let has_timeline_pad = lead_pad_sec > 0.01 || trail_pad_sec > 0.01;
+    let lead_ms = (lead_pad_sec * 1000.0).round() as u64;
 
     let mut cmd = Command::new(&ffmpeg);
     platform::configure_background_command(&mut cmd);
     cmd.arg("-y");
 
-    // Input 0: source master trimmed to [trim_start_sec, trim_end_sec]
-    if req.trim_start_sec > 0.01 {
-        cmd.args(["-ss", &format!("{:.3}", req.trim_start_sec)]);
+    // Input 0: source master clipped to overlap with [trim_start_sec, trim_end_sec]
+    if main_ss > 0.01 {
+        cmd.args(["-ss", &format!("{:.3}", main_ss)]);
     }
     cmd.arg("-i").arg(src_abs);
-    if req.trim_end_sec > req.trim_start_sec + 0.05 {
-        cmd.args(["-t", &format!("{:.3}", effective_dur_sec)]);
+    if main_t > 0.05 && (main_ss > 0.01 || main_t < main_src_dur - 0.05) {
+        cmd.args(["-t", &format!("{:.3}", main_t)]);
     }
     let mut next_input_idx: usize = 1;
 
@@ -982,13 +1104,21 @@ fn run_ffmpeg_export(
         let mut mix_labels: Vec<String> = Vec::new();
 
         if !req.main_audio_muted && main_meta.has_audio {
-            let vol = req.main_audio_volume.clamp(0.0, 2.0);
-            filters.push(format!("[0:a]asetpts=PTS-STARTPTS,volume={vol:.2}[amain]"));
+            let vol = req.main_audio_volume.clamp(0.0, 3.0);
+            let mut chain = format!("[0:a]asetpts=PTS-STARTPTS,volume={vol:.2}");
+            if lead_ms > 0 {
+                chain.push_str(&format!(",adelay={lead_ms}:all=1"));
+            }
+            if trail_pad_sec > 0.01 {
+                chain.push_str(&format!(",apad=pad_dur={trail_pad_sec:.3}"));
+            }
+            chain.push_str("[amain]");
+            filters.push(chain);
             mix_labels.push("[amain]".into());
         }
 
         for (i, (in_idx, at)) in audio_inputs.iter().enumerate() {
-            let vol = at.volume.clamp(0.0, 2.0);
+            let vol = at.volume.clamp(0.0, 3.0);
             let rel_ms = ((at.start_sec - req.trim_start_sec).max(0.0) * 1000.0).round() as u64;
             let lbl = format!("aat_{i}");
             if rel_ms > 0 {
@@ -1120,6 +1250,11 @@ fn run_ffmpeg_export(
                 base_chain.push(format!("fps={fps}"));
             }
         }
+        if has_timeline_pad {
+            base_chain.push(format!(
+                "tpad=start_duration={lead_pad_sec:.3}:start_mode=add:color=black:stop_duration={trail_pad_sec:.3}:stop_mode=add,setpts=PTS-STARTPTS"
+            ));
+        }
         if base_chain.is_empty() {
             base_chain.push("null".into());
         }
@@ -1179,20 +1314,28 @@ fn run_ffmpeg_export(
                 "[{current_label}]split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]"
             ));
             cmd.args(["-filter_complex", &filters.join(";")]);
-            cmd.args(["-map", "[vout]", "-loop", "0"]);
+            cmd.args(["-map", "[vout]", "-t", &format!("{:.3}", effective_dur_sec), "-loop", "0"]);
         } else {
             // Build multi-track audio mix graph
             let mut audio_mix_labels: Vec<String> = Vec::new();
             if !req.main_audio_muted && main_meta.has_audio {
-                let vol = req.main_audio_volume.clamp(0.0, 2.0);
-                filters.push(format!("[0:a]asetpts=PTS-STARTPTS,volume={vol:.2}[amain]"));
+                let vol = req.main_audio_volume.clamp(0.0, 3.0);
+                let mut chain = format!("[0:a]asetpts=PTS-STARTPTS,volume={vol:.2}");
+                if lead_ms > 0 {
+                    chain.push_str(&format!(",adelay={lead_ms}:all=1"));
+                }
+                if trail_pad_sec > 0.01 {
+                    chain.push_str(&format!(",apad=pad_dur={trail_pad_sec:.3}"));
+                }
+                chain.push_str("[amain]");
+                filters.push(chain);
                 audio_mix_labels.push("[amain]".into());
             }
             for (idx, (input_idx, vt, vt_has_audio)) in valid_vtracks.iter().enumerate() {
                 if !vt_has_audio {
                     continue;
                 }
-                let vol = vt.volume.clamp(0.0, 2.0);
+                let vol = vt.volume.clamp(0.0, 3.0);
                 let rel_ms = ((vt.start_sec - req.trim_start_sec).max(0.0) * 1000.0).round() as u64;
                 let lbl = format!("avt_{idx}");
                 if rel_ms > 0 {
@@ -1207,7 +1350,7 @@ fn run_ffmpeg_export(
                 audio_mix_labels.push(format!("[{lbl}]"));
             }
             for (idx, (input_idx, at)) in valid_atracks.iter().enumerate() {
-                let vol = at.volume.clamp(0.0, 2.0);
+                let vol = at.volume.clamp(0.0, 3.0);
                 let rel_ms = ((at.start_sec - req.trim_start_sec).max(0.0) * 1000.0).round() as u64;
                 let lbl = format!("aat_{idx}");
                 if rel_ms > 0 {
@@ -1358,6 +1501,95 @@ pub fn delete_media_record(state: tauri::State<'_, AppState>, id: String) -> Res
         storage.delete_rel_file(&f);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn rename_media_record(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    title: String,
+) -> Result<MediaRecord, String> {
+    let rec = state.db().rename_media_record(&id, &title)?;
+    let _ = app.emit("media-updated", ());
+    Ok(rec)
+}
+
+#[tauri::command]
+pub fn list_media_folders(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<crate::models::MediaFolder>, String> {
+    state.db().list_media_folders()
+}
+
+#[tauri::command]
+pub fn create_media_folder(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    name: String,
+) -> Result<crate::models::MediaFolder, String> {
+    let folder = state.db().create_media_folder(&name)?;
+    let _ = app.emit("media-updated", ());
+    Ok(folder)
+}
+
+#[tauri::command]
+pub fn rename_media_folder(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<crate::models::MediaFolder, String> {
+    let folder = state.db().rename_media_folder(&id, &name)?;
+    let _ = app.emit("media-updated", ());
+    Ok(folder)
+}
+
+#[tauri::command]
+pub fn toggle_pin_media_folder(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<crate::models::MediaFolder, String> {
+    let folder = state.db().toggle_pin_media_folder(&id)?;
+    let _ = app.emit("media-updated", ());
+    Ok(folder)
+}
+
+#[tauri::command]
+pub fn reorder_media_folders(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<crate::models::MediaFolder>, String> {
+    let folders = state.db().reorder_media_folders(&ordered_ids)?;
+    let _ = app.emit("media-updated", ());
+    Ok(folders)
+}
+
+#[tauri::command]
+pub fn delete_media_folder(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<usize, String> {
+    let moved = state.db().delete_media_folder(&id)?;
+    let _ = app.emit("media-updated", ());
+    Ok(moved)
+}
+
+#[tauri::command]
+pub fn move_media_records_to_folder(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    ids: Vec<String>,
+    folder_id: Option<String>,
+) -> Result<usize, String> {
+    let updated = state
+        .db()
+        .move_media_records_to_folder(&ids, folder_id.as_deref())?;
+    let _ = app.emit("media-updated", ());
+    Ok(updated)
 }
 
 fn resolve_preset_dimensions(native_w: u32, native_h: u32, preset: &str) -> (u32, u32) {

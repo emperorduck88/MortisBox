@@ -14,9 +14,10 @@ export function formatBytes(bytes: number): string {
 
 export function formatDuration(msOrSec: number, isSeconds = false): string {
   const totalSec = Math.max(0, isSeconds ? msOrSec : msOrSec / 1000);
-  const mins = Math.floor(totalSec / 60);
-  const secs = Math.floor(totalSec % 60);
-  const tenths = Math.floor((totalSec - Math.floor(totalSec)) * 10);
+  const roundedTenths = Math.round(totalSec * 10);
+  const mins = Math.floor(roundedTenths / 600);
+  const secs = Math.floor((roundedTenths % 600) / 10);
+  const tenths = roundedTenths % 10;
   const mm = String(mins).padStart(2, "0");
   const ss = String(secs).padStart(2, "0");
   return isSeconds ? `${mm}:${ss}.${tenths}` : `${mm}:${ss}`;

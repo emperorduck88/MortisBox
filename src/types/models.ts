@@ -92,11 +92,20 @@ export interface ProxySettings {
   showProcessName: boolean;
 }
 
+export interface McpToolGroups {
+  proxy: boolean;
+  media: boolean;
+  reminders: boolean;
+  notes: boolean;
+  clipboard: boolean;
+}
+
 export interface McpSettings {
   enabled: boolean;
   port: number;
   token: string;
   maskSensitiveHeaders: boolean;
+  toolGroups: McpToolGroups;
 }
 
 export interface McpStatus {
@@ -227,6 +236,15 @@ export interface ReminderItem {
 
 export type MediaRecordKind = "screenshot" | "recording" | "audio";
 
+export interface MediaFolder {
+  id: string;
+  name: string;
+  isPinned: boolean;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface MediaRecord {
   id: string;
   kind: MediaRecordKind;
@@ -239,6 +257,7 @@ export interface MediaRecord {
   durationMs: number;
   byteSize: number;
   transcriptText: string;
+  folderId?: string | null;
   createdAt: number;
 }
 
@@ -335,12 +354,14 @@ export interface RecordingDraft {
   height: number;
   fps: number;
   hasAudio: boolean;
+  targetFolderId?: string | null;
+  title?: string | null;
 }
 
-/** Image overlay inserted into a video for a time range */
+/** Overlay inserted into a video for a time range (image, solid color block, or text layer) */
 export interface VideoImageOverlay {
   id: string;
-  imagePath: string; // absolute or data-relative path
+  imagePath: string; // absolute or data-relative path (empty for unsaved color/text overlays until export)
   previewUrl?: string;
   /** Normalized coordinates (0.0..=1.0) relative to video width/height */
   xRatio: number;
@@ -350,6 +371,17 @@ export interface VideoImageOverlay {
   startSec: number;
   endSec: number;
   opacity: number; // 0.1..=1.0
+  // Frontend-only metadata for solid color blocks & text layers (rendered to PNG on export)
+  kind?: "image" | "color" | "text";
+  color?: string;
+  text?: string;
+  fontFamily?: string;
+  fontSize?: number; // px relative to 720p output height
+  fontWeight?: "normal" | "bold";
+  textAlign?: "left" | "center" | "right";
+  bgEnabled?: boolean;
+  bgColor?: string;
+  bgOpacity?: number;
 }
 
 export interface VideoTrackClip {
@@ -406,6 +438,9 @@ export interface ExportMediaRequest {
   quality: "high" | "medium" | "compact";
   trimStartSec: number;
   trimEndSec: number;
+  mainOffsetSec?: number;
+  mainTrimInSec?: number;
+  mainDurationSec?: number;
   overlays: VideoImageOverlay[];
   videoTracks?: VideoTrackClip[];
   audioTracks?: AudioTrackClip[];
@@ -413,6 +448,8 @@ export interface ExportMediaRequest {
   mainAudioVolume?: number;
   title?: string;
   fastNativeSave: boolean;
+  folderId?: string | null;
+  destPath?: string | null;
 }
 
 export interface ExportProgressEvent {
@@ -662,4 +699,15 @@ export interface ProxyReplayRequest {
 export interface RunningAppInfo {
   name: string;
   seenInProxy: boolean;
+}
+
+export interface ImageEditSource {
+  kind: "clipboard" | "media" | "noteAttachment";
+  id: string;
+}
+
+export interface ImageEditRequest {
+  relPath: string;
+  title?: string;
+  source?: ImageEditSource;
 }

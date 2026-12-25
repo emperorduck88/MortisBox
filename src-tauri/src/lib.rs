@@ -229,6 +229,36 @@ fn open_folder_in_explorer(
 }
 
 #[tauri::command]
+async fn save_media_file_to_path(
+    app: AppHandle,
+    rel_path: String,
+    dest_path: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let src = state.storage.read().resolve_media_path(&rel_path)?;
+        let dest = PathBuf::from(dest_path.trim());
+        if dest.as_os_str().is_empty() {
+            return Err(tr("保存路径为空", "Destination path is empty").into());
+        }
+        if let Ok(canon_dest) = dest.canonicalize() {
+            if canon_dest == src {
+                return Ok(());
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        std::fs::copy(&src, &dest).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", tr("保存文件任务异常", "Failed to save file")))?
+}
+
+#[tauri::command]
 async fn clean_folder(app: AppHandle, folder_key: String) -> Result<u64, String> {
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -1003,6 +1033,7 @@ pub fn run() {
             set_data_root,
             get_storage_summary,
             open_folder_in_explorer,
+            save_media_file_to_path,
             clean_folder,
             list_temp_orphans,
             discard_temp_file,
@@ -1054,6 +1085,10 @@ pub fn run() {
             modules::capture::get_active_capture_session,
             modules::capture::close_capture_session,
             modules::capture::save_screenshot_crop,
+            modules::capture::save_image_to_library,
+            modules::capture::save_image_file_to_library,
+            modules::capture::has_media_source_saved,
+            modules::capture::overwrite_image_record,
             modules::capture::open_pin_from_file,
             modules::capture::open_pin_from_base64,
             modules::capture::open_pin_from_text,
@@ -1082,10 +1117,19 @@ pub fn run() {
             modules::recorder::stage_editor_track_media,
             modules::recorder::release_external_media_tokens,
             modules::recorder::stage_overlay_image,
+            modules::recorder::stage_overlay_png_base64,
             modules::recorder::export_recorded_media,
             modules::recorder::finish_recording_editor,
             modules::recorder::list_media_records,
+            modules::recorder::rename_media_record,
             modules::recorder::delete_media_record,
+            modules::recorder::list_media_folders,
+            modules::recorder::create_media_folder,
+            modules::recorder::rename_media_folder,
+            modules::recorder::toggle_pin_media_folder,
+            modules::recorder::reorder_media_folders,
+            modules::recorder::delete_media_folder,
+            modules::recorder::move_media_records_to_folder,
             // Optional Extensions & Offline ASR
             modules::asr::list_extensions,
             modules::asr::download_extension,

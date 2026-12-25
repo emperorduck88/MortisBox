@@ -1,6 +1,7 @@
 use crate::models::{
-    ClipboardItem, MediaRecord, NoteAttachment, NoteItem, ReminderItem, UpsertNotePayload,
-    UpsertReminderPayload, ProxyFilterConfig, ProxyHeaderOp, ProxyRule, ProxyRuleGroup,
+    ClipboardItem, MediaFolder, MediaRecord, NoteAttachment, NoteItem, ReminderItem,
+    UpsertNotePayload, UpsertReminderPayload, ProxyFilterConfig, ProxyHeaderOp, ProxyRule,
+    ProxyRuleGroup,
 };
 use chrono::Utc;
 use parking_lot::Mutex;
@@ -71,6 +72,15 @@ impl Database {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_reminders_trigger ON reminders(status, trigger_at);
+
+            CREATE TABLE IF NOT EXISTS media_folders (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS media_records (
                 id TEXT PRIMARY KEY,
@@ -152,6 +162,59 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
+
+        // Idempotent schema migration: add optional `folder_id` column to `media_records`
+        let has_media_folder_col: bool = conn
+            .prepare("PRAGMA table_info(media_records)")
+            .and_then(|mut stmt| {
+                let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+                let mut found = false;
+                for name in rows.flatten() {
+                    if name == "folder_id" {
+                        found = true;
+                        break;
+                    }
+                }
+                Ok(found)
+            })
+            .unwrap_or(false);
+        if !has_media_folder_col {
+            conn.execute(
+                "ALTER TABLE media_records ADD COLUMN folder_id TEXT",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_folder ON media_records(folder_id)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Idempotent schema migration: add optional `source_key` column to `media_records`
+        let has_media_source_key_col: bool = conn
+            .prepare("PRAGMA table_info(media_records)")
+            .and_then(|mut stmt| {
+                let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+                let mut found = false;
+                for name in rows.flatten() {
+                    if name == "source_key" {
+                        found = true;
+                        break;
+                    }
+                }
+                Ok(found)
+            })
+            .unwrap_or(false);
+        if !has_media_source_key_col {
+            conn.execute("ALTER TABLE media_records ADD COLUMN source_key TEXT", [])
+                .map_err(|e| e.to_string())?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_source_key ON media_records(source_key)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -320,6 +383,50 @@ impl Database {
         }
         self.get_clipboard_item(id)?
             .ok_or_else(|| crate::state::tr("剪贴板记录不存在", "Clipboard item not found").into())
+    }
+
+    pub fn update_clipboard_item_image(
+        &self,
+        id: &str,
+        content_text: &str,
+        file_rel_path: &str,
+        thumb_rel_path: &str,
+        byte_size: u64,
+    ) -> Result<(ClipboardItem, Vec<String>), String> {
+        let old_files = {
+            let conn = self.conn.lock();
+            let prev: Option<(String, String, String)> = conn
+                .query_row(
+                    "SELECT kind, file_rel_path, thumb_rel_path FROM clipboard_items WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((kind, old_file, old_thumb)) = prev else {
+                return Err(crate::state::tr("剪贴板记录不存在", "Clipboard item not found").into());
+            };
+            if kind != "image" {
+                return Err(crate::state::tr("该剪贴板记录不是图片", "Clipboard item is not an image").into());
+            }
+            conn.execute(
+                "UPDATE clipboard_items SET content_text = ?1, file_rel_path = ?2, thumb_rel_path = ?3, byte_size = ?4 WHERE id = ?5",
+                params![content_text, file_rel_path, thumb_rel_path, byte_size as i64, id],
+            )
+            .map_err(|e| e.to_string())?;
+            let mut files = Vec::new();
+            if !old_file.is_empty() && old_file != file_rel_path {
+                files.push(old_file);
+            }
+            if !old_thumb.is_empty() && old_thumb != thumb_rel_path {
+                files.push(old_thumb);
+            }
+            files
+        };
+        let item = self
+            .get_clipboard_item(id)?
+            .ok_or_else(|| crate::state::tr("剪贴板记录不存在", "Clipboard item not found").to_string())?;
+        Ok((item, old_files))
     }
 
     pub fn delete_clipboard_item(&self, id: &str) -> Result<Vec<String>, String> {
@@ -545,6 +652,79 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn get_note_attachment(&self, attachment_id: &str) -> Result<Option<NoteAttachment>, String> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT id, note_id, kind, file_name, rel_path, thumb_rel_path, byte_size, duration_ms, created_at
+             FROM note_attachments WHERE id = ?1",
+            params![attachment_id],
+            |r| {
+                Ok(NoteAttachment {
+                    id: r.get(0)?,
+                    note_id: r.get(1)?,
+                    kind: r.get(2)?,
+                    file_name: r.get(3)?,
+                    rel_path: r.get(4)?,
+                    thumb_rel_path: r.get(5)?,
+                    byte_size: r.get::<_, i64>(6)? as u64,
+                    duration_ms: r.get::<_, i64>(7)? as u64,
+                    created_at: r.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn update_note_attachment_image(
+        &self,
+        attachment_id: &str,
+        file_name: &str,
+        rel_path: &str,
+        thumb_rel_path: &str,
+        byte_size: u64,
+    ) -> Result<(NoteAttachment, Vec<String>), String> {
+        let old_files = {
+            let conn = self.conn.lock();
+            let prev: Option<(String, String, String, String)> = conn
+                .query_row(
+                    "SELECT note_id, kind, rel_path, thumb_rel_path FROM note_attachments WHERE id = ?1",
+                    params![attachment_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((note_id, kind, old_rel, old_thumb)) = prev else {
+                return Err(crate::state::tr("备忘录附件不存在", "Note attachment not found").into());
+            };
+            if kind != "image" {
+                return Err(crate::state::tr("该附件不是图片", "Note attachment is not an image").into());
+            }
+            conn.execute(
+                "UPDATE note_attachments SET file_name = ?1, rel_path = ?2, thumb_rel_path = ?3, byte_size = ?4 WHERE id = ?5",
+                params![file_name, rel_path, thumb_rel_path, byte_size as i64, attachment_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+                params![Utc::now().timestamp_millis(), note_id],
+            )
+            .map_err(|e| e.to_string())?;
+            let mut files = Vec::new();
+            if !old_rel.is_empty() && old_rel != rel_path {
+                files.push(old_rel);
+            }
+            if !old_thumb.is_empty() && old_thumb != thumb_rel_path {
+                files.push(old_thumb);
+            }
+            files
+        };
+        let att = self
+            .get_note_attachment(attachment_id)?
+            .ok_or_else(|| crate::state::tr("备忘录附件不存在", "Note attachment not found").to_string())?;
+        Ok((att, old_files))
     }
 
     pub fn delete_note_attachment(&self, attachment_id: &str) -> Result<Vec<String>, String> {
@@ -775,13 +955,245 @@ impl Database {
         })
     }
 
+    // ==================== Media Folders ====================
+
+    pub fn list_media_folders(&self) -> Result<Vec<MediaFolder>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, is_pinned, sort_order, created_at, updated_at
+                 FROM media_folders
+                 ORDER BY is_pinned DESC, sort_order ASC, created_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], Self::map_media_folder_row)
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn get_media_folder(&self, id: &str) -> Result<Option<MediaFolder>, String> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT id, name, is_pinned, sort_order, created_at, updated_at
+             FROM media_folders WHERE id = ?1",
+            params![id],
+            Self::map_media_folder_row,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn create_media_folder(&self, raw_name: &str) -> Result<MediaFolder, String> {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return Err(crate::state::tr("文件夹名称不能为空", "Folder name cannot be empty").into());
+        }
+        let now = Utc::now().timestamp_millis();
+        let id = Uuid::new_v4().to_string();
+        let folder = {
+            let conn = self.conn.lock();
+            let dup: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM media_folders WHERE name = ?1 COLLATE NOCASE)",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if dup {
+                return Err(crate::state::tr("已存在同名文件夹", "A folder with this name already exists").into());
+            }
+            let max_order: i32 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) FROM media_folders",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(-1);
+            let sort_order = max_order + 1;
+            conn.execute(
+                "INSERT INTO media_folders (id, name, is_pinned, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5)",
+                params![id, name, sort_order, now, now],
+            )
+            .map_err(|e| e.to_string())?;
+            MediaFolder {
+                id,
+                name: name.to_string(),
+                is_pinned: false,
+                sort_order,
+                created_at: now,
+                updated_at: now,
+            }
+        };
+        Ok(folder)
+    }
+
+    pub fn rename_media_folder(&self, id: &str, raw_name: &str) -> Result<MediaFolder, String> {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return Err(crate::state::tr("文件夹名称不能为空", "Folder name cannot be empty").into());
+        }
+        let now = Utc::now().timestamp_millis();
+        {
+            let conn = self.conn.lock();
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM media_folders WHERE id = ?1)",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !exists {
+                return Err(crate::state::tr("文件夹不存在", "Folder not found").into());
+            }
+            let dup: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM media_folders WHERE name = ?1 COLLATE NOCASE AND id != ?2)",
+                    params![name, id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if dup {
+                return Err(crate::state::tr("已存在同名文件夹", "A folder with this name already exists").into());
+            }
+            conn.execute(
+                "UPDATE media_folders SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![name, now, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        self.get_media_folder(id)?
+            .ok_or_else(|| crate::state::tr("文件夹不存在", "Folder not found").into())
+    }
+
+    pub fn toggle_pin_media_folder(&self, id: &str) -> Result<MediaFolder, String> {
+        let now = Utc::now().timestamp_millis();
+        {
+            let conn = self.conn.lock();
+            let changed = conn
+                .execute(
+                    "UPDATE media_folders SET is_pinned = CASE WHEN is_pinned = 0 THEN 1 ELSE 0 END, updated_at = ?1 WHERE id = ?2",
+                    params![now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed == 0 {
+                return Err(crate::state::tr("文件夹不存在", "Folder not found").into());
+            }
+        }
+        self.get_media_folder(id)?
+            .ok_or_else(|| crate::state::tr("文件夹不存在", "Folder not found").into())
+    }
+
+    pub fn reorder_media_folders(&self, ordered_ids: &[String]) -> Result<Vec<MediaFolder>, String> {
+        let now = Utc::now().timestamp_millis();
+        {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let existing: Vec<String> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT id FROM media_folders ORDER BY is_pinned DESC, sort_order ASC, created_at ASC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                rows.filter_map(Result::ok).collect()
+            };
+            let mut final_order = Vec::with_capacity(existing.len());
+            for id in ordered_ids {
+                if existing.contains(id) && !final_order.contains(id) {
+                    final_order.push(id.clone());
+                }
+            }
+            for id in existing {
+                if !final_order.contains(&id) {
+                    final_order.push(id);
+                }
+            }
+            for (idx, id) in final_order.iter().enumerate() {
+                tx.execute(
+                    "UPDATE media_folders SET sort_order = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![idx as i32, now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        self.list_media_folders()
+    }
+
+    /// Dissolve a folder without deleting any media files; items return to uncategorized (`folder_id = NULL`).
+    pub fn delete_media_folder(&self, id: &str) -> Result<usize, String> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let moved = tx
+            .execute(
+                "UPDATE media_records SET folder_id = NULL WHERE folder_id = ?1",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM media_folders WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(moved)
+    }
+
+    pub fn move_media_records_to_folder(
+        &self,
+        ids: &[String],
+        folder_id: Option<&str>,
+    ) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let target = folder_id.map(str::trim).filter(|s| !s.is_empty());
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        if let Some(fid) = target {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM media_folders WHERE id = ?1)",
+                    params![fid],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !exists {
+                return Err(crate::state::tr("目标文件夹不存在", "Target folder not found").into());
+            }
+        }
+        let mut updated = 0usize;
+        for id in ids {
+            updated += tx
+                .execute(
+                    "UPDATE media_records SET folder_id = ?1 WHERE id = ?2",
+                    params![target, id],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    fn map_media_folder_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MediaFolder> {
+        Ok(MediaFolder {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            is_pinned: r.get::<_, i64>(2)? != 0,
+            sort_order: r.get::<_, i64>(3)? as i32,
+            created_at: r.get(4)?,
+            updated_at: r.get(5)?,
+        })
+    }
+
     // ==================== Media Library ====================
 
     pub fn insert_media_record(&self, rec: &MediaRecord) -> Result<(), String> {
         let conn = self.conn.lock();
         conn.execute(
-            "INSERT INTO media_records (id, kind, title, rel_path, thumb_rel_path, width, height, fps, duration_ms, byte_size, transcript_text, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO media_records (id, kind, title, rel_path, thumb_rel_path, width, height, fps, duration_ms, byte_size, transcript_text, folder_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 rec.id,
                 rec.kind,
@@ -794,6 +1206,7 @@ impl Database {
                 rec.duration_ms as i64,
                 rec.byte_size as i64,
                 rec.transcript_text,
+                rec.folder_id.as_deref(),
                 rec.created_at,
             ],
         )
@@ -801,12 +1214,43 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_media_record_source_key(&self, id: &str, source_key: &str) -> Result<(), String> {
+        let key = source_key.trim();
+        if key.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE media_records SET source_key = ?2 WHERE id = ?1",
+            params![id, key],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn has_media_record_by_source_key(&self, source_key: &str) -> Result<bool, String> {
+        let key = source_key.trim();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn.lock();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM media_records WHERE source_key = ?1 LIMIT 1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(found.is_some())
+    }
+
     pub fn list_media_records(&self, kind: &str, query: &str) -> Result<Vec<MediaRecord>, String> {
         let conn = self.conn.lock();
         let like = format!("%{}%", query.trim());
         let mut stmt = conn
             .prepare(
-                "SELECT id, kind, title, rel_path, thumb_rel_path, width, height, fps, duration_ms, byte_size, transcript_text, created_at
+                "SELECT id, kind, title, rel_path, thumb_rel_path, width, height, fps, duration_ms, byte_size, transcript_text, folder_id, created_at
                  FROM media_records
                  WHERE (?1 = 'all' OR kind = ?1)
                    AND (?2 = '%%' OR title LIKE ?2 OR transcript_text LIKE ?2)
@@ -822,13 +1266,33 @@ impl Database {
     pub fn get_media_record(&self, id: &str) -> Result<Option<MediaRecord>, String> {
         let conn = self.conn.lock();
         conn.query_row(
-            "SELECT id, kind, title, rel_path, thumb_rel_path, width, height, fps, duration_ms, byte_size, transcript_text, created_at
+            "SELECT id, kind, title, rel_path, thumb_rel_path, width, height, fps, duration_ms, byte_size, transcript_text, folder_id, created_at
              FROM media_records WHERE id = ?1",
             params![id],
             Self::map_media_row,
         )
         .optional()
         .map_err(|e| e.to_string())
+    }
+
+    pub fn rename_media_record(&self, id: &str, raw_title: &str) -> Result<MediaRecord, String> {
+        let title = raw_title.trim();
+        if title.is_empty() {
+            return Err(crate::state::tr("名称不能为空", "Title cannot be empty").into());
+        }
+        let changed = {
+            let conn = self.conn.lock();
+            conn.execute(
+                "UPDATE media_records SET title = ?2 WHERE id = ?1",
+                params![id, title],
+            )
+            .map_err(|e| e.to_string())?
+        };
+        if changed == 0 {
+            return Err(crate::state::tr("媒体记录不存在", "Media record not found").into());
+        }
+        self.get_media_record(id)?
+            .ok_or_else(|| crate::state::tr("媒体记录不存在", "Media record not found").into())
     }
 
     pub fn update_media_transcript(&self, id: &str, text: &str) -> Result<MediaRecord, String> {
@@ -842,6 +1306,51 @@ impl Database {
         }
         self.get_media_record(id)?
             .ok_or_else(|| crate::state::tr("媒体记录不存在", "Media record not found").into())
+    }
+
+    pub fn update_media_record_image(
+        &self,
+        id: &str,
+        rel_path: &str,
+        thumb_rel_path: &str,
+        width: u32,
+        height: u32,
+        byte_size: u64,
+    ) -> Result<(MediaRecord, Vec<String>), String> {
+        let old_files = {
+            let conn = self.conn.lock();
+            let prev: Option<(String, String, String)> = conn
+                .query_row(
+                    "SELECT kind, rel_path, thumb_rel_path FROM media_records WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((kind, old_rel, old_thumb)) = prev else {
+                return Err(crate::state::tr("媒体记录不存在", "Media record not found").into());
+            };
+            if kind != "screenshot" {
+                return Err(crate::state::tr("该媒体记录不是图片", "Media record is not an image").into());
+            }
+            conn.execute(
+                "UPDATE media_records SET rel_path = ?1, thumb_rel_path = ?2, width = ?3, height = ?4, byte_size = ?5 WHERE id = ?6",
+                params![rel_path, thumb_rel_path, width, height, byte_size as i64, id],
+            )
+            .map_err(|e| e.to_string())?;
+            let mut files = Vec::new();
+            if !old_rel.is_empty() && old_rel != rel_path {
+                files.push(old_rel);
+            }
+            if !old_thumb.is_empty() && old_thumb != thumb_rel_path {
+                files.push(old_thumb);
+            }
+            files
+        };
+        let rec = self
+            .get_media_record(id)?
+            .ok_or_else(|| crate::state::tr("媒体记录不存在", "Media record not found").to_string())?;
+        Ok((rec, old_files))
     }
 
     pub fn delete_media_record(&self, id: &str) -> Result<Vec<String>, String> {
@@ -874,7 +1383,8 @@ impl Database {
             duration_ms: r.get::<_, i64>(8)? as u64,
             byte_size: r.get::<_, i64>(9)? as u64,
             transcript_text: r.get(10)?,
-            created_at: r.get(11)?,
+            folder_id: r.get::<_, Option<String>>(11)?,
+            created_at: r.get(12)?,
         })
     }
 
@@ -1245,7 +1755,8 @@ fn strip_html_for_search(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_html_for_search;
+    use super::{strip_html_for_search, Database};
+    use crate::models::{ClipboardItem, MediaRecord, NoteAttachment, UpsertNotePayload};
 
     #[test]
     fn strips_rich_note_html_without_matching_tags_or_breaking_inline_words() {
@@ -1256,5 +1767,146 @@ mod tests {
         assert!(!plain.contains("mb-rich"));
         assert!(!plain.contains("style"));
         assert!(!plain.contains("div"));
+    }
+
+    #[test]
+    fn updates_image_records_and_returns_old_files() {
+        let dir = std::env::temp_dir().join(format!("mortisbox_db_img_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.db")).unwrap();
+
+        let cb = ClipboardItem {
+            id: "cb1".into(),
+            kind: "image".into(),
+            content_text: "100 × 80 px".into(),
+            file_rel_path: "clipboard/old.png".into(),
+            thumb_rel_path: "thumbs/cb-old.png".into(),
+            byte_size: 100,
+            is_pinned: true,
+            source_app: "Demo".into(),
+            created_at: 1000,
+            detected_url: None,
+        };
+        db.insert_clipboard_item(&cb, 20).unwrap();
+        let (cb_upd, cb_old) = db
+            .update_clipboard_item_image("cb1", "50 × 40 px", "clipboard/new.png", "thumbs/cb-new.png", 55)
+            .unwrap();
+        assert_eq!(cb_upd.file_rel_path, "clipboard/new.png");
+        assert_eq!(cb_upd.content_text, "50 × 40 px");
+        assert!(cb_upd.is_pinned);
+        assert_eq!(cb_old, vec!["clipboard/old.png", "thumbs/cb-old.png"]);
+
+        let media = MediaRecord {
+            id: "m1".into(),
+            kind: "screenshot".into(),
+            title: "shot".into(),
+            rel_path: "screenshots/old.png".into(),
+            thumb_rel_path: "thumbs/m-old.png".into(),
+            width: 200,
+            height: 100,
+            fps: 0,
+            duration_ms: 0,
+            byte_size: 200,
+            transcript_text: String::new(),
+            folder_id: None,
+            created_at: 1000,
+        };
+        db.insert_media_record(&media).unwrap();
+        let (m_upd, m_old) = db
+            .update_media_record_image("m1", "screenshots/new.png", "thumbs/m-new.png", 120, 60, 88)
+            .unwrap();
+        assert_eq!(m_upd.width, 120);
+        assert_eq!(m_upd.height, 60);
+        assert_eq!(m_upd.rel_path, "screenshots/new.png");
+        assert_eq!(m_old, vec!["screenshots/old.png", "thumbs/m-old.png"]);
+
+        let note = db
+            .upsert_note(&UpsertNotePayload {
+                id: Some("n1".into()),
+                title: "t".into(),
+                content: "c".into(),
+                tags: vec![],
+                is_pinned: false,
+            })
+            .unwrap();
+        let att = NoteAttachment {
+            id: "a1".into(),
+            note_id: note.id.clone(),
+            kind: "image".into(),
+            file_name: "photo.jpg".into(),
+            rel_path: "notes/n1/old.jpg".into(),
+            thumb_rel_path: "thumbs/a-old.png".into(),
+            byte_size: 300,
+            duration_ms: 0,
+            created_at: 1000,
+        };
+        db.insert_note_attachment(&att).unwrap();
+        let (a_upd, a_old) = db
+            .update_note_attachment_image("a1", "photo.png", "notes/n1/new.png", "thumbs/a-new.png", 150)
+            .unwrap();
+        assert_eq!(a_upd.file_name, "photo.png");
+        assert_eq!(a_upd.rel_path, "notes/n1/new.png");
+        assert_eq!(a_old, vec!["notes/n1/old.jpg", "thumbs/a-old.png"]);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn media_folders_crud_pin_reorder_move_and_safe_delete() {
+        let dir = std::env::temp_dir().join(format!("mortisbox_db_folders_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.db")).unwrap();
+
+        let f1 = db.create_media_folder("Work").unwrap();
+        let f2 = db.create_media_folder("Bugs").unwrap();
+        assert!(db.create_media_folder("work").is_err());
+        assert!(db.create_media_folder("   ").is_err());
+
+        let renamed = db.rename_media_folder(&f2.id, "Bug Repro").unwrap();
+        assert_eq!(renamed.name, "Bug Repro");
+        assert!(db.rename_media_folder(&f2.id, "WORK").is_err());
+
+        let pinned = db.toggle_pin_media_folder(&f2.id).unwrap();
+        assert!(pinned.is_pinned);
+        let listed = db.list_media_folders().unwrap();
+        assert_eq!(listed[0].id, f2.id);
+
+        let reordered = db.reorder_media_folders(&[f2.id.clone(), f1.id.clone()]).unwrap();
+        assert_eq!(reordered[0].id, f2.id);
+
+        let m1 = MediaRecord {
+            id: "m1".into(),
+            kind: "screenshot".into(),
+            title: "s1".into(),
+            rel_path: "screenshots/s1.png".into(),
+            thumb_rel_path: String::new(),
+            width: 100,
+            height: 100,
+            fps: 0,
+            duration_ms: 0,
+            byte_size: 100,
+            transcript_text: String::new(),
+            folder_id: None,
+            created_at: 1000,
+        };
+        db.insert_media_record(&m1).unwrap();
+        let moved = db
+            .move_media_records_to_folder(&["m1".into()], Some(&f1.id))
+            .unwrap();
+        assert_eq!(moved, 1);
+        assert_eq!(
+            db.get_media_record("m1").unwrap().unwrap().folder_id,
+            Some(f1.id.clone())
+        );
+
+        let dissolved = db.delete_media_folder(&f1.id).unwrap();
+        assert_eq!(dissolved, 1);
+        // Media record must remain intact with folder_id cleared back to None
+        assert_eq!(db.get_media_record("m1").unwrap().unwrap().folder_id, None);
+        assert_eq!(db.list_media_folders().unwrap().len(), 1);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -124,6 +124,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
     port: 18888,
     token: "",
     maskSensitiveHeaders: true,
+    toolGroups: {
+      proxy: true,
+      media: true,
+      reminders: true,
+      notes: true,
+      clipboard: true,
+    },
   },
 };
 
@@ -273,6 +280,13 @@ export const useAppStore = defineStore("app", () => {
       if (typeof loadedSettings.mcp.maskSensitiveHeaders !== "boolean") {
         loadedSettings.mcp.maskSensitiveHeaders = true;
       }
+      loadedSettings.mcp.toolGroups = {
+        proxy: loadedSettings.mcp.toolGroups?.proxy ?? true,
+        media: loadedSettings.mcp.toolGroups?.media ?? true,
+        reminders: loadedSettings.mcp.toolGroups?.reminders ?? true,
+        notes: loadedSettings.mcp.toolGroups?.notes ?? true,
+        clipboard: loadedSettings.mcp.toolGroups?.clipboard ?? true,
+      };
       loadedSettings.workspaceOrder = normalizeWorkspaceOrder(
         loadedSettings.workspaceOrder
       );
@@ -330,6 +344,13 @@ export const useAppStore = defineStore("app", () => {
       if (typeof updated.mcp.maskSensitiveHeaders !== "boolean") {
         updated.mcp.maskSensitiveHeaders = true;
       }
+      updated.mcp.toolGroups = {
+        proxy: updated.mcp.toolGroups?.proxy ?? true,
+        media: updated.mcp.toolGroups?.media ?? true,
+        reminders: updated.mcp.toolGroups?.reminders ?? true,
+        notes: updated.mcp.toolGroups?.notes ?? true,
+        clipboard: updated.mcp.toolGroups?.clipboard ?? true,
+      };
       updated.workspaceOrder = normalizeWorkspaceOrder(updated.workspaceOrder);
       if (!updated.modules.proxy) {
         proxyRunning.value = false;

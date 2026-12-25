@@ -296,7 +296,6 @@ pub async fn save_screenshot_crop(
     close_capture_session_internal(&app, &state, &payload.session_id);
 
     let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let id = Uuid::new_v4().to_string();
     let data_root = state.storage.read().data_root.clone();
 
     match payload.action.as_str() {
@@ -335,40 +334,16 @@ pub async fn save_screenshot_crop(
             Ok(None)
         }
         "save" => {
-            let (rel, stem) = crate::storage::allocate_timestamped_rel_path(
-                &data_root,
-                "screenshots",
-                "image",
-                "png",
-            );
-            let abs = data_root.join(&rel);
-            fs::write(&abs, &png_bytes).map_err(|e| e.to_string())?;
-            let thumb_rel = image::load_from_memory(&png_bytes)
-                .ok()
-                .and_then(|img| {
-                    crate::storage::save_image_thumbnail(&data_root, &img, "image", 400, 260)
-                })
-                .unwrap_or_default();
-
-            // Also place onto clipboard for convenience
-            let _ = write_png_bytes_to_clipboard(&state, &png_bytes);
-
-            let rec = MediaRecord {
-                id,
-                kind: "screenshot".into(),
-                title: stem,
-                rel_path: rel,
-                thumb_rel_path: thumb_rel,
-                width: payload.width,
-                height: payload.height,
-                fps: 0,
-                duration_ms: 0,
-                byte_size: png_bytes.len() as u64,
-                transcript_text: String::new(),
-                created_at: Utc::now().timestamp_millis(),
-            };
-            state.db().insert_media_record(&rec)?;
-            let _ = app.emit("media-updated", ());
+            let rec = save_png_to_media_library(
+                &app,
+                &state,
+                &png_bytes,
+                payload.width,
+                payload.height,
+                true,
+                None,
+                None,
+            )?;
             Ok(Some(rec))
         }
         "note" => {
@@ -389,6 +364,386 @@ pub async fn save_screenshot_crop(
         }
         _ => Err(crate::state::tr("不支持的截图动作", "Unsupported screenshot action").into()),
     }
+}
+
+fn save_png_to_media_library(
+    app: &AppHandle,
+    state: &AppState,
+    png_bytes: &[u8],
+    width: u32,
+    height: u32,
+    copy_to_clipboard: bool,
+    folder_id: Option<String>,
+    custom_title: Option<String>,
+) -> Result<MediaRecord, String> {
+    let data_root = state.storage.read().data_root.clone();
+    let decoded = image::load_from_memory(png_bytes).ok();
+    let actual_w = decoded.as_ref().map(|i| i.width()).unwrap_or(width);
+    let actual_h = decoded.as_ref().map(|i| i.height()).unwrap_or(height);
+
+    let valid_folder_id = folder_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .and_then(|fid| {
+            state
+                .db()
+                .list_media_folders()
+                .ok()
+                .and_then(|list| list.into_iter().find(|f| f.id == fid).map(|f| f.id))
+        });
+
+    let (rel, stem) =
+        crate::storage::allocate_timestamped_rel_path(&data_root, "screenshots", "image", "png");
+    let final_title = custom_title
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(stem);
+    let abs = data_root.join(&rel);
+    fs::write(&abs, png_bytes).map_err(|e| e.to_string())?;
+    let thumb_rel = decoded
+        .as_ref()
+        .and_then(|img| crate::storage::save_image_thumbnail(&data_root, img, "image", 400, 260))
+        .unwrap_or_default();
+
+    let rec = MediaRecord {
+        id: Uuid::new_v4().to_string(),
+        kind: "screenshot".into(),
+        title: final_title,
+        rel_path: rel.clone(),
+        thumb_rel_path: thumb_rel.clone(),
+        width: actual_w,
+        height: actual_h,
+        fps: 0,
+        duration_ms: 0,
+        byte_size: png_bytes.len() as u64,
+        transcript_text: String::new(),
+        folder_id: valid_folder_id,
+        created_at: Utc::now().timestamp_millis(),
+    };
+    if let Err(err) = state.db().insert_media_record(&rec) {
+        let storage = state.storage.read();
+        storage.delete_rel_file(&rel);
+        if !thumb_rel.is_empty() {
+            storage.delete_rel_file(&thumb_rel);
+        }
+        return Err(err);
+    }
+    if copy_to_clipboard {
+        let _ = write_png_bytes_to_clipboard(state, png_bytes);
+    }
+    let _ = app.emit("media-updated", ());
+    Ok(rec)
+}
+
+#[tauri::command]
+pub async fn save_image_to_library(
+    app: AppHandle,
+    png_base64: String,
+    width: u32,
+    height: u32,
+    copy_to_clipboard: Option<bool>,
+    folder_id: Option<String>,
+    source_key: Option<String>,
+    title: Option<String>,
+) -> Result<MediaRecord, String> {
+    let do_copy = copy_to_clipboard.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&png_base64)
+            .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+        let state = app.state::<AppState>();
+        let rec = save_png_to_media_library(&app, &state, &png_bytes, width, height, do_copy, folder_id, title)?;
+        if let Some(key) = source_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = state.db().set_media_record_source_key(&rec.id, key);
+        }
+        Ok(rec)
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", crate::state::tr("保存图片任务异常", "Failed to save image")))?
+}
+
+#[tauri::command]
+pub async fn save_image_file_to_library(
+    app: AppHandle,
+    rel_path: String,
+    folder_id: Option<String>,
+    source_key: Option<String>,
+    title: Option<String>,
+) -> Result<MediaRecord, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (data_root, src) = {
+            let storage = state.storage.read();
+            (storage.data_root.clone(), storage.resolve_media_path(&rel_path)?)
+        };
+        let ext = src
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"))
+            .unwrap_or_else(|| "png".into());
+
+        let valid_folder_id = folder_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|fid| {
+                state
+                    .db()
+                    .get_media_folder(fid)
+                    .ok()
+                    .flatten()
+                    .map(|f| f.id)
+            });
+
+        let (rel, stem) =
+            crate::storage::allocate_timestamped_rel_path(&data_root, "screenshots", "image", &ext);
+        let abs = data_root.join(&rel);
+        fs::copy(&src, &abs).map_err(|e| e.to_string())?;
+        let byte_size = fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+        let decoded = image::open(&abs).ok();
+        let (actual_w, actual_h) = decoded
+            .as_ref()
+            .map(|i| (i.width(), i.height()))
+            .or_else(|| image::image_dimensions(&abs).ok())
+            .unwrap_or((0, 0));
+        let thumb_rel = decoded
+            .as_ref()
+            .and_then(|img| crate::storage::save_image_thumbnail(&data_root, img, "image", 400, 260))
+            .unwrap_or_default();
+
+        let final_title = title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(stem);
+        let rec = MediaRecord {
+            id: Uuid::new_v4().to_string(),
+            kind: "screenshot".into(),
+            title: final_title,
+            rel_path: rel.clone(),
+            thumb_rel_path: thumb_rel.clone(),
+            width: actual_w,
+            height: actual_h,
+            fps: 0,
+            duration_ms: 0,
+            byte_size,
+            transcript_text: String::new(),
+            folder_id: valid_folder_id,
+            created_at: Utc::now().timestamp_millis(),
+        };
+        if let Err(err) = state.db().insert_media_record(&rec) {
+            let storage = state.storage.read();
+            storage.delete_rel_file(&rel);
+            if !thumb_rel.is_empty() {
+                storage.delete_rel_file(&thumb_rel);
+            }
+            return Err(err);
+        }
+        if let Some(key) = source_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = state.db().set_media_record_source_key(&rec.id, key);
+        }
+        let _ = app.emit("media-updated", ());
+        Ok(rec)
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", crate::state::tr("保存图片任务异常", "Failed to save image")))?
+}
+
+#[tauri::command]
+pub fn has_media_source_saved(
+    state: tauri::State<'_, AppState>,
+    source_key: String,
+) -> Result<bool, String> {
+    state.db().has_media_record_by_source_key(&source_key)
+}
+
+fn rename_ext_to_png(file_name: &str) -> String {
+    if file_name.to_lowercase().ends_with(".png") {
+        return file_name.to_string();
+    }
+    let stem = std::path::Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image");
+    format!("{stem}.png")
+}
+
+#[tauri::command]
+pub async fn overwrite_image_record(
+    app: AppHandle,
+    source_kind: String,
+    source_id: String,
+    png_base64: String,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&png_base64)
+            .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+        let decoded = image::load_from_memory(&png_bytes)
+            .map_err(|e| format!("{}: {e}", crate::state::tr("图片解析失败", "Failed to parse image")))?;
+        let actual_w = if decoded.width() > 0 { decoded.width() } else { width };
+        let actual_h = if decoded.height() > 0 { decoded.height() } else { height };
+        let byte_size = png_bytes.len() as u64;
+
+        let state = app.state::<AppState>();
+        let db = state.db();
+        let data_root = state.storage.read().data_root.clone();
+
+        // Write to a fresh timestamped path + thumbnail so `mortismedia://` 60s cache never serves stale bytes.
+        match source_kind.as_str() {
+            "clipboard" => {
+                let Some(existing) = db.get_clipboard_item(&source_id)? else {
+                    return Err(crate::state::tr("剪贴板记录不存在", "Clipboard item not found").into());
+                };
+                if existing.kind != "image" {
+                    return Err(crate::state::tr("该剪贴板记录不是图片", "Clipboard item is not an image").into());
+                }
+                let (rel, _) = crate::storage::allocate_timestamped_rel_path(
+                    &data_root,
+                    "clipboard",
+                    "image",
+                    "png",
+                );
+                fs::write(data_root.join(&rel), &png_bytes).map_err(|e| e.to_string())?;
+                let thumb_rel = crate::storage::save_image_thumbnail(
+                    &data_root,
+                    &decoded,
+                    "clipboard",
+                    360,
+                    220,
+                )
+                .unwrap_or_default();
+                let content_text = format!("{actual_w} × {actual_h} px");
+                match db.update_clipboard_item_image(
+                    &source_id,
+                    &content_text,
+                    &rel,
+                    &thumb_rel,
+                    byte_size,
+                ) {
+                    Ok((_, old_files)) => {
+                        let storage = state.storage.read();
+                        for f in old_files {
+                            storage.delete_rel_file(&f);
+                        }
+                        let _ = app.emit("clipboard-updated", ());
+                        Ok(())
+                    }
+                    Err(err) => {
+                        let storage = state.storage.read();
+                        storage.delete_rel_file(&rel);
+                        if !thumb_rel.is_empty() {
+                            storage.delete_rel_file(&thumb_rel);
+                        }
+                        Err(err)
+                    }
+                }
+            }
+            "media" => {
+                let Some(existing) = db.get_media_record(&source_id)? else {
+                    return Err(crate::state::tr("媒体记录不存在", "Media record not found").into());
+                };
+                if existing.kind != "screenshot" {
+                    return Err(crate::state::tr("该媒体记录不是图片", "Media record is not an image").into());
+                }
+                let (rel, _) = crate::storage::allocate_timestamped_rel_path(
+                    &data_root,
+                    "screenshots",
+                    "image",
+                    "png",
+                );
+                fs::write(data_root.join(&rel), &png_bytes).map_err(|e| e.to_string())?;
+                let thumb_rel = crate::storage::save_image_thumbnail(
+                    &data_root,
+                    &decoded,
+                    "image",
+                    400,
+                    260,
+                )
+                .unwrap_or_default();
+                match db.update_media_record_image(
+                    &source_id,
+                    &rel,
+                    &thumb_rel,
+                    actual_w,
+                    actual_h,
+                    byte_size,
+                ) {
+                    Ok((_, old_files)) => {
+                        let storage = state.storage.read();
+                        for f in old_files {
+                            storage.delete_rel_file(&f);
+                        }
+                        let _ = app.emit("media-updated", ());
+                        Ok(())
+                    }
+                    Err(err) => {
+                        let storage = state.storage.read();
+                        storage.delete_rel_file(&rel);
+                        if !thumb_rel.is_empty() {
+                            storage.delete_rel_file(&thumb_rel);
+                        }
+                        Err(err)
+                    }
+                }
+            }
+            "noteAttachment" => {
+                let Some(existing) = db.get_note_attachment(&source_id)? else {
+                    return Err(crate::state::tr("备忘录附件不存在", "Note attachment not found").into());
+                };
+                if existing.kind != "image" {
+                    return Err(crate::state::tr("该附件不是图片", "Note attachment is not an image").into());
+                }
+                let rel_dir = format!("notes/{}", existing.note_id);
+                let (rel, _) = crate::storage::allocate_timestamped_rel_path(
+                    &data_root,
+                    &rel_dir,
+                    "image",
+                    "png",
+                );
+                fs::write(data_root.join(&rel), &png_bytes).map_err(|e| e.to_string())?;
+                let thumb_rel = crate::storage::save_image_thumbnail(
+                    &data_root,
+                    &decoded,
+                    "note",
+                    400,
+                    280,
+                )
+                .unwrap_or_default();
+                let next_file_name = rename_ext_to_png(&existing.file_name);
+                match db.update_note_attachment_image(
+                    &source_id,
+                    &next_file_name,
+                    &rel,
+                    &thumb_rel,
+                    byte_size,
+                ) {
+                    Ok((_, old_files)) => {
+                        let storage = state.storage.read();
+                        for f in old_files {
+                            storage.delete_rel_file(&f);
+                        }
+                        let _ = app.emit("notes-updated", ());
+                        Ok(())
+                    }
+                    Err(err) => {
+                        let storage = state.storage.read();
+                        storage.delete_rel_file(&rel);
+                        if !thumb_rel.is_empty() {
+                            storage.delete_rel_file(&thumb_rel);
+                        }
+                        Err(err)
+                    }
+                }
+            }
+            _ => Err(crate::state::tr("不支持的覆盖目标类型", "Unsupported overwrite target kind").into()),
+        }
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", crate::state::tr("覆盖原图任务异常", "Failed to overwrite image")))?
 }
 
 fn write_png_bytes_to_clipboard(_state: &AppState, png_bytes: &[u8]) -> Result<(), String> {

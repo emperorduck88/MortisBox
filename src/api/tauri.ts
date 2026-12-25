@@ -10,6 +10,7 @@ import type {
   ExportMediaRequest,
   ExtensionStatus,
   McpStatus,
+  MediaFolder,
   MediaRecord,
   NoteAttachment,
   NoteItem,
@@ -124,6 +125,8 @@ export const api = {
   getStorageSummary: () => safeInvoke<StorageSummary>("get_storage_summary"),
   openFolderInExplorer: (absPath: string) =>
     safeInvoke<void>("open_folder_in_explorer", { absPath }),
+  saveMediaFileToPath: (relPath: string, destPath: string) =>
+    safeInvoke<void>("save_media_file_to_path", { relPath, destPath }),
   cleanFolder: (folderKey: string) =>
     safeInvoke<number>("clean_folder", { folderKey }),
   listTempOrphans: () => safeInvoke<TempOrphanItem[]>("list_temp_orphans"),
@@ -255,6 +258,45 @@ export const api = {
     pinPhysicalX?: number;
     pinPhysicalY?: number;
   }) => safeInvoke<MediaRecord | null>("save_screenshot_crop", { payload }),
+  saveImageToLibrary: (
+    pngBase64: string,
+    width: number,
+    height: number,
+    copyToClipboard = false,
+    folderId?: string | null,
+    sourceKey?: string | null,
+    title?: string | null
+  ) =>
+    safeInvoke<MediaRecord>("save_image_to_library", {
+      pngBase64,
+      width,
+      height,
+      copyToClipboard,
+      folderId: folderId ?? null,
+      sourceKey: sourceKey ?? null,
+      title: title ?? null,
+    }),
+  saveImageFileToLibrary: (
+    relPath: string,
+    folderId?: string | null,
+    sourceKey?: string | null,
+    title?: string | null
+  ) =>
+    safeInvoke<MediaRecord>("save_image_file_to_library", {
+      relPath,
+      folderId: folderId ?? null,
+      sourceKey: sourceKey ?? null,
+      title: title ?? null,
+    }),
+  hasMediaSourceSaved: (sourceKey: string) =>
+    safeInvoke<boolean>("has_media_source_saved", { sourceKey }),
+  overwriteImageRecord: (payload: {
+    sourceKind: "clipboard" | "media" | "noteAttachment";
+    sourceId: string;
+    pngBase64: string;
+    width: number;
+    height: number;
+  }) => safeInvoke<void>("overwrite_image_record", payload),
   runNativeOcrOnBase64: (pngBase64: string) =>
     safeInvoke<OcrResult>("run_native_ocr_on_base64", { pngBase64 }),
   runNativeOcrOnFile: (relPath: string) =>
@@ -312,8 +354,11 @@ export const api = {
     safeInvoke<RecordingDraft>("get_recording_draft", { sessionId }),
   openMediaEditor: (draft: RecordingDraft) =>
     safeInvoke<void>("open_media_editor", { draft }),
-  importLocalMediaForEditor: (sourcePath: string) =>
-    safeInvoke<RecordingDraft>("import_local_media_for_editor", { sourcePath }),
+  importLocalMediaForEditor: (sourcePath: string, targetFolderId?: string | null) =>
+    safeInvoke<RecordingDraft>("import_local_media_for_editor", {
+      sourcePath,
+      targetFolderId: targetFolderId ?? null,
+    }),
   stageEditorTrackMedia: (sourcePath: string) =>
     safeInvoke<ProbedMediaInfo>("stage_editor_track_media", { sourcePath }),
   releaseExternalMediaTokens: (tokens: string[]) =>
@@ -323,6 +368,8 @@ export const api = {
       "stage_overlay_image",
       { sourcePath }
     ),
+  stageOverlayPngBase64: (pngBase64: string) =>
+    safeInvoke<string>("stage_overlay_png_base64", { pngBase64 }),
   exportRecordedMedia: (request: ExportMediaRequest) =>
     safeInvoke<MediaRecord>("export_recorded_media", { request }),
   finishRecordingEditor: (
@@ -342,8 +389,26 @@ export const api = {
       kind: kind ?? "all",
       query: query ?? "",
     }),
+  renameMediaRecord: (id: string, title: string) =>
+    safeInvoke<MediaRecord>("rename_media_record", { id, title }),
   deleteMediaRecord: (id: string) =>
     safeInvoke<void>("delete_media_record", { id }),
+  listMediaFolders: () => safeInvoke<MediaFolder[]>("list_media_folders"),
+  createMediaFolder: (name: string) =>
+    safeInvoke<MediaFolder>("create_media_folder", { name }),
+  renameMediaFolder: (id: string, name: string) =>
+    safeInvoke<MediaFolder>("rename_media_folder", { id, name }),
+  togglePinMediaFolder: (id: string) =>
+    safeInvoke<MediaFolder>("toggle_pin_media_folder", { id }),
+  reorderMediaFolders: (orderedIds: string[]) =>
+    safeInvoke<MediaFolder[]>("reorder_media_folders", { orderedIds }),
+  deleteMediaFolder: (id: string) =>
+    safeInvoke<number>("delete_media_folder", { id }),
+  moveMediaRecordsToFolder: (ids: string[], folderId?: string | null) =>
+    safeInvoke<number>("move_media_records_to_folder", {
+      ids,
+      folderId: folderId ?? null,
+    }),
   listExtensions: () => safeInvoke<ExtensionStatus[]>("list_extensions"),
   downloadExtension: (extensionId: "ffmpeg" | "asr_sensevoice") =>
     safeInvoke<ExtensionStatus>("download_extension", { extensionId }),

@@ -1,22 +1,47 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted } from "vue";
 import AppIcon from "./AppIcon.vue";
 
-defineProps<{
-  open: boolean;
-  title: string;
-  widthClass?: string;
-  closable?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    title: string;
+    widthClass?: string;
+    zClass?: string;
+    closable?: boolean;
+  }>(),
+  {
+    closable: true,
+  }
+);
 
 const emit = defineEmits<{ close: [] }>();
+
+function onKeyDown(ev: KeyboardEvent) {
+  if (ev.key !== "Escape" || ev.defaultPrevented) return;
+  if (props.open && props.closable) {
+    ev.preventDefault();
+    emit("close");
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onKeyDown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeyDown);
+});
 </script>
 
 <template>
   <Teleport to="body">
     <div
       v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[3px] p-4"
-      @mousedown.self="closable !== false && emit('close')"
+      data-app-modal="true"
+      class="fixed inset-0 flex items-center justify-center bg-black/55 backdrop-blur-[3px] p-4"
+      :class="zClass || 'z-50'"
+      @mousedown.self="closable && emit('close')"
     >
       <div
         class="panel-card w-full overflow-hidden flex flex-col max-h-[88vh]"
@@ -30,7 +55,7 @@ const emit = defineEmits<{ close: [] }>();
             {{ title }}
           </h3>
           <button
-            v-if="closable !== false"
+            v-if="closable"
             type="button"
             class="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer transition-colors"
             @click="emit('close')"

@@ -20,6 +20,7 @@ import {
   formatInjectedFaultLabel,
 } from "@/utils/faultFormat";
 import type {
+  ImageEditRequest,
   ProxyBodyPayload,
   ProxyExchangeDetail,
   ProxyExchangeSummary,
@@ -42,6 +43,7 @@ import ProxyFilterPane from "@/components/proxy/ProxyFilterPane.vue";
 
 const emit = defineEmits<{
   preview: [media: PreviewMediaPayload];
+  editImage: [req: ImageEditRequest];
 }>();
 
 const appStore = useAppStore();
@@ -651,6 +653,15 @@ function openImageLightbox(payload: ProxyBodyPayload | undefined) {
   if (!src) return;
   emit("preview", {
     kind: "image",
+    relPath: src,
+    title: detail.value?.summary.path || "Image",
+  });
+}
+
+function editProxyImage(payload: ProxyBodyPayload | undefined) {
+  const src = imageDataUrl(payload);
+  if (!src) return;
+  emit("editImage", {
     relPath: src,
     title: detail.value?.summary.path || "Image",
   });
@@ -2236,6 +2247,9 @@ onBeforeUnmount(() => {
                     <div class="flex items-center justify-between text-[12px] text-[var(--text-muted)]">
                       <span>{{ bundle.body.contentType }} · {{ formatBytes(bundle.body.totalBytes) }}</span>
                       <div class="flex items-center gap-1.5">
+                        <AppButton size="xs" @click="editProxyImage(bundle.body)">
+                          <AppIcon name="edit" :size="12" /> {{ t("lightbox.edit") }}
+                        </AppButton>
                         <AppButton size="xs" @click="openImageLightbox(bundle.body)">
                           {{ t("proxy.openLightbox") }}
                         </AppButton>

@@ -19,7 +19,7 @@ import {
 } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { formatBytes, formatDuration } from "@/utils/format";
-import type { NoteItem, TempOrphanItem, WorkspaceNavTab } from "@/types/models";
+import type { ImageEditRequest, NoteItem, RecordingDraft, TempOrphanItem, WorkspaceNavTab } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppModal from "@/components/ui/AppModal.vue";
@@ -34,14 +34,18 @@ import QrCodeView from "@/views/QrCodeView.vue";
 import StorageView from "@/views/StorageView.vue";
 import SettingsView from "@/views/SettingsView.vue";
 
-// Lazy-loaded so disabling the Network Proxy module incurs zero JS/DOM overhead
+// Lazy-loaded so heavy optional surfaces incur zero JS/DOM overhead until opened
 const ProxyView = defineAsyncComponent(() => import("@/views/ProxyView.vue"));
+const ImageEditorModal = defineAsyncComponent(
+  () => import("@/components/ui/ImageEditorModal.vue")
+);
 
 const appStore = useAppStore();
 const toast = useToastStore();
 const { t } = useI18n();
 
 const previewMedia = ref<PreviewMediaPayload | null>(null);
+const editImageRequest = ref<ImageEditRequest | null>(null);
 const reminderDraftTitle = ref("");
 const reminderDraftNoteId = ref<string | null>(null);
 const showOrphanModal = ref(false);
@@ -670,6 +674,14 @@ async function handleLightboxReveal(relPath: string) {
   }
 }
 
+async function handleLightboxEditVideo(draft: RecordingDraft) {
+  try {
+    await api.openMediaEditor(draft);
+  } catch (err) {
+    toast.error(t("media.importFailed", { err: String(err) }));
+  }
+}
+
 async function chooseInitialDataRoot() {
   const selected = await openFileDialog({ directory: true, multiple: false });
   if (!selected || Array.isArray(selected)) return;
@@ -706,8 +718,13 @@ async function discardOrphan(item: TempOrphanItem) {
 }
 
 async function copyOcrResult() {
-  await navigator.clipboard?.writeText(ocrResultText.value);
-  toast.success(t("main.ocrCopied"));
+  try {
+    await navigator.clipboard?.writeText(ocrResultText.value);
+    toast.success(t("main.ocrCopied"));
+    ocrResultText.value = "";
+  } catch (err) {
+    toast.error(t("clipboard.copyFailed", { err: String(err) }));
+  }
 }
 </script>
 
@@ -1052,12 +1069,14 @@ async function copyOcrResult() {
         <ClipboardView
           v-if="appStore.activeTab === 'clipboard'"
           @preview="previewMedia = $event"
+          @edit-image="editImageRequest = $event"
           @create-reminder-from-text="createReminderFromText"
           @scan-qr="handleScanQr"
         />
         <NotesView
           v-else-if="appStore.activeTab === 'notes'"
           @preview="previewMedia = $event"
+          @edit-image="editImageRequest = $event"
           @create-reminder-from-note="createReminderFromNote"
         />
         <RemindersView
@@ -1069,12 +1088,14 @@ async function copyOcrResult() {
         <MediaLibraryView
           v-else-if="appStore.activeTab === 'media'"
           @preview="previewMedia = $event"
+          @edit-image="editImageRequest = $event"
           @ocr="handleLightboxOcr"
         />
         <QrCodeView v-else-if="appStore.activeTab === 'qrcode'" />
         <ProxyView
           v-else-if="appStore.activeTab === 'proxy' && appStore.settings.modules.proxy"
           @preview="previewMedia = $event"
+          @edit-image="editImageRequest = $event"
         />
         <StorageView v-else-if="appStore.activeTab === 'storage'" />
         <SettingsView v-else-if="appStore.activeTab === 'settings'" />
@@ -1085,16 +1106,26 @@ async function copyOcrResult() {
     <MediaLightbox
       :media="previewMedia"
       @close="previewMedia = null"
+      @edit="editImageRequest = $event"
+      @edit-video="handleLightboxEditVideo"
       @ocr="handleLightboxOcr"
       @scan-qr="handleScanQr"
       @pin="handleLightboxPin"
       @open-external="handleLightboxReveal"
     />
 
+    <!-- Shared image annotation & crop editor -->
+    <ImageEditorModal
+      v-if="editImageRequest"
+      :request="editImageRequest"
+      @close="editImageRequest = null"
+    />
+
     <!-- OCR / QR quick result modal -->
     <AppModal
       :open="Boolean(ocrResultText)"
       :title="extractResultMode === 'qr' ? t('main.qrModalTitle') : t('main.ocrModalTitle')"
+      z-class="z-[80]"
       @close="ocrResultText = ''"
     >
       <textarea
@@ -1103,6 +1134,9 @@ async function copyOcrResult() {
         class="w-full p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[14px] leading-relaxed selectable outline-none"
       />
       <template #footer>
+        <AppButton size="sm" @click="ocrResultText = ''">
+          {{ t("common.close") }}
+        </AppButton>
         <AppButton
           v-if="extractResultUrl"
           size="sm"

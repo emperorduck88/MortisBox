@@ -6,7 +6,7 @@ const toast = useToastStore();
 
 <template>
   <div
-    class="fixed bottom-4 right-4 z-[80] flex flex-col gap-2 pointer-events-none"
+    class="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 pointer-events-none"
   >
     <div
       v-for="item in toast.items"

@@ -274,6 +274,33 @@ fn default_mcp_port() -> u16 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct McpToolGroups {
+    #[serde(default = "default_true")]
+    pub proxy: bool,
+    #[serde(default = "default_true")]
+    pub media: bool,
+    #[serde(default = "default_true")]
+    pub reminders: bool,
+    #[serde(default = "default_true")]
+    pub notes: bool,
+    #[serde(default = "default_true")]
+    pub clipboard: bool,
+}
+
+impl Default for McpToolGroups {
+    fn default() -> Self {
+        Self {
+            proxy: true,
+            media: true,
+            reminders: true,
+            notes: true,
+            clipboard: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpSettings {
     #[serde(default)]
     pub enabled: bool,
@@ -283,6 +310,8 @@ pub struct McpSettings {
     pub token: String,
     #[serde(default = "default_true")]
     pub mask_sensitive_headers: bool,
+    #[serde(default)]
+    pub tool_groups: McpToolGroups,
 }
 
 impl Default for McpSettings {
@@ -292,6 +321,7 @@ impl Default for McpSettings {
             port: default_mcp_port(),
             token: String::new(),
             mask_sensitive_headers: true,
+            tool_groups: McpToolGroups::default(),
         }
     }
 }
@@ -516,6 +546,17 @@ pub struct UpsertReminderPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MediaFolder {
+    pub id: String,
+    pub name: String,
+    pub is_pinned: bool,
+    pub sort_order: i32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaRecord {
     pub id: String,
     pub kind: String,
@@ -528,6 +569,8 @@ pub struct MediaRecord {
     pub duration_ms: u64,
     pub byte_size: u64,
     pub transcript_text: String,
+    #[serde(default)]
+    pub folder_id: Option<String>,
     pub created_at: i64,
 }
 
@@ -688,6 +731,10 @@ pub struct RecordingDraft {
     pub height: u32,
     pub fps: u32,
     pub has_audio: bool,
+    #[serde(default)]
+    pub target_folder_id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -779,6 +826,12 @@ pub struct ExportMediaRequest {
     pub quality: String,
     pub trim_start_sec: f64,
     pub trim_end_sec: f64,
+    #[serde(default)]
+    pub main_offset_sec: f64,
+    #[serde(default)]
+    pub main_trim_in_sec: f64,
+    #[serde(default)]
+    pub main_duration_sec: f64,
     pub overlays: Vec<VideoImageOverlay>,
     #[serde(default)]
     pub video_tracks: Vec<VideoTrackClip>,
@@ -790,6 +843,10 @@ pub struct ExportMediaRequest {
     pub main_audio_volume: f64,
     pub title: Option<String>,
     pub fast_native_save: bool,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub dest_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
