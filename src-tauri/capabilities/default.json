@@ -10,7 +10,8 @@
     "region-frame",
     "editor-*",
     "reminder-alert-*",
-    "clipboard-url-popup"
+    "clipboard-url-popup",
+    "proxy-lan-popup"
   ],
   "permissions": [
     "core:default",
