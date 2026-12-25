@@ -1,0 +1,18 @@
+README.md
+  h_15ad1206ad6a02 8-9,54,122-124,148,155-184,187
+README_zh-CN.md
+  h_15ad1206ad6a02 8-9,54,122-124,148,155-184,187
+docs/index.html
+  h_15ad1206ad6a02 7-8,199,204,274,350,352,373,383,385,406
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0924e2c2e7c7f5848e2c8702ad3b7b01758bf90d",
+  "prompts": {},
+  "humans": {
+    "h_15ad1206ad6a02": {
+      "author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
