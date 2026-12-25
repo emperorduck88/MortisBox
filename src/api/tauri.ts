@@ -9,6 +9,7 @@ import type {
   DisplayInfo,
   ExportMediaRequest,
   ExtensionStatus,
+  LocalPathStatus,
   McpStatus,
   MediaFolder,
   MediaRecord,
@@ -128,6 +129,10 @@ export const api = {
   getStorageSummary: () => safeInvoke<StorageSummary>("get_storage_summary"),
   openFolderInExplorer: (absPath: string) =>
     safeInvoke<void>("open_folder_in_explorer", { absPath }),
+  inspectLocalPaths: (paths: string[]) =>
+    safeInvoke<LocalPathStatus[]>("inspect_local_paths", { paths }),
+  openLocalPath: (path: string) =>
+    safeInvoke<void>("open_local_path", { path }),
   saveMediaFileToPath: (relPath: string, destPath: string) =>
     safeInvoke<void>("save_media_file_to_path", { relPath, destPath }),
   cleanFolder: (folderKey: string) =>

@@ -8,6 +8,12 @@ import { useToastStore } from "@/stores/toast";
 import { useI18n } from "@/i18n";
 import { formatBytes, formatRelativeTime } from "@/utils/format";
 import {
+  getFileExt,
+  getFileName,
+  isExecutableFilePath,
+  NOTE_FILE_CONFIRM_BYTES,
+} from "@/utils/fileHelpers";
+import {
   buildTodoHtml,
   countNoteTodos,
   extractNotePreviewLines,
@@ -17,6 +23,7 @@ import {
 import type { ImageEditRequest, NoteAttachment, NoteItem } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import AppModal from "@/components/ui/AppModal.vue";
 import type { PreviewMediaPayload } from "@/components/ui/MediaLightbox.vue";
 
 const emit = defineEmits<{
@@ -714,13 +721,150 @@ function onAttWindowKeyDown(ev: KeyboardEvent) {
 }
 
 let unlistenDragDrop: (() => void) | null = null;
-const SUPPORTED_MEDIA_EXTS = new Set([
-  "png", "jpg", "jpeg", "webp", "gif", "bmp",
-  "mp4", "mov", "webm", "mkv", "avi",
-  "mp3", "m4a", "wav", "ogg", "flac", "aac",
-]);
-
 let unlistenNotesUpdated: (() => void) | null = null;
+
+interface PendingLargeFiles {
+  noteId: string;
+  mode: "path" | "file";
+  items: { name: string; byteSize: number; path?: string; file?: File }[];
+}
+
+const pendingLargeFiles = ref<PendingLargeFiles | null>(null);
+const pendingExecAtt = ref<NoteAttachment | null>(null);
+
+function attachmentExtBadge(att: NoteAttachment): string {
+  const ext = getFileExt(att.fileName || att.relPath);
+  return ext ? ext.toUpperCase() : t("notes.fileFallback");
+}
+
+async function executeOpenAttachment(att: NoteAttachment) {
+  try {
+    await api.openLocalPath(att.relPath);
+    toast.success(t("clipboard.openedToast", { name: att.fileName }));
+  } catch (err) {
+    toast.error(t("clipboard.openFileFailed", { err: String(err) }));
+  }
+}
+
+function requestOpenAttachment(att: NoteAttachment) {
+  if (isExecutableFilePath(att.fileName || att.relPath)) {
+    pendingExecAtt.value = att;
+    return;
+  }
+  void executeOpenAttachment(att);
+}
+
+async function handleRevealAttachment(att: NoteAttachment) {
+  try {
+    await api.openFolderInExplorer(att.relPath);
+    toast.info(t("clipboard.revealedToast", { name: att.fileName }));
+  } catch (err) {
+    toast.error(t("clipboard.revealFailed", { err: String(err) }));
+  }
+}
+
+function confirmExecAttRun() {
+  const att = pendingExecAtt.value;
+  pendingExecAtt.value = null;
+  if (att) {
+    void executeOpenAttachment(att);
+  }
+}
+
+function confirmExecAttReveal() {
+  const att = pendingExecAtt.value;
+  pendingExecAtt.value = null;
+  if (att) {
+    void handleRevealAttachment(att);
+  }
+}
+
+async function attachPathsImmediate(noteId: string, paths: string[]) {
+  if (paths.length === 0) return;
+  let added = 0;
+  for (const p of paths) {
+    try {
+      const att = await api.addNoteAttachmentFromPath(noteId, p);
+      if (activeNote.value && activeNote.value.id === noteId) {
+        activeNote.value.attachments.push(att);
+      }
+      added++;
+    } catch (err) {
+      toast.error(t("notes.addMediaFailed", { err: String(err) }));
+    }
+  }
+  if (added > 0) {
+    toast.success(t("notes.archivedCount", { n: added }));
+  }
+}
+
+async function attachPathsWithSizeCheck(noteId: string, rawPaths: string[]) {
+  if (rawPaths.length === 0) return;
+  let statuses: { path: string; exists: boolean; isDir: boolean; byteSize: number }[] = [];
+  try {
+    statuses = await api.inspectLocalPaths(rawPaths);
+  } catch {
+    await attachPathsImmediate(noteId, rawPaths);
+    return;
+  }
+  const normal: string[] = [];
+  const large: { name: string; byteSize: number; path: string }[] = [];
+  for (const p of rawPaths) {
+    const st = statuses.find((x) => x.path === p);
+    if (st && st.isDir) {
+      continue;
+    }
+    if (st && st.byteSize > NOTE_FILE_CONFIRM_BYTES) {
+      large.push({ name: getFileName(p), byteSize: st.byteSize, path: p });
+    } else {
+      normal.push(p);
+    }
+  }
+  if (normal.length > 0) {
+    await attachPathsImmediate(noteId, normal);
+  }
+  if (large.length > 0) {
+    pendingLargeFiles.value = { noteId, mode: "path", items: large };
+  }
+}
+
+async function attachBrowserFilesImmediate(noteId: string, files: File[]) {
+  for (const file of files) {
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      const b64 = btoa(binary);
+      const mimeType = file.type || "application/octet-stream";
+      const fallbackExt = mimeType.includes("/") ? mimeType.split("/")[1] : "bin";
+      const fileName = file.name || `pasted_${Date.now()}.${fallbackExt || "bin"}`;
+      const att = await api.addNoteAttachmentFromBytes(noteId, fileName, mimeType, b64);
+      if (activeNote.value && activeNote.value.id === noteId) {
+        activeNote.value.attachments.push(att);
+      }
+      toast.success(t("notes.savedAttachment", { name: fileName }));
+    } catch (err) {
+      toast.error(t("notes.saveMediaFailed", { err: String(err) }));
+    }
+  }
+}
+
+async function confirmInsertLargeFiles() {
+  const pending = pendingLargeFiles.value;
+  pendingLargeFiles.value = null;
+  if (!pending) return;
+  if (pending.mode === "path") {
+    const paths = pending.items.map((x) => x.path).filter((p): p is string => Boolean(p));
+    await attachPathsImmediate(pending.noteId, paths);
+  } else {
+    const files = pending.items.map((x) => x.file).filter((f): f is File => Boolean(f));
+    await attachBrowserFilesImmediate(pending.noteId, files);
+  }
+}
 
 onMounted(async () => {
   window.addEventListener("pointerdown", closeColorMenuOutside);
@@ -744,21 +888,7 @@ onMounted(async () => {
         if (ev.payload.type !== "drop" || !activeNote.value || activeNote.value.isDeleted) {
           return;
         }
-        let added = 0;
-        for (const filePath of ev.payload.paths) {
-          const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
-          if (!SUPPORTED_MEDIA_EXTS.has(ext)) continue;
-          try {
-            const att = await api.addNoteAttachmentFromPath(activeNote.value.id, filePath);
-            activeNote.value.attachments.push(att);
-            added++;
-          } catch (err) {
-            toast.error(t("notes.addMediaFailed", { err: String(err) }));
-          }
-        }
-        if (added > 0) {
-          toast.success(t("notes.archivedCount", { n: added }));
-        }
+        await attachPathsWithSizeCheck(activeNote.value.id, ev.payload.paths);
       });
     } catch {
       // fallback to DOM drop
@@ -872,22 +1002,22 @@ async function pickMediaFiles() {
       multiple: true,
       filters: [
         {
+          name: t("notes.allFilesFilter"),
+          extensions: ["*"],
+        },
+        {
           name: t("notes.mediaFilter"),
           extensions: [
             "png", "jpg", "jpeg", "webp", "gif", "bmp",
-            "mp4", "mov", "webm", "mkv",
-            "mp3", "m4a", "wav", "ogg", "flac",
+            "mp4", "mov", "webm", "mkv", "avi",
+            "mp3", "m4a", "wav", "ogg", "flac", "aac",
           ],
         },
       ],
     });
     if (!selected) return;
     const paths = Array.isArray(selected) ? selected : [selected];
-    for (const p of paths) {
-      const att = await api.addNoteAttachmentFromPath(activeNote.value.id, p);
-      activeNote.value.attachments.push(att);
-    }
-    toast.success(t("notes.archivedCount", { n: paths.length }));
+    await attachPathsWithSizeCheck(activeNote.value.id, paths);
   } catch (err) {
     toast.error(t("notes.addMediaFailed", { err: String(err) }));
   }
@@ -895,41 +1025,25 @@ async function pickMediaFiles() {
 
 async function ingestFileList(files: File[]) {
   if (!activeNote.value || activeNote.value.isDeleted) return;
-  const MAX_PASTE_BYTES = 40 * 1024 * 1024;
+  const noteId = activeNote.value.id;
+  const normal: File[] = [];
+  const large: { name: string; byteSize: number; file: File }[] = [];
   for (const file of files) {
-    if (
-      !file.type.startsWith("image/") &&
-      !file.type.startsWith("audio/") &&
-      !file.type.startsWith("video/")
-    ) {
-      continue;
+    if (file.size > NOTE_FILE_CONFIRM_BYTES) {
+      large.push({
+        name: file.name || t("notes.fileFallback"),
+        byteSize: file.size,
+        file,
+      });
+    } else {
+      normal.push(file);
     }
-    if (file.size > MAX_PASTE_BYTES) {
-      toast.warning(t("notes.pasteTooLarge", { name: file.name || t("notes.fileFallback") }));
-      continue;
-    }
-    try {
-      const buffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      let binary = "";
-      const chunk = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunk) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-      }
-      const b64 = btoa(binary);
-      const ext = file.type.split("/")[1] || "bin";
-      const fileName = file.name || `pasted_${Date.now()}.${ext}`;
-      const att = await api.addNoteAttachmentFromBytes(
-        activeNote.value.id,
-        fileName,
-        file.type,
-        b64
-      );
-      activeNote.value.attachments.push(att);
-      toast.success(t("notes.savedAttachment", { name: fileName }));
-    } catch (err) {
-      toast.error(t("notes.saveMediaFailed", { err: String(err) }));
-    }
+  }
+  if (normal.length > 0) {
+    await attachBrowserFilesImmediate(noteId, normal);
+  }
+  if (large.length > 0) {
+    pendingLargeFiles.value = { noteId, mode: "file", items: large };
   }
 }
 
@@ -1241,7 +1355,7 @@ async function emptyTrash() {
           <div class="flex items-center gap-1 shrink-0">
             <template v-if="!activeNote.isDeleted">
               <AppButton size="xs" @click="pickMediaFiles">
-                <AppIcon name="media" :size="13" /> {{ t("notes.insertMedia") }}
+                <AppIcon name="file" :size="13" /> {{ t("notes.insertMedia") }}
               </AppButton>
               <AppButton
                 size="xs"
@@ -1591,7 +1705,7 @@ async function emptyTrash() {
                 </span>
               </div>
 
-              <div v-else class="space-y-2">
+              <div v-else-if="att.kind === 'audio'" class="space-y-2">
                 <div class="flex items-center gap-2 text-[13px] text-[var(--text-primary)]">
                   <AppIcon name="volume" :size="15" class="text-[var(--accent)]" />
                   <span class="truncate">{{ att.fileName }}</span>
@@ -1604,7 +1718,52 @@ async function emptyTrash() {
                 />
               </div>
 
-              <div class="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
+              <div
+                v-else
+                class="flex items-center gap-3 min-h-[72px] rounded-lg px-2.5 py-2 bg-[var(--bg-surface)]/70 border border-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors select-none"
+                :title="t('clipboard.dblClickOpenTitle')"
+                @dblclick="requestOpenAttachment(att)"
+              >
+                <div
+                  class="w-10 h-10 rounded-lg border border-[var(--border-subtle)] flex items-center justify-center shrink-0"
+                  :class="
+                    isExecutableFilePath(att.fileName || att.relPath)
+                      ? 'bg-[var(--warning)]/12 text-[var(--warning)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                  "
+                >
+                  <AppIcon
+                    :name="isExecutableFilePath(att.fileName || att.relPath) ? 'terminal' : 'file'"
+                    :size="18"
+                  />
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                      {{ att.fileName }}
+                    </span>
+                    <span
+                      class="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-muted)] text-[11px] font-mono shrink-0"
+                    >
+                      {{ attachmentExtBadge(att) }}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5 mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                    <span>{{ formatBytes(att.byteSize) }}</span>
+                    <span
+                      v-if="isExecutableFilePath(att.fileName || att.relPath)"
+                      class="px-1 rounded bg-[var(--warning)]/15 text-[var(--warning)]"
+                    >
+                      {{ t("clipboard.scriptBadge") }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                v-if="att.kind !== 'file'"
+                class="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]"
+              >
                 <span class="truncate max-w-[70%]">{{ att.fileName }}</span>
                 <span>{{ formatBytes(att.byteSize) }}</span>
               </div>
@@ -1613,6 +1772,24 @@ async function emptyTrash() {
                 v-if="!activeNote.isDeleted"
                 class="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
               >
+                <button
+                  v-if="att.kind === 'file'"
+                  type="button"
+                  :title="t('notes.openAttachmentTitle')"
+                  class="p-1.5 rounded-lg bg-black/65 text-white/85 hover:text-[var(--accent)] cursor-pointer"
+                  @click.stop="requestOpenAttachment(att)"
+                >
+                  <AppIcon name="external-link" :size="12" />
+                </button>
+                <button
+                  v-if="att.kind === 'file'"
+                  type="button"
+                  :title="t('notes.revealAttachmentTitle')"
+                  class="p-1.5 rounded-lg bg-black/65 text-white/85 hover:text-[var(--accent)] cursor-pointer"
+                  @click.stop="handleRevealAttachment(att)"
+                >
+                  <AppIcon name="folder-open" :size="12" />
+                </button>
                 <button
                   v-if="att.kind === 'image'"
                   type="button"
@@ -1705,5 +1882,95 @@ async function emptyTrash() {
         </button>
       </div>
     </Teleport>
+
+    <!-- >100 MB attachment confirmation dialog -->
+    <AppModal
+      :open="Boolean(pendingLargeFiles)"
+      :title="t('notes.largeFileConfirmTitle')"
+      width-class="max-w-md"
+      @close="pendingLargeFiles = null"
+    >
+      <div class="space-y-3">
+        <div class="flex items-start gap-3">
+          <div
+            class="w-9 h-9 rounded-lg bg-[var(--warning)]/15 text-[var(--warning)] flex items-center justify-center shrink-0"
+          >
+            <AppIcon name="alert-triangle" :size="18" />
+          </div>
+          <div class="min-w-0 space-y-1.5">
+            <p class="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+              {{ t("notes.largeFileConfirmDesc") }}
+            </p>
+            <p
+              v-if="pendingLargeFiles?.mode === 'file'"
+              class="text-[12px] text-[var(--text-muted)]"
+            >
+              {{ t("notes.largeFilePasteNote") }}
+            </p>
+          </div>
+        </div>
+        <div
+          class="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-2.5 space-y-1.5 max-h-40 overflow-y-auto"
+        >
+          <div
+            v-for="(item, idx) in pendingLargeFiles?.items ?? []"
+            :key="`${item.name}-${idx}`"
+            class="flex items-center justify-between gap-3 text-[12.5px]"
+          >
+            <span class="font-mono text-[var(--text-primary)] truncate">{{ item.name }}</span>
+            <span class="text-[var(--warning)] font-mono shrink-0">
+              {{ formatBytes(item.byteSize) }}
+            </span>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <AppButton size="sm" @click="pendingLargeFiles = null">
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton size="sm" variant="primary" @click="confirmInsertLargeFiles">
+          {{ t("notes.largeFileConfirmBtn") }}
+        </AppButton>
+      </template>
+    </AppModal>
+
+    <!-- Executable attachment confirmation dialog -->
+    <AppModal
+      :open="Boolean(pendingExecAtt)"
+      :title="t('clipboard.execConfirmTitle')"
+      width-class="max-w-md"
+      @close="pendingExecAtt = null"
+    >
+      <div class="flex items-start gap-3">
+        <div
+          class="w-9 h-9 rounded-lg bg-[var(--warning)]/15 text-[var(--warning)] flex items-center justify-center shrink-0"
+        >
+          <AppIcon name="alert-triangle" :size="18" />
+        </div>
+        <div class="min-w-0 space-y-2">
+          <div class="text-[12.5px] font-mono text-[var(--text-primary)] break-all">
+            {{ pendingExecAtt?.fileName }}
+          </div>
+          <p class="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+            {{ t("clipboard.execConfirmDesc") }}
+          </p>
+        </div>
+      </div>
+      <template #footer>
+        <AppButton size="sm" @click="pendingExecAtt = null">
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton size="sm" @click="confirmExecAttReveal">
+          <AppIcon name="folder-open" :size="13" /> {{ t("clipboard.execConfirmReveal") }}
+        </AppButton>
+        <AppButton
+          size="sm"
+          class="!bg-[var(--warning)] !text-black !border-[var(--warning)] hover:opacity-90"
+          @click="confirmExecAttRun"
+        >
+          {{ t("clipboard.execConfirmRun") }}
+        </AppButton>
+      </template>
+    </AppModal>
   </div>
 </template>

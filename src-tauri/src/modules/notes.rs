@@ -11,7 +11,7 @@ fn detect_attachment_kind(ext: &str) -> &'static str {
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => "image",
         "mp4" | "mov" | "webm" | "mkv" | "avi" => "video",
         "mp3" | "m4a" | "wav" | "ogg" | "flac" | "aac" => "audio",
-        _ => "image",
+        _ => "file",
     }
 }
 
@@ -226,4 +226,19 @@ pub fn empty_note_trash(state: tauri::State<'_, AppState>) -> Result<u64, String
         freed += storage.delete_rel_file(&f);
     }
     Ok(freed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_attachment_kind;
+
+    #[test]
+    fn detects_media_and_generic_file_kinds() {
+        assert_eq!(detect_attachment_kind("PNG"), "image");
+        assert_eq!(detect_attachment_kind("mp4"), "video");
+        assert_eq!(detect_attachment_kind("wav"), "audio");
+        assert_eq!(detect_attachment_kind("pdf"), "file");
+        assert_eq!(detect_attachment_kind("zip"), "file");
+        assert_eq!(detect_attachment_kind(""), "file");
+    }
 }

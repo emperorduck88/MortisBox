@@ -188,7 +188,14 @@ export interface ClipboardItem {
   detectedUrl?: string | null;
 }
 
-export type AttachmentKind = "image" | "audio" | "video";
+export type AttachmentKind = "image" | "audio" | "video" | "file";
+
+export interface LocalPathStatus {
+  path: string;
+  exists: boolean;
+  isDir: boolean;
+  byteSize: number;
+}
 
 export interface NoteAttachment {
   id: string;

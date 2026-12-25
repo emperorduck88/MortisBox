@@ -5,9 +5,19 @@ import { cloneSettings, useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { useI18n } from "@/i18n";
 import { formatBytes, formatRelativeTime } from "@/utils/format";
-import type { ClipboardItem, ImageEditRequest } from "@/types/models";
+import {
+  getFileExt,
+  getFileName,
+  getParentDir,
+  isExecutableFilePath,
+  isImageFilePath,
+  splitFilePaths,
+  toAbsMediaPath,
+} from "@/utils/fileHelpers";
+import type { ClipboardItem, ImageEditRequest, LocalPathStatus } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import AppModal from "@/components/ui/AppModal.vue";
 import type { PreviewMediaPayload } from "@/components/ui/MediaLightbox.vue";
 
 const emit = defineEmits<{
@@ -25,9 +35,162 @@ const items = ref<ClipboardItem[]>([]);
 const searchQuery = ref("");
 const filterKind = ref<"all" | "text" | "image" | "files">("all");
 const loading = ref(false);
+const pathStatusMap = ref<Record<string, LocalPathStatus>>({});
+const pendingExecPath = ref<string | null>(null);
 const ctxMenu = ref<{ x: number; y: number; item: ClipboardItem } | null>(null);
 const ctxMenuRef = ref<HTMLElement | null>(null);
 let unlisten: (() => void) | null = null;
+let inspectSeq = 0;
+
+async function refreshPathStatuses(list: ClipboardItem[]) {
+  const unique = new Set<string>();
+  for (const item of list) {
+    if (item.kind !== "files") continue;
+    for (const p of splitFilePaths(item.contentText)) {
+      unique.add(p);
+    }
+  }
+  const paths = Array.from(unique);
+  const seq = ++inspectSeq;
+  if (paths.length === 0) {
+    pathStatusMap.value = {};
+    return;
+  }
+  try {
+    const res = await api.inspectLocalPaths(paths);
+    if (seq !== inspectSeq) return;
+    const next: Record<string, LocalPathStatus> = {};
+    for (const s of res) {
+      next[s.path] = s;
+    }
+    pathStatusMap.value = next;
+  } catch {
+    // keep optimistic defaults on inspection error
+  }
+}
+
+function getFilePaths(item: ClipboardItem): string[] {
+  return splitFilePaths(item.contentText);
+}
+
+function getPathStatus(filePath: string): LocalPathStatus | undefined {
+  return pathStatusMap.value[filePath];
+}
+
+function isPathMissing(filePath: string): boolean {
+  return pathStatusMap.value[filePath]?.exists === false;
+}
+
+function isPathDir(filePath: string): boolean {
+  return pathStatusMap.value[filePath]?.isDir === true;
+}
+
+function isFilesItemMissing(item: ClipboardItem): boolean {
+  const paths = getFilePaths(item);
+  return paths.length > 0 && paths.every((p) => isPathMissing(p));
+}
+
+function firstAccessiblePath(item: ClipboardItem): string | null {
+  const paths = getFilePaths(item);
+  return paths.find((p) => !isPathMissing(p)) ?? paths[0] ?? null;
+}
+
+function fileBadgeLabel(filePath: string): string {
+  if (isPathDir(filePath)) return t("clipboard.folderBadge");
+  const ext = getFileExt(filePath);
+  return ext ? ext.toUpperCase() : t("clipboard.kindFiles");
+}
+
+function fileSizeLabel(item: ClipboardItem, singlePath: string): string {
+  if (isPathDir(singlePath)) return t("clipboard.folderSizeLabel");
+  const sz = getPathStatus(singlePath)?.byteSize || item.byteSize;
+  return sz > 0 ? formatBytes(sz) : "—";
+}
+
+function isLocalImagePreviewable(filePath: string): boolean {
+  return !isPathDir(filePath) && !isPathMissing(filePath) && isImageFilePath(filePath);
+}
+
+function isExecNeedsConfirm(filePath: string): boolean {
+  return !isPathDir(filePath) && !isPathMissing(filePath) && isExecutableFilePath(filePath);
+}
+
+function handlePreviewLocalImage(filePath: string) {
+  if (!isLocalImagePreviewable(filePath)) return;
+  emit("preview", {
+    kind: "image",
+    relPath: toAbsMediaPath(filePath),
+    title: getFileName(filePath),
+  });
+}
+
+async function executeOpenPath(filePath: string) {
+  const name = getFileName(filePath);
+  try {
+    await api.openLocalPath(filePath);
+    toast.success(t("clipboard.openedToast", { name }));
+  } catch (err) {
+    toast.error(t("clipboard.openFileFailed", { err: String(err) }));
+  }
+}
+
+function requestOpenPath(filePath: string) {
+  if (!filePath) return;
+  const name = getFileName(filePath);
+  if (isPathMissing(filePath)) {
+    toast.error(t("clipboard.fileMissingToast", { name }));
+    return;
+  }
+  if (isExecNeedsConfirm(filePath)) {
+    pendingExecPath.value = filePath;
+    return;
+  }
+  void executeOpenPath(filePath);
+}
+
+async function handleRevealPath(filePath: string) {
+  if (!filePath) return;
+  const name = getFileName(filePath);
+  if (isPathMissing(filePath)) {
+    toast.error(t("clipboard.fileMissingToast", { name }));
+    return;
+  }
+  try {
+    await api.openFolderInExplorer(filePath);
+    toast.info(t("clipboard.revealedToast", { name }));
+  } catch (err) {
+    toast.error(t("clipboard.revealFailed", { err: String(err) }));
+  }
+}
+
+function handleFilesCardDblClick(item: ClipboardItem) {
+  const paths = getFilePaths(item);
+  if (paths.length === 0) return;
+  if (paths.length === 1) {
+    requestOpenPath(paths[0]);
+    return;
+  }
+  const target = firstAccessiblePath(item);
+  if (target) {
+    void handleRevealPath(target);
+  }
+}
+
+function confirmExecRun() {
+  const target = pendingExecPath.value;
+  pendingExecPath.value = null;
+  if (target) {
+    void executeOpenPath(target);
+  }
+}
+
+function confirmExecReveal() {
+  const target = pendingExecPath.value;
+  pendingExecPath.value = null;
+  if (target) {
+    void handleRevealPath(target);
+  }
+}
 
 const kindLabels = computed<Record<string, string>>(() => ({
   text: t("clipboard.kindText"),
@@ -45,9 +208,12 @@ const filterTabs = computed(() => [
 async function refresh() {
   loading.value = true;
   try {
-    items.value = await api.listClipboardItems(searchQuery.value, filterKind.value);
+    const next = await api.listClipboardItems(searchQuery.value, filterKind.value);
+    items.value = next;
+    void refreshPathStatuses(next);
   } catch {
     items.value = [];
+    pathStatusMap.value = {};
   } finally {
     loading.value = false;
   }
@@ -132,7 +298,11 @@ onBeforeUnmount(() => {
 async function handleCopy(item: ClipboardItem) {
   try {
     await api.copyClipboardItem(item.id);
-    toast.success(t("clipboard.copiedBack"));
+    if (item.kind === "files" && isFilesItemMissing(item)) {
+      toast.info(t("clipboard.copiedPathFallback"));
+    } else {
+      toast.success(t("clipboard.copiedBack"));
+    }
   } catch (err) {
     toast.error(t("clipboard.copyFailed", { err: String(err) }));
   }
@@ -140,7 +310,8 @@ async function handleCopy(item: ClipboardItem) {
 
 async function handleTogglePin(item: ClipboardItem) {
   try {
-    await api.togglePinClipboardItem(item.id);
+    const updated = await api.togglePinClipboardItem(item.id);
+    toast.success(updated.isPinned ? t("clipboard.pinnedToast") : t("clipboard.unpinnedToast"));
     await refresh();
   } catch (err) {
     toast.error(t("clipboard.opFailed", { err: String(err) }));
@@ -151,6 +322,7 @@ async function handleDelete(item: ClipboardItem) {
   try {
     await api.deleteClipboardItem(item.id);
     items.value = items.value.filter((x) => x.id !== item.id);
+    toast.info(t("clipboard.deletedToast"));
   } catch (err) {
     toast.error(t("clipboard.deleteFailed", { err: String(err) }));
   }
@@ -334,7 +506,169 @@ async function togglePaused() {
               </div>
             </div>
 
-            <!-- Text / Files preview -->
+            <!-- Files preview -->
+            <div
+              v-else-if="item.kind === 'files'"
+              class="select-none"
+              :class="isFilesItemMissing(item) ? 'opacity-75' : 'cursor-pointer'"
+              :title="isFilesItemMissing(item) ? t('clipboard.fileMissingBadge') : t('clipboard.dblClickOpenTitle')"
+              @dblclick="handleFilesCardDblClick(item)"
+            >
+              <!-- Single file / folder -->
+              <div
+                v-if="getFilePaths(item).length === 1"
+                class="flex items-start gap-3 min-w-0"
+              >
+                <img
+                  v-if="isLocalImagePreviewable(getFilePaths(item)[0])"
+                  :src="toMediaUrl(toAbsMediaPath(getFilePaths(item)[0]))"
+                  class="w-24 h-16 object-cover rounded-lg border border-[var(--border-subtle)] cursor-pointer bg-black/25 shrink-0"
+                  :title="t('clipboard.previewImageTitle')"
+                  @click.stop="handlePreviewLocalImage(getFilePaths(item)[0])"
+                  @dblclick.stop
+                />
+                <div
+                  v-else
+                  class="w-11 h-11 rounded-xl border border-[var(--border-subtle)] flex items-center justify-center shrink-0"
+                  :class="
+                    isPathMissing(getFilePaths(item)[0])
+                      ? 'bg-[var(--bg-elevated)]/60 text-[var(--text-muted)]'
+                      : isExecNeedsConfirm(getFilePaths(item)[0])
+                        ? 'bg-[var(--warning)]/12 text-[var(--warning)]'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                  "
+                >
+                  <AppIcon
+                    :name="
+                      isPathMissing(getFilePaths(item)[0])
+                        ? 'file'
+                        : isPathDir(getFilePaths(item)[0])
+                          ? 'folder'
+                          : isExecNeedsConfirm(getFilePaths(item)[0])
+                            ? 'terminal'
+                            : 'file'
+                    "
+                    :size="20"
+                  />
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span
+                      class="text-[14px] font-semibold truncate"
+                      :class="
+                        isPathMissing(getFilePaths(item)[0])
+                          ? 'line-through text-[var(--text-muted)]'
+                          : 'text-[var(--text-primary)]'
+                      "
+                    >
+                      {{ getFileName(getFilePaths(item)[0]) }}
+                    </span>
+                    <span
+                      class="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-muted)] text-[11.5px] font-mono shrink-0"
+                    >
+                      {{ fileBadgeLabel(getFilePaths(item)[0]) }}
+                    </span>
+                    <span
+                      v-if="isExecNeedsConfirm(getFilePaths(item)[0])"
+                      class="px-1.5 py-0.5 rounded bg-[var(--warning)]/15 text-[var(--warning)] text-[11.5px] font-medium shrink-0"
+                    >
+                      {{ t("clipboard.execConfirmBadge") }}
+                    </span>
+                    <span
+                      v-if="isPathMissing(getFilePaths(item)[0])"
+                      class="px-1.5 py-0.5 rounded bg-[var(--danger)]/12 text-[var(--danger)] text-[11.5px] font-medium shrink-0"
+                    >
+                      {{ t("clipboard.fileMissingBadge") }}
+                    </span>
+                  </div>
+                  <div class="text-[12px] font-mono text-[var(--text-muted)] truncate mt-0.5">
+                    {{ getParentDir(getFilePaths(item)[0]) }}
+                  </div>
+                  <div class="text-[12px] text-[var(--text-muted)] mt-0.5">
+                    {{ fileSizeLabel(item, getFilePaths(item)[0]) }}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Multiple files -->
+              <div v-else class="flex items-start gap-3 min-w-0">
+                <div
+                  class="w-11 h-11 rounded-xl border border-[var(--border-subtle)] flex items-center justify-center shrink-0"
+                  :class="
+                    isFilesItemMissing(item)
+                      ? 'bg-[var(--bg-elevated)]/60 text-[var(--text-muted)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                  "
+                >
+                  <AppIcon name="layers" :size="20" />
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span
+                      class="text-[14px] font-semibold truncate"
+                      :class="
+                        isFilesItemMissing(item)
+                          ? 'line-through text-[var(--text-muted)]'
+                          : 'text-[var(--text-primary)]'
+                      "
+                    >
+                      {{
+                        t("clipboard.multiFileTitle", {
+                          name: getFileName(getFilePaths(item)[0] || ""),
+                          n: getFilePaths(item).length,
+                        })
+                      }}
+                    </span>
+                    <span
+                      class="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-muted)] text-[11.5px] font-mono shrink-0"
+                    >
+                      {{ t("clipboard.multiFileCount", { n: getFilePaths(item).length }) }}
+                    </span>
+                    <span
+                      v-if="isFilesItemMissing(item)"
+                      class="px-1.5 py-0.5 rounded bg-[var(--danger)]/12 text-[var(--danger)] text-[11.5px] font-medium shrink-0"
+                    >
+                      {{ t("clipboard.fileMissingBadge") }}
+                    </span>
+                  </div>
+                  <div class="mt-1 space-y-0.5">
+                    <button
+                      v-for="fp in getFilePaths(item).slice(0, 3)"
+                      :key="fp"
+                      type="button"
+                      class="w-full flex items-center gap-1.5 text-left text-[12px] font-mono rounded px-1.5 py-0.5 transition-colors"
+                      :class="
+                        isPathMissing(fp)
+                          ? 'text-[var(--text-muted)] line-through opacity-75 cursor-not-allowed'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer'
+                      "
+                      :title="fp"
+                      @click.stop="requestOpenPath(fp)"
+                      @dblclick.stop
+                    >
+                      <span class="truncate">{{ getFileName(fp) }}</span>
+                      <span
+                        v-if="isExecNeedsConfirm(fp)"
+                        class="text-[11px] px-1 rounded bg-[var(--warning)]/15 text-[var(--warning)] shrink-0"
+                      >
+                        {{ t("clipboard.scriptBadge") }}
+                      </span>
+                    </button>
+                    <div
+                      v-if="getFilePaths(item).length > 3"
+                      class="px-1.5 text-[12px] text-[var(--text-muted)]"
+                    >
+                      {{ t("clipboard.multiFileMore", { n: getFilePaths(item).length - 3 }) }}
+                    </div>
+                  </div>
+                  <div v-if="item.byteSize > 0" class="text-[12px] text-[var(--text-muted)] mt-1">
+                    {{ t("clipboard.multiFileTotalSize", { size: formatBytes(item.byteSize) }) }}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Text preview -->
             <div
               v-else
               class="text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all line-clamp-3 selectable cursor-pointer"
@@ -354,6 +688,9 @@ async function togglePaused() {
               <span v-if="item.isPinned" class="text-[var(--accent)] font-semibold">
                 {{ t("common.pinned") }}
               </span>
+              <span v-if="item.kind === 'files' && isFilesItemMissing(item)">
+                · {{ t("clipboard.fileMissingCopyHint") }}
+              </span>
             </div>
           </div>
 
@@ -365,6 +702,36 @@ async function togglePaused() {
               @click="handleCopy(item)"
             >
               <AppIcon name="copy" :size="13" /> {{ t("common.copy") }}
+            </AppButton>
+            <AppButton
+              v-if="item.kind === 'files'"
+              size="xs"
+              variant="ghost"
+              :disabled="isFilesItemMissing(item)"
+              :title="t('clipboard.openFileTitle')"
+              @click="
+                (() => {
+                  const p = firstAccessiblePath(item);
+                  if (p) requestOpenPath(p);
+                })()
+              "
+            >
+              <AppIcon name="external-link" :size="13" /> {{ t("clipboard.openFile") }}
+            </AppButton>
+            <AppButton
+              v-if="item.kind === 'files'"
+              size="xs"
+              variant="ghost"
+              :disabled="isFilesItemMissing(item)"
+              :title="t('clipboard.revealFileTitle')"
+              @click="
+                (() => {
+                  const p = firstAccessiblePath(item);
+                  if (p) void handleRevealPath(p);
+                })()
+              "
+            >
+              <AppIcon name="folder-open" :size="13" /> {{ t("clipboard.revealFile") }}
             </AppButton>
             <AppButton
               v-if="item.kind === 'image' && item.fileRelPath"
@@ -385,6 +752,7 @@ async function togglePaused() {
               <AppIcon name="qrcode" :size="14" />
             </AppButton>
             <AppButton
+              v-if="item.kind !== 'files'"
               size="xs"
               variant="ghost"
               :title="t('clipboard.pinToScreen')"
@@ -393,6 +761,7 @@ async function togglePaused() {
               <AppIcon name="external-link" :size="14" />
             </AppButton>
             <AppButton
+              v-if="item.kind !== 'files'"
               size="xs"
               variant="ghost"
               :title="t('clipboard.toNoteTitle')"
@@ -401,7 +770,7 @@ async function togglePaused() {
               <AppIcon name="note" :size="14" />
             </AppButton>
             <AppButton
-              v-if="item.kind !== 'image' && item.contentText"
+              v-if="item.kind === 'text' && item.contentText"
               size="xs"
               variant="ghost"
               :title="t('clipboard.toReminderTitle')"
@@ -460,6 +829,34 @@ async function togglePaused() {
         >
           <AppIcon name="copy" :size="13" />
           <span>{{ t("clipboard.copyTitle") }}</span>
+        </button>
+        <button
+          v-if="ctxMenu.item.kind === 'files' && !isFilesItemMissing(ctxMenu.item)"
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="
+            runCtxAction((target) => {
+              const p = firstAccessiblePath(target);
+              if (p) requestOpenPath(p);
+            })
+          "
+        >
+          <AppIcon name="external-link" :size="13" />
+          <span>{{ t("clipboard.openFileTitle") }}</span>
+        </button>
+        <button
+          v-if="ctxMenu.item.kind === 'files' && !isFilesItemMissing(ctxMenu.item)"
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="
+            runCtxAction((target) => {
+              const p = firstAccessiblePath(target);
+              if (p) void handleRevealPath(p);
+            })
+          "
+        >
+          <AppIcon name="folder-open" :size="13" />
+          <span>{{ t("clipboard.revealFileTitle") }}</span>
         </button>
         <button
           v-if="ctxMenu.item.kind === 'image' && ctxMenu.item.fileRelPath"
@@ -540,5 +937,44 @@ async function togglePaused() {
         </button>
       </div>
     </Teleport>
+
+    <!-- Executable file confirmation dialog -->
+    <AppModal
+      :open="Boolean(pendingExecPath)"
+      :title="t('clipboard.execConfirmTitle')"
+      width-class="max-w-md"
+      @close="pendingExecPath = null"
+    >
+      <div class="flex items-start gap-3">
+        <div
+          class="w-9 h-9 rounded-lg bg-[var(--warning)]/15 text-[var(--warning)] flex items-center justify-center shrink-0"
+        >
+          <AppIcon name="alert-triangle" :size="18" />
+        </div>
+        <div class="min-w-0 space-y-2">
+          <div class="text-[12.5px] font-mono text-[var(--text-primary)] break-all">
+            {{ pendingExecPath }}
+          </div>
+          <p class="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+            {{ t("clipboard.execConfirmDesc") }}
+          </p>
+        </div>
+      </div>
+      <template #footer>
+        <AppButton size="sm" @click="pendingExecPath = null">
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton size="sm" @click="confirmExecReveal">
+          <AppIcon name="folder-open" :size="13" /> {{ t("clipboard.execConfirmReveal") }}
+        </AppButton>
+        <AppButton
+          size="sm"
+          class="!bg-[var(--warning)] !text-black !border-[var(--warning)] hover:opacity-90"
+          @click="confirmExecRun"
+        >
+          {{ t("clipboard.execConfirmRun") }}
+        </AppButton>
+      </template>
+    </AppModal>
   </div>
 </template>

@@ -250,6 +250,89 @@ fn open_folder_in_explorer(
     Err(format!("{}: {}", tr("路径不存在", "Path does not exist"), path.display()))
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalPathStatus {
+    path: String,
+    exists: bool,
+    is_dir: bool,
+    byte_size: u64,
+}
+
+fn normalize_local_path(state: &AppState, raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(tr("路径为空", "Path is empty").into());
+    }
+    let raw_path = PathBuf::from(trimmed);
+    if raw_path.is_absolute() {
+        #[cfg(windows)]
+        {
+            Ok(PathBuf::from(trimmed.replace('/', "\\")))
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(raw_path)
+        }
+    } else {
+        state.storage.read().resolve_media_path(trimmed)
+    }
+}
+
+#[tauri::command]
+fn inspect_local_paths(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+) -> Vec<LocalPathStatus> {
+    paths
+        .into_iter()
+        .map(|raw| {
+            let Ok(p) = normalize_local_path(&state, &raw) else {
+                return LocalPathStatus {
+                    path: raw,
+                    exists: false,
+                    is_dir: false,
+                    byte_size: 0,
+                };
+            };
+            match std::fs::metadata(&p) {
+                Ok(meta) => LocalPathStatus {
+                    path: raw,
+                    exists: true,
+                    is_dir: meta.is_dir(),
+                    byte_size: if meta.is_file() { meta.len() } else { 0 },
+                },
+                Err(_) => LocalPathStatus {
+                    path: raw,
+                    exists: false,
+                    is_dir: false,
+                    byte_size: 0,
+                },
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn open_local_path(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<(), String> {
+    let resolved = normalize_local_path(&state, &path)?;
+    if !resolved.exists() {
+        return Err(format!("{}: {}", tr("路径不存在", "Path does not exist"), resolved.display()));
+    }
+    let p_str = resolved.to_string_lossy();
+    #[cfg(windows)]
+    let clean = p_str.strip_prefix(r"\\?\").unwrap_or(&p_str).to_string();
+    #[cfg(not(windows))]
+    let clean = p_str.to_string();
+    app.opener()
+        .open_path(clean, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn save_media_file_to_path(
     app: AppHandle,
@@ -1056,6 +1139,8 @@ pub fn run() {
             set_data_root,
             get_storage_summary,
             open_folder_in_explorer,
+            inspect_local_paths,
+            open_local_path,
             save_media_file_to_path,
             clean_folder,
             list_temp_orphans,

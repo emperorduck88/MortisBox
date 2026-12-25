@@ -19,6 +19,14 @@ use uuid::Uuid;
 static LAST_IMAGE_HASH: AtomicU64 = AtomicU64::new(0);
 static LAST_TEXT_HASH: AtomicU64 = AtomicU64::new(0);
 static URL_POPUP_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Serializes all `arboard` clipboard accesses process-wide.
+/// On Windows, `clipboard-win` calls `OpenClipboard(NULL)`, which is NOT mutually exclusive across
+/// threads within the same process; concurrent `GetClipboardData` calls corrupt the heap (`0xc0000374`).
+static CLIPBOARD_LOCK: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+/// Coalesces rapid `WM_CLIPBOARDUPDATE` bursts onto a single background worker instead of spawning
+/// one concurrent blocking task per notification.
+static WATCHER_PENDING: AtomicBool = AtomicBool::new(false);
+static WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
 /// Tracks whether the current popup WebView has finished rendering its first frame and been revealed.
 /// Prevents a duplicate clipboard event from prematurely showing an unrendered window.
 static URL_POPUP_READY: AtomicBool = AtomicBool::new(false);
@@ -453,6 +461,7 @@ pub fn get_latest_clipboard_url(app: &AppHandle) -> Option<String> {
         Some(url_opt) => url_opt,
         None => {
             // Unobserved since startup: inspect current system clipboard text once
+            let _cb_guard = CLIPBOARD_LOCK.lock();
             Clipboard::new()
                 .ok()
                 .and_then(|mut cb| {
@@ -516,10 +525,41 @@ pub fn dismiss_clipboard_url_popup(app: AppHandle) {
 
 pub fn start_clipboard_watcher(app: AppHandle) {
     platform::start_clipboard_listener(app.clone(), move || {
-        // Offload clipboard reading off the Win32 WndProc thread so we never stall the system clipboard chain
+        // Offload clipboard reading off the Win32 WndProc thread and coalesce bursts onto a
+        // single worker so we never stall the system clipboard chain or race on the clipboard.
+        WATCHER_PENDING.store(true, Ordering::SeqCst);
+        if WATCHER_RUNNING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
         let app_clone = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        tauri::async_runtime::spawn_blocking(move || loop {
+            WATCHER_PENDING.store(false, Ordering::SeqCst);
+            // Brief settle delay: source apps on Windows may still hold the clipboard or emit
+            // several back-to-back updates for a single copy.
+            std::thread::sleep(Duration::from_millis(60));
+            if WATCHER_PENDING.swap(false, Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            WATCHER_PENDING.store(false, Ordering::SeqCst);
+
             handle_clipboard_change(&app_clone);
+
+            if WATCHER_PENDING.load(Ordering::SeqCst) {
+                continue;
+            }
+            WATCHER_RUNNING.store(false, Ordering::SeqCst);
+            // Re-check after clearing RUNNING to avoid missing an event that arrived in between.
+            if WATCHER_PENDING.load(Ordering::SeqCst)
+                && WATCHER_RUNNING
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                continue;
+            }
+            break;
         });
     });
 }
@@ -590,33 +630,31 @@ pub fn handle_clipboard_change(app: &AppHandle) {
         }
     }
 
-    // Brief settle delay & retry: source apps on Windows may still hold OpenClipboard for ~20-80ms after WM_CLIPBOARDUPDATE
-    std::thread::sleep(Duration::from_millis(40));
-
     let now = Utc::now().timestamp_millis();
 
     for attempt in 0..4 {
-        let Ok(mut cb) = Clipboard::new() else {
+        let Some((img_opt, text_opt, files_opt)) = ({
+            let _cb_guard = CLIPBOARD_LOCK.lock();
+            Clipboard::new().ok().map(|mut cb| {
+                let img_opt = cb.get_image().ok();
+                let text_opt = cb.get_text().ok().filter(|t| !t.trim().is_empty());
+                let files_opt = cb
+                    .get()
+                    .file_list()
+                    .ok()
+                    .map(|list| {
+                        list.into_iter()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<String>>()
+                    })
+                    .filter(|v| !v.is_empty());
+                (img_opt, text_opt, files_opt)
+            })
+        }) else {
             std::thread::sleep(Duration::from_millis(45));
             continue;
         };
-
-        let img_opt = cb.get_image().ok();
-        let text_opt = cb
-            .get_text()
-            .ok()
-            .filter(|t| !t.trim().is_empty());
-        let files_opt = cb
-            .get()
-            .file_list()
-            .ok()
-            .map(|list| {
-                list.into_iter()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<String>>()
-            })
-            .filter(|v| !v.is_empty());
 
         // Prioritize image whenever clipboard holds a bitmap/PNG (WeChat/QQ/Chrome/Snipaste/MortisBox often also set CF_HDROP or URL text alongside image!).
         // Exception: Excel/Word/WPS copying cells/paragraphs also attaches a preview DIB; keep those as text.
@@ -810,6 +848,7 @@ pub fn list_clipboard_items(
 
 pub fn write_rgba_to_clipboard(img: image::RgbaImage) -> Result<(), String> {
     let (w, h) = img.dimensions();
+    let _cb_guard = CLIPBOARD_LOCK.lock();
     let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
     cb.set_image(ImageData {
         width: w as usize,
@@ -839,7 +878,6 @@ pub fn copy_clipboard_item(state: tauri::State<'_, AppState>, id: String) -> Res
             let img = image::open(&abs).map_err(|e| e.to_string())?.to_rgba8();
             write_rgba_to_clipboard(img)?;
         } else if item.kind == "files" {
-            let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
             let paths: Vec<PathBuf> = item
                 .content_text
                 .lines()
@@ -848,12 +886,15 @@ pub fn copy_clipboard_item(state: tauri::State<'_, AppState>, id: String) -> Res
                 .map(PathBuf::from)
                 .filter(|p| p.exists())
                 .collect();
+            let _cb_guard = CLIPBOARD_LOCK.lock();
+            let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
             if !paths.is_empty() {
                 cb.set().file_list(&paths).map_err(|e| e.to_string())?;
             } else {
                 cb.set_text(item.content_text).map_err(|e| e.to_string())?;
             }
         } else {
+            let _cb_guard = CLIPBOARD_LOCK.lock();
             let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
             cb.set_text(item.content_text).map_err(|e| e.to_string())?;
         }
