@@ -247,6 +247,8 @@ pub struct ProxySettings {
     pub custom_upstream: String,
     #[serde(default)]
     pub show_process_name: bool,
+    #[serde(default = "default_true")]
+    pub lan_device_popup_enabled: bool,
 }
 
 impl Default for ProxySettings {
@@ -264,6 +266,7 @@ impl Default for ProxySettings {
             upstream_mode: default_upstream_mode(),
             custom_upstream: String::new(),
             show_process_name: false,
+            lan_device_popup_enabled: true,
         }
     }
 }
@@ -1229,6 +1232,46 @@ pub struct ProxyReplayRequest {
 pub struct RunningAppInfo {
     pub name: String,
     pub seen_in_proxy: bool,
+    #[serde(default)]
+    pub device_label: Option<String>,
+    #[serde(default)]
+    pub device_kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyLanDeviceInfo {
+    pub ip: String,
+    /// Matches existing clientApp filter format: "LAN (<ip>)"
+    pub client_app: String,
+    /// "phone" | "tablet" | "desktop" | "unknown"
+    pub device_kind: String,
+    /// Raw compact device label from headers (no built-in model dictionary), e.g. "iPhone", "iPad", "Android · V2309A", "Windows", "macOS", "Linux"
+    pub device_label: String,
+    pub model: String,
+    pub os: String,
+    /// 0=unknown/CONNECT, 1=coarse, 2=platform/device, 3=platform/device+model
+    pub confidence: u8,
+    /// "connect" | "ua" | "client_hints" | "cert_portal"
+    pub source: String,
+    pub first_seen_at: i64,
+    pub last_target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyLanPopupState {
+    pub devices: Vec<ProxyLanDeviceInfo>,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyNavigatePayload {
+    /// "traffic" | "filters"
+    pub sub_view: String,
+    #[serde(default)]
+    pub highlight_apps: Vec<String>,
 }
 
 #[cfg(test)]

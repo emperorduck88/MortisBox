@@ -79,6 +79,28 @@ pub fn show_main_window_and_navigate(app: &AppHandle, tab: &str) {
     });
 }
 
+pub fn show_main_window_and_navigate_proxy(
+    app: &AppHandle,
+    payload: crate::models::ProxyNavigatePayload,
+) {
+    if let Some(st) = app.try_state::<AppState>() {
+        *st.pending_proxy_nav.lock() = Some(payload.clone());
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        platform::focus_window(&win);
+        let _ = app.emit("proxy-navigate", &payload);
+        return;
+    }
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if build_main_window(&app_c).is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+            let _ = app_c.emit("navigate-tab", "proxy");
+            let _ = app_c.emit("proxy-navigate", &payload);
+        }
+    });
+}
+
 pub fn open_qrcode_in_main_window(app: &AppHandle, url: Option<String>) {
     if let Some(win) = app.get_webview_window("main") {
         platform::focus_window(&win);
@@ -862,6 +884,7 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
 
 fn cleanup_on_exit(app: &AppHandle) {
     modules::recorder::close_region_frame_window(app);
+    modules::proxy::lan::close_proxy_lan_popup(app);
     platform::shutdown_deskpin();
     platform::stop_system_wake_listener();
     platform::stop_clipboard_listener();
@@ -1169,6 +1192,13 @@ pub fn run() {
             modules::proxy::proxy_get_fault_config,
             modules::proxy::proxy_save_fault_config,
             modules::proxy::proxy_list_running_apps,
+            modules::proxy::lan::proxy_get_lan_popup_state,
+            modules::proxy::lan::proxy_present_lan_popup,
+            modules::proxy::lan::proxy_dismiss_lan_popup,
+            modules::proxy::lan::proxy_lan_popup_only_devices,
+            modules::proxy::lan::proxy_lan_popup_open_filters,
+            modules::proxy::lan::proxy_list_lan_devices,
+            modules::proxy::lan::proxy_take_pending_nav,
             // Local MCP Server
             modules::mcp::mcp_get_status,
             modules::mcp::mcp_regenerate_token,

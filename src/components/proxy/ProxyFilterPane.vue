@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { api } from "@/api/tauri";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { api, safeListen } from "@/api/tauri";
 import { useI18n } from "@/i18n";
-import type { ProxyFilterConfig, ProxyListMode, RunningAppInfo } from "@/types/models";
+import type { ProxyFilterConfig, ProxyLanDeviceInfo, ProxyListMode, RunningAppInfo } from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppSwitch from "@/components/ui/AppSwitch.vue";
 
 const props = defineProps<{
   config: ProxyFilterConfig;
+  highlightApps?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -22,6 +23,10 @@ const urlInput = ref("");
 const fullCapInput = ref("");
 const runningApps = ref<RunningAppInfo[]>([]);
 const appSearch = ref("");
+const appCardRef = ref<HTMLElement | null>(null);
+const activeHighlights = ref<Set<string>>(new Set());
+let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+let unlistenLanDevice: (() => void) | null = null;
 
 const NOISE_URL_PRESETS = [
   "*.google-analytics.com",
@@ -34,7 +39,11 @@ const NOISE_URL_PRESETS = [
 const filteredRunningApps = computed(() => {
   const q = appSearch.value.trim().toLowerCase();
   const list = q
-    ? runningApps.value.filter((a) => a.name.toLowerCase().includes(q))
+    ? runningApps.value.filter(
+        (a) =>
+          a.name.toLowerCase().includes(q) ||
+          (a.deviceLabel || "").toLowerCase().includes(q)
+      )
     : runningApps.value;
   return list.slice(0, 60);
 });
@@ -47,8 +56,66 @@ async function refreshApps() {
   }
 }
 
-onMounted(() => {
+function isHighlighted(name: string): boolean {
+  return activeHighlights.value.has(name.toLowerCase());
+}
+
+function applyHighlights(names?: string[]) {
+  if (!names || names.length === 0) return;
+  activeHighlights.value = new Set(names.map((n) => n.toLowerCase()));
+  if (highlightTimer) clearTimeout(highlightTimer);
+  highlightTimer = setTimeout(() => {
+    activeHighlights.value = new Set();
+    highlightTimer = null;
+  }, 4500);
+  void refreshApps().then(() =>
+    nextTick(() => {
+      appCardRef.value?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    })
+  );
+}
+
+watch(
+  () => props.highlightApps,
+  (apps) => {
+    if (apps && apps.length > 0) {
+      applyHighlights(apps);
+    }
+  },
+  { immediate: true }
+);
+
+onMounted(async () => {
   void refreshApps();
+  unlistenLanDevice = await safeListen<ProxyLanDeviceInfo>(
+    "proxy-lan-device-updated",
+    (dev) => {
+      if (!dev) return;
+      const idx = runningApps.value.findIndex(
+        (a) => a.name.toLowerCase() === dev.clientApp.toLowerCase()
+      );
+      if (idx >= 0) {
+        runningApps.value[idx] = {
+          ...runningApps.value[idx],
+          seenInProxy: true,
+          deviceLabel: dev.deviceLabel || null,
+          deviceKind: dev.deviceKind || null,
+        };
+      } else {
+        runningApps.value.unshift({
+          name: dev.clientApp,
+          seenInProxy: true,
+          deviceLabel: dev.deviceLabel || null,
+          deviceKind: dev.deviceKind || null,
+        });
+      }
+    }
+  );
+});
+
+onBeforeUnmount(() => {
+  unlistenLanDevice?.();
+  if (highlightTimer) clearTimeout(highlightTimer);
 });
 
 function cloneCfg(): ProxyFilterConfig {
@@ -169,7 +236,11 @@ function toggleBool(key: "builtinPassthroughEnabled" | "rulesOverrideFilter", va
     </div>
 
     <!-- App Allow/Block List -->
-    <div class="panel-card p-3.5 space-y-3">
+    <div
+      ref="appCardRef"
+      class="panel-card p-3.5 space-y-3 transition-shadow"
+      :class="activeHighlights.size > 0 && 'ring-2 ring-[var(--accent)]/60'"
+    >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div class="text-[14px] font-semibold">{{ t("proxy.appFilterTitle") }}</div>
@@ -244,16 +315,17 @@ function toggleBool(key: "builtinPassthroughEnabled" | "rulesOverrideFilter", va
             :key="a.name"
             type="button"
             class="px-2 py-0.5 rounded-md text-[11.5px] font-mono border cursor-pointer transition-colors"
-            :class="
+            :class="[
               props.config.appList.some((x) => x.toLowerCase() === a.name.toLowerCase())
                 ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
                 : a.seenInProxy
                 ? 'bg-[var(--success)]/12 text-[var(--success)] border-[var(--success)]/30 hover:bg-[var(--bg-hover)]'
-                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
-            "
+                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]',
+              isHighlighted(a.name) && 'ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-elevated)]',
+            ]"
             @click="toggleAppInList(a.name)"
           >
-            {{ a.seenInProxy ? "● " : "" }}{{ a.name }}
+            {{ a.seenInProxy ? "● " : "" }}{{ a.name }}<span v-if="a.deviceLabel" class="opacity-80 font-sans"> · {{ a.deviceLabel }}</span>
           </button>
         </div>
       </div>

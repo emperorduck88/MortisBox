@@ -1,6 +1,6 @@
 use crate::models::{
-    AppSettings, CaptureSessionPayload, ClipboardUrlPopupState, RecordingDraft, RecordingState,
-    UpdateStatus,
+    AppSettings, CaptureSessionPayload, ClipboardUrlPopupState, ProxyLanPopupState,
+    ProxyNavigatePayload, RecordingDraft, RecordingState, UpdateStatus,
 };
 use crate::platform::{ActiveRecorderHandle, ScrollReverserHandle};
 use crate::storage::db::Database;
@@ -58,6 +58,10 @@ pub struct AppState {
     pub latest_clipboard_url: Mutex<Option<Option<String>>>,
     /// Active payload for the bottom-right clipboard URL quick-open popup
     pub url_popup_state: Mutex<Option<ClipboardUrlPopupState>>,
+    /// Active payload for the persistent bottom-right external LAN device popup
+    pub lan_popup_state: Mutex<Option<ProxyLanPopupState>>,
+    /// Pending navigation directive when waking/rebuilding the main window into ProxyView
+    pub pending_proxy_nav: Mutex<Option<ProxyNavigatePayload>>,
     /// Cached application version / update check state across window rebuilds
     pub update_status: Mutex<UpdateStatus>,
     /// Release tag whose sidebar red-dot badge has already been dismissed in this session
@@ -97,6 +101,8 @@ impl AppState {
             reminder_notify: Arc::new(tokio::sync::Notify::new()),
             latest_clipboard_url: Mutex::new(None),
             url_popup_state: Mutex::new(None),
+            lan_popup_state: Mutex::new(None),
+            pending_proxy_nav: Mutex::new(None),
             update_status: Mutex::new(crate::modules::updater::default_update_status()),
             update_badge_dismissed_tag: Mutex::new(None),
             proxy: Mutex::new(None),

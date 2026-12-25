@@ -2,6 +2,7 @@ pub mod ca;
 pub mod fault;
 pub mod filter;
 pub mod guard;
+pub mod lan;
 pub mod rules;
 pub mod server;
 pub mod store;
@@ -21,7 +22,7 @@ use crate::modules::proxy::store::{cleanup_proxy_temp_dir, ExchangeStore};
 use crate::platform::{self, SystemProxySnapshot};
 use crate::state::{tr, AppState};
 use parking_lot::{Mutex, RwLock};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -132,6 +133,7 @@ pub fn on_temp_dir_cleaned(state: &AppState) {
 /// Called when AppSettings are updated.
 pub fn sync_settings(app: &AppHandle, state: &AppState, enabled: bool, cfg: &ProxySettings) {
     if !enabled {
+        lan::close_proxy_lan_popup(app);
         let was_running = state.proxy.lock().is_some();
         shutdown_proxy_runtime(state);
         if was_running {
@@ -285,6 +287,8 @@ pub async fn replay_request_internal(
                 upstream_url: RwLock::new(eff),
                 clients: RwLock::new(clients),
                 pending_emit: Mutex::new(Vec::new()),
+                seen_lan_ips: Mutex::new(HashSet::new()),
+                lan_devices: Mutex::new(HashMap::new()),
             });
             *guard = Some(ProxyRuntime {
                 ctx: ctx.clone(),
@@ -428,7 +432,7 @@ pub async fn start_proxy_internal(
     }
 
     // Stop any previous listener cleanly before starting on new port/bind
-    let (prev_store_items, was_paused) = {
+    let (prev_store_items, prev_lan_devices, was_paused) = {
         let backup_path = state.storage.read().proxy_sysproxy_backup_path();
         let mut guard = state.proxy.lock();
         if let Some(mut old) = guard.take() {
@@ -444,9 +448,10 @@ pub async fn start_proxy_internal(
                 );
             }
             let items = std::mem::take(&mut old.ctx.store.lock().items);
-            (items, paused)
+            let devices = std::mem::take(&mut *old.ctx.lan_devices.lock());
+            (items, devices, paused)
         } else {
-            (std::collections::VecDeque::new(), false)
+            (std::collections::VecDeque::new(), HashMap::new(), false)
         }
     };
 
@@ -515,6 +520,9 @@ pub async fn start_proxy_internal(
         upstream_url: RwLock::new(effective_upstream),
         clients: RwLock::new(clients),
         pending_emit: Mutex::new(Vec::new()),
+        // Fresh per start -> stop notification cycle
+        seen_lan_ips: Mutex::new(HashSet::new()),
+        lan_devices: Mutex::new(prev_lan_devices),
     });
 
     let bind_ip = if proxy_cfg.allow_lan {
@@ -558,12 +566,15 @@ pub async fn start_proxy_internal(
 
 pub fn stop_proxy_internal(app: &AppHandle, state: &AppState) -> ProxyStatus {
     let backup_path = state.storage.read().proxy_sysproxy_backup_path();
+    lan::close_proxy_lan_popup(app);
     {
         let mut guard = state.proxy.lock();
         if let Some(rt) = guard.as_mut() {
             if let Some(mut srv) = rt.server.take() {
                 srv.stop();
             }
+            // Reset per start -> stop external LAN popup dedup set
+            rt.ctx.seen_lan_ips.lock().clear();
             if rt.system_proxy_enabled {
                 let _ = restore_from_snapshot_or_disk(
                     rt.original_sysproxy.as_ref(),
@@ -871,22 +882,43 @@ pub fn delete_rule_group_internal(
 }
 
 pub fn list_running_apps_internal(state: &AppState) -> Vec<RunningAppInfo> {
-    let mut map: BTreeMap<String, bool> = BTreeMap::new();
+    let mut map: BTreeMap<String, RunningAppInfo> = BTreeMap::new();
     for name in platform::list_running_app_names() {
-        map.entry(name).or_insert(false);
+        map.entry(name.clone()).or_insert(RunningAppInfo {
+            name,
+            seen_in_proxy: false,
+            device_label: None,
+            device_kind: None,
+        });
     }
     if let Some(rt) = state.proxy.lock().as_ref() {
         for seen in &rt.ctx.store.lock().seen_apps {
-            map.insert(seen.clone(), true);
+            let entry = map.entry(seen.clone()).or_insert(RunningAppInfo {
+                name: seen.clone(),
+                seen_in_proxy: true,
+                device_label: None,
+                device_kind: None,
+            });
+            entry.seen_in_proxy = true;
+        }
+        // Merge passively tracked external LAN devices even if HTTPS CONNECT was passthrough
+        for dev in rt.ctx.lan_devices.lock().values() {
+            let label = (!dev.device_label.is_empty()).then(|| dev.device_label.clone());
+            let kind = (!dev.device_kind.is_empty()).then(|| dev.device_kind.clone());
+            let entry = map
+                .entry(dev.client_app.clone())
+                .or_insert(RunningAppInfo {
+                    name: dev.client_app.clone(),
+                    seen_in_proxy: true,
+                    device_label: label.clone(),
+                    device_kind: kind.clone(),
+                });
+            entry.seen_in_proxy = true;
+            entry.device_label = label;
+            entry.device_kind = kind;
         }
     }
-    let mut list: Vec<RunningAppInfo> = map
-        .into_iter()
-        .map(|(name, seen_in_proxy)| RunningAppInfo {
-            name,
-            seen_in_proxy,
-        })
-        .collect();
+    let mut list: Vec<RunningAppInfo> = map.into_values().collect();
     list.sort_by(|a, b| {
         b.seen_in_proxy
             .cmp(&a.seen_in_proxy)

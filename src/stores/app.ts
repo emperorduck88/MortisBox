@@ -4,6 +4,7 @@ import { api, isTauriEnv, safeListen } from "@/api/tauri";
 import { setLocale } from "@/i18n";
 import type {
   AppSettings,
+  ProxyNavigatePayload,
   ProxyStatus,
   RecordingState,
   StorageInitStatus,
@@ -118,6 +119,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     upstreamMode: "auto",
     customUpstream: "",
     showProcessName: false,
+    lanDevicePopupEnabled: true,
   },
   mcp: {
     enabled: false,
@@ -156,6 +158,8 @@ export const useAppStore = defineStore("app", () => {
   const qrReturnTab = ref<NavTab | null>(null);
   const proxySelectedId = ref<string | null>(null);
   const proxyRunning = ref(false);
+  const pendingProxyNav = ref<ProxyNavigatePayload | null>(null);
+  const pendingProxyNavSeq = ref(0);
   const settings = ref<AppSettings>(cloneSettings(DEFAULT_SETTINGS));
   const storageInit = ref<StorageInitStatus | null>(null);
   const tempOrphans = ref<TempOrphanItem[]>([]);
@@ -274,6 +278,9 @@ export const useAppStore = defineStore("app", () => {
       if (typeof loadedSettings.proxy.showProcessName !== "boolean") {
         loadedSettings.proxy.showProcessName = false;
       }
+      if (typeof loadedSettings.proxy.lanDevicePopupEnabled !== "boolean") {
+        loadedSettings.proxy.lanDevicePopupEnabled = true;
+      }
       if (!loadedSettings.mcp) {
         loadedSettings.mcp = cloneSettings(DEFAULT_SETTINGS).mcp;
       }
@@ -338,6 +345,9 @@ export const useAppStore = defineStore("app", () => {
       if (typeof updated.proxy.showProcessName !== "boolean") {
         updated.proxy.showProcessName = false;
       }
+      if (typeof updated.proxy.lanDevicePopupEnabled !== "boolean") {
+        updated.proxy.lanDevicePopupEnabled = true;
+      }
       if (!updated.mcp) {
         updated.mcp = cloneSettings(DEFAULT_SETTINGS).mcp;
       }
@@ -368,6 +378,14 @@ export const useAppStore = defineStore("app", () => {
     });
     await safeListen<NavTab>("navigate-tab", (tab) => {
       activeTab.value = tab;
+    });
+    await safeListen<ProxyNavigatePayload>("proxy-navigate", (payload) => {
+      if (!settings.value.modules.proxy) return;
+      if (payload) {
+        pendingProxyNav.value = payload;
+        pendingProxyNavSeq.value += 1;
+      }
+      activeTab.value = "proxy";
     });
     await safeListen<string>("open-note", (noteId) => {
       pendingNoteId.value = noteId;
@@ -500,6 +518,8 @@ export const useAppStore = defineStore("app", () => {
     qrReturnTab,
     proxySelectedId,
     proxyRunning,
+    pendingProxyNav,
+    pendingProxyNavSeq,
     settings,
     storageInit,
     tempOrphans,

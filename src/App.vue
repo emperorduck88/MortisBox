@@ -12,6 +12,7 @@ import RegionFrameWindow from "@/windows/RegionFrameWindow.vue";
 import MediaEditorWindow from "@/windows/MediaEditorWindow.vue";
 import ReminderAlertWindow from "@/windows/ReminderAlertWindow.vue";
 import ClipboardUrlPopup from "@/windows/ClipboardUrlPopup.vue";
+import ProxyLanPopup from "@/windows/ProxyLanPopup.vue";
 
 const params = new URLSearchParams(window.location.search);
 const windowType = computed(() => params.get("window") || "main");
@@ -91,7 +92,7 @@ onMounted(async () => {
   window.addEventListener("keydown", blockBrowserShortcuts, { capture: true });
   window.addEventListener("contextmenu", blockDefaultContextMenu);
   // Keep auxiliary windows synced with language (and Dark B / Light D theme where applicable)
-  const isThemedAux = ["recorder-bar", "editor", "reminder-alert", "clipboard-url-popup"].includes(windowType.value);
+  const isThemedAux = ["recorder-bar", "editor", "reminder-alert", "clipboard-url-popup", "proxy-lan-popup"].includes(windowType.value);
   const needsAuxSettings = isThemedAux || ["capture", "pin"].includes(windowType.value);
   if (needsAuxSettings) {
     if (isThemedAux) {
@@ -136,6 +137,7 @@ onBeforeUnmount(() => {
     :description="reminderDesc"
   />
   <ClipboardUrlPopup v-else-if="windowType === 'clipboard-url-popup'" />
+  <ProxyLanPopup v-else-if="windowType === 'proxy-lan-popup'" />
   <MainWindow v-else />
 
   <AppToast />

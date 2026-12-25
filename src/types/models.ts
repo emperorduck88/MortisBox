@@ -90,6 +90,7 @@ export interface ProxySettings {
   upstreamMode: ProxyUpstreamMode;
   customUpstream: string;
   showProcessName: boolean;
+  lanDevicePopupEnabled: boolean;
 }
 
 export interface McpToolGroups {
@@ -699,6 +700,33 @@ export interface ProxyReplayRequest {
 export interface RunningAppInfo {
   name: string;
   seenInProxy: boolean;
+  deviceLabel?: string | null;
+  deviceKind?: string | null;
+}
+
+export type ProxyLanDeviceKind = "phone" | "tablet" | "desktop" | "unknown";
+
+export interface ProxyLanDeviceInfo {
+  ip: string;
+  clientApp: string;
+  deviceKind: ProxyLanDeviceKind;
+  deviceLabel: string;
+  model: string;
+  os: string;
+  confidence: number;
+  source: string;
+  firstSeenAt: number;
+  lastTarget: string;
+}
+
+export interface ProxyLanPopupState {
+  devices: ProxyLanDeviceInfo[];
+  seq: number;
+}
+
+export interface ProxyNavigatePayload {
+  subView: "traffic" | "filters";
+  highlightApps: string[];
 }
 
 export interface ImageEditSource {

@@ -1,6 +1,6 @@
 use crate::models::{
     ProxyExchangeSummary, ProxyFaultConfig, ProxyFilterConfig, ProxyHeaderEntry,
-    ProxyReplayRequest, ProxyRewriteDiff, ProxySettings,
+    ProxyLanDeviceInfo, ProxyReplayRequest, ProxyRewriteDiff, ProxySettings,
 };
 use crate::modules::proxy::ca::CertificateAuthority;
 use crate::modules::proxy::fault::{
@@ -9,6 +9,7 @@ use crate::modules::proxy::fault::{
 use crate::modules::proxy::filter::{
     should_force_full_capture, should_mitm_connect, should_record_exchange,
 };
+use crate::modules::proxy::lan;
 use crate::modules::proxy::rules::{apply_response_rewrites, CompiledRuleSet};
 use crate::modules::proxy::store::{
     is_streaming_media_type, ExchangeStore, StoredBody, StoredExchange,
@@ -23,6 +24,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use parking_lot::{Mutex, RwLock};
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -54,6 +56,10 @@ pub struct ProxySharedContext {
     pub upstream_url: RwLock<Option<String>>,
     pub clients: RwLock<(reqwest::Client, reqwest::Client)>,
     pub pending_emit: Mutex<Vec<ProxyExchangeSummary>>,
+    /// External client IPs already notified during the current start -> stop cycle
+    pub seen_lan_ips: Mutex<HashSet<String>>,
+    /// Passively enriched external LAN device metadata (`ip -> ProxyLanDeviceInfo`)
+    pub lan_devices: Mutex<HashMap<String, ProxyLanDeviceInfo>>,
 }
 
 impl ProxySharedContext {
@@ -198,7 +204,12 @@ async fn handle_tcp_connection(
 ) {
     let port = ctx.port;
     let local_ip = stream.local_addr().ok().map(|a| a.ip());
-    let client_ip = peer_addr.ip().to_string();
+    let peer_canonical = canonical_ip(peer_addr.ip());
+    let client_ip = peer_canonical.to_string();
+    let is_external = lan::is_external_lan_ip(peer_canonical, local_ip, ctx.lan_ip);
+    if is_external {
+        lan::on_external_connection(&ctx, &client_ip);
+    }
     let client_app = tokio::task::spawn_blocking(move || {
         crate::platform::lookup_client_app_by_peer(peer_addr, port)
     })
@@ -450,6 +461,14 @@ async fn handle_connect(
     let (host, port) = split_host_port(&authority, 443);
     if is_self_target(&host, port, ctx.port, local_ip, ctx.lan_ip) {
         return plain_response(StatusCode::BAD_GATEWAY, "Proxy loop prevented");
+    }
+
+    if client_ip
+        .parse::<IpAddr>()
+        .map(|ip| lan::is_external_lan_ip(ip, local_ip, ctx.lan_ip))
+        .unwrap_or(false)
+    {
+        lan::on_external_connect_target(&ctx, &client_ip, &host, port);
     }
 
     let decrypt_https = ctx.settings.read().decrypt_https;
@@ -790,6 +809,11 @@ async fn handle_http_request(
     client_ip: String,
     local_ip: Option<IpAddr>,
 ) -> Response<ProxyBoxBody> {
+    let is_external_lan = client_ip
+        .parse::<IpAddr>()
+        .map(|ip| lan::is_external_lan_ip(ip, local_ip, ctx.lan_ip))
+        .unwrap_or(false);
+
     if is_cert_portal_request(
         &req,
         scheme,
@@ -798,6 +822,10 @@ async fn handle_http_request(
         local_ip,
         ctx.lan_ip,
     ) {
+        if is_external_lan {
+            let target_hint = format!("GET {}", req.uri().path());
+            lan::on_external_http_headers(&ctx, &client_ip, req.headers(), true, &target_hint);
+        }
         return serve_cert_portal(&ctx, req.uri().path());
     }
 
@@ -805,6 +833,10 @@ async fn handle_http_request(
     let timer = Instant::now();
     let method = req.method().as_str().to_string();
     let original_url = build_full_url(&req, scheme, connect_authority.as_deref());
+    if is_external_lan {
+        let target_hint = format!("{method} {original_url}");
+        lan::on_external_http_headers(&ctx, &client_ip, req.headers(), false, &target_hint);
+    }
     let original_req_headers = headers_to_entries(req.headers());
     let (orig_host, orig_path) = extract_host_and_path(&original_url);
 

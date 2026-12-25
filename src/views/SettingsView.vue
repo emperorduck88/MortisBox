@@ -1105,6 +1105,17 @@ function updateActiveSectionOnScroll() {
         />
       </div>
 
+      <div class="flex items-center justify-between gap-4 pt-2 border-t border-[var(--border-subtle)]">
+        <div>
+          <div class="text-[14px] font-medium">{{ t("settings.proxyLanDevicePopup") }}</div>
+          <div class="text-[12.5px] text-[var(--text-muted)]">{{ t("settings.proxyLanDevicePopupDesc") }}</div>
+        </div>
+        <AppSwitch
+          v-model="appStore.settings.proxy.lanDevicePopupEnabled"
+          @update:model-value="commitSettings"
+        />
+      </div>
+
       <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
         <div>
           <div class="text-[14px] font-medium">{{ t("settings.proxyUpstream") }}</div>

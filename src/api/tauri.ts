@@ -22,6 +22,9 @@ import type {
   ProxyExchangeSummary,
   ProxyFaultConfig,
   ProxyFilterConfig,
+  ProxyLanDeviceInfo,
+  ProxyLanPopupState,
+  ProxyNavigatePayload,
   ProxyReplayRequest,
   ProxyRule,
   ProxyRuleGroup,
@@ -487,6 +490,20 @@ export const api = {
     safeInvoke<ProxyFaultConfig>("proxy_save_fault_config", { config }),
   proxyListRunningApps: () =>
     safeInvoke<RunningAppInfo[]>("proxy_list_running_apps"),
+  proxyGetLanPopupState: () =>
+    safeInvoke<ProxyLanPopupState | null>("proxy_get_lan_popup_state"),
+  proxyPresentLanPopup: () =>
+    safeInvoke<void>("proxy_present_lan_popup"),
+  proxyDismissLanPopup: () =>
+    safeInvoke<void>("proxy_dismiss_lan_popup"),
+  proxyLanPopupOnlyDevices: (ips: string[]) =>
+    safeInvoke<ProxyFilterConfig>("proxy_lan_popup_only_devices", { ips }),
+  proxyLanPopupOpenFilters: (ips: string[]) =>
+    safeInvoke<void>("proxy_lan_popup_open_filters", { ips }),
+  proxyListLanDevices: () =>
+    safeInvoke<ProxyLanDeviceInfo[]>("proxy_list_lan_devices"),
+  proxyTakePendingNav: () =>
+    safeInvoke<ProxyNavigatePayload | null>("proxy_take_pending_nav"),
 
   // Local MCP Server
   mcpGetStatus: () => safeInvoke<McpStatus>("mcp_get_status"),

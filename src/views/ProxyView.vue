@@ -26,6 +26,8 @@ import type {
   ProxyExchangeSummary,
   ProxyFaultConfig,
   ProxyFilterConfig,
+  ProxyLanDeviceInfo,
+  ProxyNavigatePayload,
   ProxyReplayRequest,
   ProxyRule,
   ProxyRuleGroup,
@@ -143,6 +145,41 @@ const hasActiveFilter = computed(
     (filterConfig.value.appMode !== "all" && filterConfig.value.appList.length > 0) ||
     (filterConfig.value.urlMode !== "all" && filterConfig.value.urlList.length > 0)
 );
+const activeWhitelistApps = computed(() =>
+  filterConfig.value.appMode === "whitelist" ? filterConfig.value.appList : []
+);
+const lanDevicesByIp = ref<Record<string, ProxyLanDeviceInfo>>({});
+const filterHighlightApps = ref<string[]>([]);
+
+function formatClientAppLabel(clientApp: string, clientIp?: string): string {
+  const dev = clientIp ? lanDevicesByIp.value[clientIp] : undefined;
+  if (dev?.deviceLabel) {
+    return `${clientApp} · ${dev.deviceLabel}`;
+  }
+  return clientApp;
+}
+
+async function restoreAllAppsFilter() {
+  const next: ProxyFilterConfig = JSON.parse(JSON.stringify(filterConfig.value));
+  next.appMode = "all";
+  next.appList = [];
+  await handleSaveFilterConfig(next);
+}
+
+function consumeProxyNav(payload: ProxyNavigatePayload | null) {
+  if (!payload) return;
+  subView.value = payload.subView === "filters" ? "filters" : "traffic";
+  if (payload.subView === "filters" && payload.highlightApps?.length) {
+    filterHighlightApps.value = [...payload.highlightApps];
+  } else {
+    filterHighlightApps.value = [];
+  }
+  if (payload.subView === "traffic") {
+    void api.proxyGetFilterConfig().then((cfg) => {
+      if (cfg) filterConfig.value = cfg;
+    }).catch(() => {});
+  }
+}
 
 // Global Delay / Fault Injection
 const faultConfig = ref<ProxyFaultConfig>(createDefaultGlobalFault());
@@ -196,6 +233,7 @@ let unlistenFault: (() => void) | null = null;
 let unlistenRules: (() => void) | null = null;
 let unlistenCleared: (() => void) | null = null;
 let unlistenFilter: (() => void) | null = null;
+let unlistenLanDevice: (() => void) | null = null;
 
 function triggerFlashForBatch(batch: ProxyExchangeSummary[]) {
   const nextIds = new Set(flashingIds.value);
@@ -669,13 +707,14 @@ function editProxyImage(payload: ProxyBodyPayload | undefined) {
 
 async function refreshAllMeta() {
   try {
-    const [st, list, groups, allRules, fCfg, faultCfg] = await Promise.all([
+    const [st, list, groups, allRules, fCfg, faultCfg, lanDevs] = await Promise.all([
       api.proxyGetStatus(),
       api.proxyListExchanges(),
       api.proxyListRuleGroups(),
       api.proxyListRules(),
       api.proxyGetFilterConfig(),
       api.proxyGetFaultConfig(),
+      api.proxyListLanDevices(),
     ]);
     status.value = st;
     portText.value = String(st.port);
@@ -687,6 +726,11 @@ async function refreshAllMeta() {
     rules.value = allRules;
     filterConfig.value = fCfg;
     faultConfig.value = faultCfg;
+    const map: Record<string, ProxyLanDeviceInfo> = {};
+    for (const d of lanDevs || []) {
+      map[d.ip] = d;
+    }
+    lanDevicesByIp.value = map;
     // Restore previously selected exchange when returning from another tab (e.g. QR Code)
     if (
       appStore.proxySelectedId &&
@@ -1288,8 +1332,33 @@ watch(subView, (v) => {
   }
 });
 
+watch(
+  () => appStore.pendingProxyNavSeq,
+  () => {
+    if (appStore.pendingProxyNav) {
+      const payload = appStore.pendingProxyNav;
+      appStore.pendingProxyNav = null;
+      consumeProxyNav(payload);
+    }
+  }
+);
+
 onMounted(async () => {
   await refreshAllMeta();
+
+  // Consume any pending navigation set before MainWindow/ProxyView mounted (e.g. cold rebuild from tray)
+  if (appStore.pendingProxyNav) {
+    const payload = appStore.pendingProxyNav;
+    appStore.pendingProxyNav = null;
+    consumeProxyNav(payload);
+  } else {
+    try {
+      const backendNav = await api.proxyTakePendingNav();
+      if (backendNav) consumeProxyNav(backendNav);
+    } catch {
+      // ignore in browser preview
+    }
+  }
 
   unlistenBatch = await safeListen<ProxyExchangeSummary[]>(
     "proxy-exchanges-batch",
@@ -1384,6 +1453,18 @@ onMounted(async () => {
     if (cfg) filterConfig.value = cfg;
   });
 
+  unlistenLanDevice = await safeListen<ProxyLanDeviceInfo>(
+    "proxy-lan-device-updated",
+    (dev) => {
+      if (dev?.ip) {
+        lanDevicesByIp.value = {
+          ...lanDevicesByIp.value,
+          [dev.ip]: dev,
+        };
+      }
+    }
+  );
+
   if (listScrollRef.value && typeof ResizeObserver !== "undefined") {
     viewportHeight.value = listScrollRef.value.clientHeight || 500;
     resizeObserver = new ResizeObserver((entries) => {
@@ -1408,6 +1489,7 @@ onBeforeUnmount(() => {
   unlistenRules?.();
   unlistenCleared?.();
   unlistenFilter?.();
+  unlistenLanDevice?.();
   resizeObserver?.disconnect();
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
   for (const timer of flashTimers.values()) clearTimeout(timer);
@@ -1609,6 +1691,38 @@ onBeforeUnmount(() => {
 
     <!-- ==================== Traffic Sub-View ==================== -->
     <template v-if="subView === 'traffic'">
+      <!-- Active App/Device Whitelist Reminder Banner -->
+      <div
+        v-if="activeWhitelistApps.length > 0"
+        class="px-2.5 py-1.5 rounded-lg bg-[var(--warning)]/14 border border-[var(--warning)]/35 flex items-center justify-between gap-2 text-[12px] shrink-0"
+      >
+        <div class="flex items-center gap-1.5 min-w-0 text-[var(--warning)] font-medium">
+          <AppIcon name="filter" :size="13" class="shrink-0" />
+          <span class="truncate">
+            {{ t("proxy.whitelistBanner", { apps: activeWhitelistApps.join(", ") }) }}
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            class="px-2 py-0.5 rounded-md text-[11.5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            @click="
+              filterHighlightApps = [...activeWhitelistApps];
+              subView = 'filters';
+            "
+          >
+            {{ t("proxy.whitelistAdjust") }}
+          </button>
+          <button
+            type="button"
+            class="px-2 py-0.5 rounded-md text-[11.5px] bg-[var(--warning)] text-white font-medium hover:opacity-90 cursor-pointer transition-opacity"
+            @click="restoreAllAppsFilter"
+          >
+            {{ t("proxy.whitelistRestoreAll") }}
+          </button>
+        </div>
+      </div>
+
       <!-- Filter Bar (single-line, search shrinks first) -->
       <div class="flex flex-nowrap items-center gap-1.5 shrink-0 overflow-x-auto">
         <div class="relative flex-1 min-w-[88px]">
@@ -1816,10 +1930,10 @@ onBeforeUnmount(() => {
                     <!-- Process Name on the Right (toggleable in Settings) -->
                     <span
                       v-if="showProcessName && row.item.clientApp"
-                      class="hidden @[400px]:inline text-[11.5px] text-[var(--text-muted)] truncate max-w-[84px] shrink"
-                      :title="row.item.clientApp"
+                      class="hidden @[400px]:inline text-[11.5px] text-[var(--text-muted)] truncate max-w-[130px] shrink"
+                      :title="formatClientAppLabel(row.item.clientApp, row.item.clientIp)"
                     >
-                      {{ row.item.clientApp }}
+                      {{ formatClientAppLabel(row.item.clientApp, row.item.clientIp) }}
                     </span>
 
                     <!-- Duration (hides before start time when pane narrows) -->
@@ -1882,7 +1996,7 @@ onBeforeUnmount(() => {
                     {{ rewriteBadgeText(detail.summary) }}
                   </span>
                   <span class="text-[11.5px] font-mono tabular-nums text-[var(--text-muted)] truncate">
-                    {{ detail.summary.durationMs }}ms · {{ formatClockTime(detail.summary.startedAt) }} · {{ formatBytes(detail.summary.resSize) }} · {{ detail.summary.clientApp }}
+                    {{ detail.summary.durationMs }}ms · {{ formatClockTime(detail.summary.startedAt) }} · {{ formatBytes(detail.summary.resSize) }} · {{ formatClientAppLabel(detail.summary.clientApp, detail.summary.clientIp) }}
                   </span>
                 </div>
 
@@ -2068,7 +2182,7 @@ onBeforeUnmount(() => {
                   <span class="text-[var(--text-muted)]">Content-Type</span>
                   <span class="font-mono" v-html="hl(detail.summary.contentType || '-')" />
                   <span class="text-[var(--text-muted)]">{{ t("proxy.clientApp") }}</span>
-                  <span class="font-mono" v-html="hl(`${detail.summary.clientApp} (${detail.summary.clientIp})`)" />
+                  <span class="font-mono" v-html="hl(`${formatClientAppLabel(detail.summary.clientApp, detail.summary.clientIp)} (${detail.summary.clientIp})`)" />
                   <span class="text-[var(--text-muted)]">{{ t("proxy.startedAt") }}</span>
                   <span class="font-mono tabular-nums" v-html="hl(formatFullTimestamp(detail.summary.startedAt))" />
                   <span class="text-[var(--text-muted)]">{{ t("proxy.sizeAndTime") }}</span>
@@ -2462,6 +2576,7 @@ onBeforeUnmount(() => {
       v-else
       class="flex-1 min-h-0"
       :config="filterConfig"
+      :highlight-apps="filterHighlightApps"
       @save="handleSaveFilterConfig"
     />
 
