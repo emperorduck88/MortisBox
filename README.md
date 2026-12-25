@@ -5,8 +5,8 @@
 <h1 align="center">MortisBox</h1>
 
 <p align="center">
-  <strong>~4–5 MB, 100% offline-first desktop toolbox — Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto in one native app.</strong><br />
-  <sub>Screenshot &amp; native OCR · High-FPS recorder &amp; multi-track mini editor · HTTP/HTTPS MITM proxy · Window pin (Win) · Mouse scroll reverser (macOS) · Clipboard · Notes · Reminders · Offline QR</sub>
+  <strong>~4–5 MB, 100% offline-first desktop toolbox — Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto + Local MCP Server in one native app.</strong><br />
+  <sub>Screenshot &amp; native OCR · High-FPS recorder &amp; multi-track mini editor · HTTP/HTTPS MITM proxy · Built-in MCP server for AI agents · Window pin (Win) · Mouse scroll reverser (macOS) · Clipboard · Notes · Reminders · Offline QR</sub>
 </p>
 
 <p align="center">
@@ -51,6 +51,7 @@ Instead of running **Snipaste + OBS Studio + CapCut + Charles/Proxyman + DeskPin
 | **Replaces** | **Snipaste** (screenshot/pin/OCR) + **OBS** (high-FPS capture) + **CapCut lite** (multi-track trim/overlay/GIF) + **Charles/Proxyman lite** (HTTP/HTTPS MITM proxy) + **DeskPins** (Win window pin) + **Scroll Reverser** (macOS) + **Ditto** (clipboard) + Notes &amp; Reminders | 7–8 separate apps running in tray with conflicting hotkeys |
 | **Download Size** | **~3.8 MB** (Win installer) / **~4.9 MB** (Win portable) / **~8.9 MB** (macOS arm64) / **~9.4 MB** (macOS x64) | 300 MB – 1 GB+ across multiple apps |
 | **Privacy & Network** | **100% offline-first**, no login, no telemetry, transparent `MortisBoxData/` folder | Cloud accounts, background sync & analytics |
+| **AI Agent Integration** | **Built-in local MCP server** (opt-in, `127.0.0.1`, toggleable tool groups for AI agents) | Manual copy-paste or ad-hoc glue scripts |
 | **Heavy Media / AI** | **On-demand extensions** (FFmpeg & SenseVoice ASR), isolated short-lived processes | Always bundled, heavy RAM footprint |
 | **License & Portability** | **MIT open source**, true portable mode on Windows | Closed source / paid tiers / scattered app data |
 
@@ -118,6 +119,9 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 - **HTTP/HTTPS MITM Capture Proxy** *(Charles / Proxyman-style, lazy-loaded)*
   - Zero overhead when off; enable it in Settings to inspect HTTP/HTTPS traffic with MITM decryption, SSE streaming capture, domain grouping, full-text search, `Ctrl+F` detail find bar, nested JSON expansion, and cURL copy/replay.
   - Supports **Map Remote / Map Local / Header / Mock** rewrite rules with before/after diff, app/URL allow & block lists, tiered memory/disk large-body caching, **mobile QR code CA certificate setup**, and safe system proxy takeover with automatic restore on exit or crash recovery.
+- **Built-in Local MCP Server** *(for Cursor / Claude Code / external AI agents, opt-in)*
+  - Off by default; enable in **Settings → MCP** to let Cursor / Claude Code / external AI agents call MortisBox across **5 toggleable tool groups** (network proxy, media library, notes, reminders, and read-only clipboard) over loopback HTTP (`http://127.0.0.1:18888/mcp`).
+  - Secured with constant-time Bearer token auth, browser `Origin` rejection, loopback `Host` validation, and sensitive header redaction (enabled by default; replays preserve original headers) — with one-click **Copy MCP Config** JSON. See [Local MCP Server](#local-mcp-server-ai-agent-integration) below.
 - **Window Always-on-Top Pinning — DeskPins-style (Windows only)**
   - Press `F4` (or click from the tray/sidebar) to activate a custom anti-aliased red pushpin cursor; click any window to pin or unpin it always-on-top (`HWND_TOPMOST`) with a subtle border indicator.
   - Automatically re-asserts topmost for Electron/NTQQ windows that drop it on drag or focus change, and cleanly restores all pinned windows on exit.
@@ -141,15 +145,46 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 | Offline Speech-to-Text (ASR) | Supported (on-demand `sherpa-onnx` + SenseVoice) | Supported (on-demand `sherpa-onnx` + SenseVoice) |
 | Clipboard / Notes / Reminders / QR Code | Supported | Supported |
 | HTTP/HTTPS MITM Capture Proxy | Supported (WinInet system proxy + process lookup) | Supported (`networksetup` system proxy + CA setup) |
+| Local MCP Server (AI Agent Integration) | Supported (`127.0.0.1:18888/mcp`, opt-in) | Supported (`127.0.0.1:18888/mcp`, opt-in) |
 | Window Always-on-Top Pinning (DeskPins-style) | Supported (`F4` red pushpin cursor + anti-drop topmost) | Not applicable (hidden on macOS) |
 | External Mouse Scroll Reversal (Scroll Reverser-style) | Not applicable (hidden on Windows) | Supported (`CGEventTap`, requires Accessibility) |
 | Portable Mode | Auto-enabled in writable directories | Prompts for custom data directory inside `.app` |
 
 > **Note on macOS**: Because [tauri.conf.json](./src-tauri/tauri.conf.json) enables `macOSPrivateApi: true` for transparent/auxiliary window behavior, unsigned macOS builds are intended for direct/local distribution (not Mac App Store) and require granting Screen Recording, Accessibility, and Microphone permissions in **System Settings → Privacy & Security** on first use.
 
+## Local MCP Server (AI Agent Integration)
+
+MortisBox ships with an opt-in **Model Context Protocol (MCP)** server (disabled by default) that lets external AI agents — such as **Cursor**, **Claude Code**, or other MCP clients — inspect and automate most daily workflows locally over **Streamable HTTP** (`JSON-RPC 2.0`, protocol versions `2025-06-18` / `2025-03-26` / `2024-11-05`).
+
+1. Open **Settings → MCP**, enable **Enable local MCP HTTP server**, and pick which tool groups to expose.
+2. Click **Copy MCP Config** and paste it into your agent's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "mortisbox": {
+      "url": "http://127.0.0.1:18888/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+| Tool Group | Exposed Capabilities |
+| :--- | :--- |
+| **Network Proxy** (`proxy_*`) | Status, start/stop/pause, search (with `waitMs` long-polling), inspect exchanges (paginated bodies, diff, cURL), rule groups & rules CRUD (`mock`, `map_local`, `map_remote`, `header`, `fault`), replay, filter & global fault config, running apps, clear exchanges, save body to file, exchange to note |
+| **Media Library** (`media_*`) | List/search screenshots, recordings & audio (`media_list`), import local files or base64 images (`media_save`), move items into folders (`media_move`) |
+| **Notes** (`notes_*`) | Search/read with pagination (`notes_list`), create/update with live UI sync (`notes_upsert`), reversible soft delete to Trash (`notes_soft_delete`) |
+| **Reminders** (`reminders_*`) | List by status (`reminders_list`), create/update with live UI sync (`reminders_upsert`) |
+| **Clipboard** (`clipboard_*`) | Read-only history lookup (`clipboard_list`) |
+
+**Security by default**: binds strictly to `127.0.0.1` loopback, requires constant-time Bearer token auth, rejects browser `Origin` headers and non-loopback `Host` headers (DNS-rebinding protection), hides & rejects any disabled tool group, and masks sensitive headers (`Authorization`, `Cookie`, API keys, etc.) in tool outputs while keeping original headers for internal replays.
+
 ## Privacy & Local Storage
 
-MortisBox stores all data locally in a transparent folder layout (`MortisBoxData/`) with **no telemetry, no login, and no cloud sync**. Network access only happens for update checks, explicitly downloading an optional extension in **Settings**, or when you actively turn on the **HTTP/HTTPS Capture Proxy**.
+MortisBox stores all data locally in a transparent folder layout (`MortisBoxData/`) with **no telemetry, no login, and no cloud sync**. Network access only happens for update checks, explicitly downloading an optional extension in **Settings**, or when you actively turn on the **HTTP/HTTPS Capture Proxy** (the optional **Local MCP Server** binds strictly to `127.0.0.1` loopback).
 
 ```text
 MortisBoxData/

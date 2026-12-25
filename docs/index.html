@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MortisBox — ~4–5 MB Offline-First Desktop Toolbox for Windows &amp; macOS</title>
-  <meta name="description" content="~4–5 MB offline-first desktop toolbox replacing Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto — built with Tauri v2 & Rust for Windows & macOS." />
-  <meta property="og:title" content="MortisBox — ~4–5 MB Snipaste + OBS + CapCut + Charles + DeskPins + Scroll Reverser + Ditto" />
+  <meta name="description" content="~4–5 MB offline-first desktop toolbox replacing Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto, plus a built-in local MCP server for AI agents — built with Tauri v2 & Rust for Windows & macOS." />
+  <meta property="og:title" content="MortisBox — ~4–5 MB Snipaste + OBS + CapCut + Charles + DeskPins + Scroll Reverser + Ditto + MCP" />
   <meta property="og:description" content="One ~4–5 MB offline-first Tauri v2 (Rust) desktop toolbox for Windows & macOS. Zero telemetry, MIT open source." />
   <meta property="og:image" content="https://repository-images.githubusercontent.com/1485014470/64e12d84-733e-4240-a0f6-d009e488a172" />
   <link rel="icon" type="image/png" href="./assets/logo.png" />
@@ -196,11 +196,12 @@
         <span class="pill accent">~3.8 MB Win · ~8.9–9.4 MB macOS</span>
         <span class="pill">Tauri v2 · Rust · Vue 3</span>
         <span class="pill" data-i18n="pill_offline">Local-First · Zero Telemetry</span>
+        <span class="pill" data-i18n="pill_mcp">MCP Server · AI Agent Ready</span>
         <span class="pill">MIT Open Source</span>
       </div>
       <h1 data-i18n="hero_title">One ~4–5 MB App.<br/>Replaces 7+ Desktop Tools.</h1>
       <p class="subtitle" data-i18n="hero_sub">
-        <strong>Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto</strong> in one local-first, zero-telemetry Tauri v2 (Rust) app for Windows &amp; macOS.
+        <strong>Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto + Local MCP Server</strong> in one local-first, zero-telemetry Tauri v2 (Rust) app for Windows &amp; macOS.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/emperorduck88/MortisBox/releases/latest" target="_blank" rel="noopener" data-i18n="cta_download">Download Latest Release</a>
@@ -270,6 +271,7 @@
         <div class="card feat"><h3 data-i18n="f7_t">Rich-Media Notes &amp; Reminders</h3><p data-i18n="f7_d">Auto-saved local notes with drag-and-drop images/audio/video + recurring reminders with Web Audio ringtones &amp; post-sleep catch-up.</p></div>
         <div class="card feat"><h3 data-i18n="f8_t">Offline QR &amp; Portable Storage</h3><p data-i18n="f8_d">Ctrl+Q offline QR generator, scanner &amp; URL editor; transparent MortisBoxData/ folder, storage dashboard, dark/light &amp; bilingual UI.</p></div>
         <div class="card feat"><h3 data-i18n="f9_t">HTTP/HTTPS MITM Capture Proxy</h3><p data-i18n="f9_d">Charles/Proxyman lite (lazy-loaded): HTTPS decryption, SSE streaming, domain grouping, full-text search, Map Remote/Local/Mock rules, replay &amp; mobile QR CA setup.</p></div>
+        <div class="card feat"><h3 data-i18n="f10_t">Built-in Local MCP Server</h3><p data-i18n="f10_d">Opt-in loopback MCP HTTP server (127.0.0.1:18888/mcp) so external AI agents can call proxy, media, notes, reminders &amp; read-only clipboard via toggleable tool groups — with Bearer auth &amp; header masking.</p></div>
       </div>
     </section>
 
@@ -345,8 +347,9 @@
       en: {
         nav_install: 'Install', nav_features: 'Features',
         pill_offline: 'Local-First · Zero Telemetry',
+        pill_mcp: 'MCP Server · AI Agent Ready',
         hero_title: 'One ~4–5 MB App.<br/>Replaces 7+ Desktop Tools.',
-        hero_sub: '<strong>Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto</strong> in one local-first, zero-telemetry Tauri v2 (Rust) app for Windows &amp; macOS.',
+        hero_sub: '<strong>Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto + Local MCP Server</strong> in one local-first, zero-telemetry Tauri v2 (Rust) app for Windows &amp; macOS.',
         cta_download: 'Download Latest Release', cta_star: '★ Star on GitHub',
         demo1_t: 'Screenshot, Pin & Native Offline OCR',
         demo1_d: 'Press F1 to freeze screen, annotate, pin floating windows, or extract text via WinRT OCR / Apple Vision.',
@@ -367,6 +370,7 @@
         f7_t: 'Rich-Media Notes & Reminders', f7_d: 'Auto-saved local notes with drag-and-drop images/audio/video + recurring reminders with Web Audio ringtones & post-sleep catch-up.',
         f8_t: 'Offline QR & Portable Storage', f8_d: 'Ctrl+Q offline QR generator, scanner & URL editor; transparent MortisBoxData/ folder, storage dashboard, dark/light & bilingual UI.',
         f9_t: 'HTTP/HTTPS MITM Capture Proxy', f9_d: 'Charles/Proxyman lite (lazy-loaded): HTTPS decryption, SSE streaming, domain grouping, full-text search, Map Remote/Local/Mock rules, replay & mobile QR CA setup.',
+        f10_t: 'Built-in Local MCP Server', f10_d: 'Opt-in loopback MCP HTTP server (127.0.0.1:18888/mcp) so external AI agents can call proxy, media, notes, reminders & read-only clipboard via toggleable tool groups — with Bearer auth & header masking.',
         cmp_title: 'Why MortisBox?', cmp_h1: 'Dimension', cmp_h3: 'Typical Multi-App / Electron Stack',
         cmp_r1: 'Download Size', cmp_r1b: '300 MB – 1 GB+ across 7–8 apps',
         cmp_r2: 'Privacy', cmp_r2a: 'Local-first, no login, zero telemetry', cmp_r2b: 'Cloud accounts & background analytics',
@@ -376,8 +380,9 @@
       zh: {
         nav_install: '安装', nav_features: '核心特性',
         pill_offline: '纯本地优先 · 零遥测',
+        pill_mcp: '内置 MCP · 支持 AI 调用',
         hero_title: '一个 ~4–5 MB 的小工具<br/>替代 7+ 款日常桌面软件',
-        hero_sub: '<strong>Snipaste + OBS + 剪映轻量版 + Charles/Proxyman 轻量版 + DeskPins + Scroll Reverser + Ditto</strong> 多合一 —— 纯本地优先、零遥测的 Windows / macOS 全能效率工具箱。',
+        hero_sub: '<strong>Snipaste + OBS + 剪映轻量版 + Charles/Proxyman 轻量版 + DeskPins + Scroll Reverser + Ditto + 本地 MCP 服务</strong> 多合一 —— 纯本地优先、零遥测的 Windows / macOS 全能效率工具箱。',
         cta_download: '下载最新版本', cta_star: '★ GitHub 点个 Star',
         demo1_t: '截图、Pin 贴图与系统原生离线 OCR',
         demo1_d: '按 F1 冻结屏幕框选标注、无边框置顶贴图，或调用 Windows WinRT / macOS Apple Vision 零体积离线提字。',
@@ -398,6 +403,7 @@
         f7_t: '富媒体备忘录与日程提醒', f7_d: '输入防抖自动落盘，支持拖放图片/音频/视频附件；周期提醒内置零体积 Web Audio 合成铃声与休眠补提醒。',
         f8_t: '离线二维码与绿色便携存储', f8_d: 'Ctrl+Q 离线二维码生成/扫码与高级 URL 编辑；透明 MortisBoxData/ 目录、存储分析、深浅双主题与中英双语。',
         f9_t: 'HTTP/HTTPS 抓包代理（MITM）', f9_d: '类似 Charles/Proxyman（按需懒加载）：HTTPS 解密、SSE 流式抓包、域名分组与全文搜索、Map Remote/Local/Mock 重写规则、重放与手机扫码装证书。',
+        f10_t: '内置本地 MCP 服务（AI Agent）', f10_d: '默认关闭，开启后可通过 127.0.0.1:18888/mcp 让外部 AI Agent 按可开关分组直接调用抓包代理、媒体库、备忘录、提醒与只读剪贴板，内置 Bearer 鉴权与敏感头脱敏。',
         cmp_title: '为什么选择 MortisBox？', cmp_h1: '对比维度', cmp_h3: '传统多软件 / Electron 方案',
         cmp_r1: '安装包体积', cmp_r1b: '多个软件合计 300 MB – 1 GB+',
         cmp_r2: '隐私与联网', cmp_r2a: '纯本地优先，无登录无遥测', cmp_r2b: '需注册登录、后台云同步与统计上报',

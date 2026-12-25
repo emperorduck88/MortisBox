@@ -5,8 +5,8 @@
 <h1 align="center">MortisBox</h1>
 
 <p align="center">
-  <strong>仅约 4–5 MB、纯本地优先的跨平台全能工具箱 —— Snipaste + OBS + 剪映轻量版 + Charles/Proxyman 轻量版 + DeskPins + Scroll Reverser + Ditto 多合一。</strong><br />
-  <sub>截图贴图与原生 OCR · 高刷录屏与多轨剪辑 · HTTP/HTTPS 抓包代理 · 窗口置顶图钉（Win）· 鼠标滚轮反转（macOS）· 剪贴板 · 备忘录 · 提醒 · 离线二维码</sub>
+  <strong>仅约 4–5 MB、纯本地优先的跨平台全能工具箱 —— Snipaste + OBS + 剪映轻量版 + Charles/Proxyman 轻量版 + DeskPins + Scroll Reverser + Ditto + 本地 MCP 服务多合一。</strong><br />
+  <sub>截图贴图与原生 OCR · 高刷录屏与多轨剪辑 · HTTP/HTTPS 抓包代理 · 内置 MCP 服务（支持 AI Agent 调用）· 窗口置顶图钉（Win）· 鼠标滚轮反转（macOS）· 剪贴板 · 备忘录 · 提醒 · 离线二维码</sub>
 </p>
 
 <p align="center">
@@ -51,6 +51,7 @@
 | **一站式替代** | **Snipaste**（截图/贴图/OCR）+ **OBS**（高刷录屏）+ **剪映轻量版**（多轨裁剪/遮挡/分离/GIF）+ **Charles/Proxyman 轻量版**（HTTP/HTTPS 抓包代理）+ **DeskPins**（Win 窗口图钉置顶）+ **Scroll Reverser**（macOS 滚轮反转）+ **Ditto**（剪贴板）+ 备忘录与提醒 | 7–8 个独立软件常驻后台，快捷键易冲突 |
 | **安装包体积** | **~3.8 MB**（Win 安装版）/ **~4.9 MB**（Win 绿色便携版）/ **~8.9 MB**（macOS arm64）/ **~9.4 MB**（macOS x64） | 多个软件合计 300 MB – 1 GB+ |
 | **隐私与联网** | **100% 纯本地离线**，无登录、无遥测，数据目录 `MortisBoxData/` 清晰可读 | 需注册登录、后台云同步与统计上报 |
+| **AI Agent 接入** | **内置本地 MCP 服务**（默认关闭，仅监听 `127.0.0.1`，支持按分组开关供 AI 直接调用） | 需手动复制粘贴或自行编写胶水脚本 |
 | **重型媒体 / AI** | **按需下载扩展**（FFmpeg 与 SenseVoice 离线转文字），独立短命子进程用完即释 | 强制打包内置，常驻内存占用高 |
 | **开源与便携** | **MIT 开源**，Windows 解压即用真便携模式 | 闭源 / 付费订阅 / 数据散落系统目录 |
 
@@ -118,6 +119,9 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
 - **HTTP/HTTPS 抓包代理（类似 Charles / Proxyman，按需懒加载）**
   - 未启用时零开销；开启后支持 MITM HTTPS 解密、SSE 流式抓包、域名分组、全文搜索、`Ctrl+F` 详情查找、嵌套 JSON 展开以及 cURL 复制与重放。
   - 内置 **Map Remote / Map Local / Header / Mock** 重写规则与前后 Diff 对比、应用/URL 允许与屏蔽列表、内存/磁盘分档大包缓存、**手机扫码安装 CA 证书**，并支持自动接管系统代理与退出/崩溃自动还原。
+- **内置本地 MCP 服务（供外部 AI Agent 调用，按需开启）**
+  - 默认关闭；在「偏好设置 → MCP」开启后，通过本地回环地址（`http://127.0.0.1:18888/mcp`）供 Cursor / Claude Code 等外部 AI Agent 直接调用 **5 大可开关工具分组**（网络抓包代理、媒体库、备忘录、提醒、只读剪贴板）。
+  - 默认启用常量时间 Bearer Token 鉴权、拒绝浏览器 `Origin` 与非回环 `Host`（防 DNS 重绑定）、敏感请求头自动脱敏（重放仍保留原头），并支持一键「复制 MCP 配置」。详见下方 [本地 MCP 服务](#本地-mcp-服务ai-agent-接入)。
 - **任意窗口置顶（类似 DeskPins，仅 Windows）**
   - 按 `F4`（或托盘/侧栏点击）切换抗锯齿红色图钉光标，点击任意窗口即可一键置顶或取消置顶（`HWND_TOPMOST`），并带置顶边框高亮提示。
   - 自动守护防 Electron / NTQQ 等应用拖动或切焦时意外丢失置顶，程序退出时自动还原所有窗口状态。
@@ -141,15 +145,46 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
 | 离线语音转文字（ASR） | 支持（按需下载 `sherpa-onnx` + SenseVoice） | 支持（按需下载 `sherpa-onnx` + SenseVoice） |
 | 剪贴板 / 备忘录 / 日程提醒 / 二维码 | 支持 | 支持 |
 | HTTP/HTTPS 抓包代理（MITM） | 支持（WinInet 系统代理 + 进程反查） | 支持（`networksetup` 系统代理 + CA 证书引导） |
+| 本地 MCP 服务（AI Agent 接入） | 支持（`127.0.0.1:18888/mcp`，按需开启） | 支持（`127.0.0.1:18888/mcp`，按需开启） |
 | 任意窗口置顶（类似 DeskPins） | 支持（`F4` 红色图钉光标 + 防掉置顶守护） | 不适用（macOS 端自动隐藏） |
 | 外接鼠标滚轮反转（类似 Scroll Reverser） | 不适用（Windows 端自动隐藏） | 支持（`CGEventTap`，需辅助功能权限） |
 | 绿色便携模式 | 可写目录自动启用 | `.app` 包内只读，首次启动引导自选数据目录 |
 
 > **macOS 说明**：由于 [tauri.conf.json](./src-tauri/tauri.conf.json) 为透明/辅助窗口能力启用了 `macOSPrivateApi: true`，未签名构建仅适用于本地或直接分发（不适用于 Mac App Store），首次运行需在「系统设置 → 隐私与安全性」中按需授予屏幕录制、辅助功能与麦克风权限。
 
+## 本地 MCP 服务（AI Agent 接入）
+
+MortisBox 内置按需启用的 **Model Context Protocol（MCP）** 本地服务（默认关闭），基于 **Streamable HTTP**（`JSON-RPC 2.0`，支持协议版本 `2025-06-18` / `2025-03-26` / `2024-11-05`），让 **Cursor**、**Claude Code** 等外部 AI Agent 直接检索并调用项目中的大部分高频功能。
+
+1. 打开 **偏好设置 → MCP**，开启「启用本地 MCP HTTP 服务」，按需开关要暴露的工具分组。
+2. 点击 **复制 MCP 配置**，粘贴到客户端 MCP 配置中即可接入：
+
+```json
+{
+  "mcpServers": {
+    "mortisbox": {
+      "url": "http://127.0.0.1:18888/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+| 工具分组 | 暴露能力 |
+| :--- | :--- |
+| **网络代理抓包**（`proxy_*`） | 状态与启停/暂停、搜索（支持 `waitMs` 长轮询）、详情（正文分页、Diff、cURL）、规则分组与规则增删改（`mock` / `map_local` / `map_remote` / `header` / `fault`）、重放请求、过滤与全局故障注入配置、运行中进程列表、清空抓包、响应体落盘、抓包转存备忘录 |
+| **媒体库**（`media_*`） | 检索截图/录屏/录音列表（`media_list`）、导入本地文件或 base64 图片（`media_save`）、移动到文件夹（`media_move`） |
+| **备忘录**（`notes_*`） | 分页查询与检索（`notes_list`）、创建/更新并实时同步界面（`notes_upsert`）、软删除进回收站（`notes_soft_delete`） |
+| **提醒**（`reminders_*`） | 按状态查询（`reminders_list`）、创建/更新并实时同步界面（`reminders_upsert`） |
+| **剪贴板**（`clipboard_*`） | 只读查询历史记录（`clipboard_list`） |
+
+**默认安全防护**：仅绑定 `127.0.0.1` 回环地址、强制常量时间 Bearer Token 鉴权、拒绝浏览器 `Origin` 与非回环 `Host` 头（防 DNS 重绑定）、关闭分组后工具列表隐藏且拒绝调用、向 AI 返回抓包详情与 cURL 时默认脱敏 `Authorization` / `Cookie` / API Key 等敏感请求头（内部重放仍保留原头）。
+
 ## 隐私与本地数据目录
 
-MortisBox 全部数据均保存在本地透明目录（`MortisBoxData/`）中，**无任何遥测上报、无账号登录或云同步**；仅在检查更新、于「偏好设置 → 可选扩展组件」中主动下载扩展，或主动开启「HTTP/HTTPS 抓包代理」时会访问网络。
+MortisBox 全部数据均保存在本地透明目录（`MortisBoxData/`）中，**无任何遥测上报、无账号登录或云同步**；仅在检查更新、于「偏好设置 → 可选扩展组件」中主动下载扩展，或主动开启「HTTP/HTTPS 抓包代理」时会访问网络（可选的「本地 MCP 服务」仅监听 `127.0.0.1` 回环地址）。
 
 ```text
 MortisBoxData/
