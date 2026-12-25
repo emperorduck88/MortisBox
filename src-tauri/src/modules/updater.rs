@@ -29,8 +29,120 @@ enum SelfProxyBypass {
 
 struct CachedUpdaterClients {
     bypass: SelfProxyBypass,
+    system_proxy_snapshot: String,
     no_redirect: reqwest::Client,
     follow_redirect: reqwest::Client,
+}
+
+#[cfg(windows)]
+fn read_hkcu_internet_settings_snapshot() -> String {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+        REG_SZ,
+    };
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn query_dword(hkey: HKEY, name: &str) -> Option<u32> {
+        let wide_name = to_wide(name);
+        let mut val: u32 = 0;
+        let mut val_len: u32 = std::mem::size_of::<u32>() as u32;
+        let mut val_type = REG_DWORD;
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some((&mut val as *mut u32).cast::<u8>()),
+                Some(&mut val_len),
+            )
+        };
+        if status.is_ok() {
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    fn query_string(hkey: HKEY, name: &str) -> Option<String> {
+        let wide_name = to_wide(name);
+        let mut buf_len: u32 = 0;
+        let mut val_type = REG_SZ;
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut buf_len),
+            )
+        };
+        if status.is_err() || buf_len == 0 {
+            return None;
+        }
+        let mut buf: Vec<u8> = vec![0; buf_len as usize];
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some(buf.as_mut_ptr()),
+                Some(&mut buf_len),
+            )
+        };
+        if status.is_err() {
+            return None;
+        }
+        let u16_slice: &[u16] =
+            unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u16>(), buf.len() / 2) };
+        let end = u16_slice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(u16_slice.len());
+        Some(String::from_utf16_lossy(&u16_slice[..end]))
+    }
+
+    let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let mut hkey = HKEY::default();
+    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey) };
+    if status.is_err() {
+        return String::new();
+    }
+    let enable = query_dword(hkey, "ProxyEnable").unwrap_or(0);
+    let server = query_string(hkey, "ProxyServer").unwrap_or_default();
+    let override_list = query_string(hkey, "ProxyOverride").unwrap_or_default();
+    let auto_config = query_string(hkey, "AutoConfigURL").unwrap_or_default();
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    format!("{enable}|{server}|{override_list}|{auto_config}")
+}
+
+fn snapshot_system_proxy() -> String {
+    let mut parts = Vec::with_capacity(9);
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        parts.push(std::env::var(key).unwrap_or_default());
+    }
+    #[cfg(windows)]
+    {
+        parts.push(read_hkcu_internet_settings_snapshot());
+    }
+    parts.join("\x1f")
 }
 
 static UPDATER_CLIENTS: OnceLock<Mutex<Option<CachedUpdaterClients>>> = OnceLock::new();
@@ -85,10 +197,11 @@ fn build_reqwest_client(
 
 fn get_updater_clients(app: &AppHandle) -> Result<(reqwest::Client, reqwest::Client), String> {
     let bypass = resolve_self_proxy_bypass(app);
+    let system_proxy_snapshot = snapshot_system_proxy();
     let cache = UPDATER_CLIENTS.get_or_init(|| Mutex::new(None));
     let mut guard = cache.lock();
     if let Some(existing) = guard.as_ref() {
-        if existing.bypass == bypass {
+        if existing.bypass == bypass && existing.system_proxy_snapshot == system_proxy_snapshot {
             return Ok((existing.no_redirect.clone(), existing.follow_redirect.clone()));
         }
     }
@@ -110,6 +223,7 @@ fn get_updater_clients(app: &AppHandle) -> Result<(reqwest::Client, reqwest::Cli
 
     *guard = Some(CachedUpdaterClients {
         bypass,
+        system_proxy_snapshot,
         no_redirect: no_redirect.clone(),
         follow_redirect: follow_redirect.clone(),
     });
