@@ -538,9 +538,10 @@ function updateActiveSectionOnScroll() {
             <AppIcon name="download" :size="13" />
             {{
               appStore.updateStatus.updating
-                ? appStore.updateStatus.stage === "downloading"
-                  ? `${Math.round(appStore.updateStatus.downloadPercent)}%`
-                  : t("settings.updateInstalling")
+                ? appStore.updateStatus.stage === "extracting" ||
+                  appStore.updateStatus.stage === "installing"
+                  ? t("settings.updateInstalling")
+                  : `${Math.round(appStore.updateStatus.downloadPercent)}%`
                 : t("settings.updateNow")
             }}
           </AppButton>
@@ -571,9 +572,10 @@ function updateActiveSectionOnScroll() {
           "
           :style="{
             width:
-              appStore.updateStatus.stage === 'downloading'
-                ? `${Math.max(4, Math.min(100, appStore.updateStatus.downloadPercent))}%`
-                : '100%',
+              appStore.updateStatus.stage === 'extracting' ||
+              appStore.updateStatus.stage === 'installing'
+                ? '100%'
+                : `${Math.max(4, Math.min(100, appStore.updateStatus.downloadPercent))}%`,
           }"
         />
       </div>

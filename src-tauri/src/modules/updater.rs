@@ -509,7 +509,6 @@ enum AssetAvailability {
     Unsupported,
 }
 
-const MAX_UPDATE_PROBES: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UpdateResolution {
@@ -533,7 +532,6 @@ where
     let newer: Vec<String> = candidates
         .into_iter()
         .filter(|tag| is_newer_version(current_ver, tag.trim_start_matches(['v', 'V'])))
-        .take(MAX_UPDATE_PROBES)
         .collect();
 
     if newer.is_empty() {
@@ -677,6 +675,16 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
     st.checking = false;
     st.last_checked_at = Some(now);
 
+    // A one-click install may have started while this (e.g. silent on-mount) check was in flight.
+    // Never clobber the in-progress download/install stage, otherwise the UI shows a full bar
+    // with "installing" while the download is actually still running in the background.
+    if st.updating {
+        let snapshot = st.clone();
+        drop(st);
+        emit_update_status(app, &snapshot);
+        return Ok(snapshot);
+    }
+
     match resolution {
         Ok(UpdateResolution {
             tag,
@@ -811,6 +819,9 @@ fn emit_download_progress(
     let state = app.state::<AppState>();
     let snapshot = {
         let mut st = state.update_status.lock();
+        if st.updating && st.stage != "downloading" && st.stage != "extracting" && st.stage != "installing" {
+            st.stage = "downloading".to_string();
+        }
         st.download_percent = pct;
         st.downloaded_bytes = downloaded;
         st.total_bytes = total;
@@ -1478,6 +1489,10 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
 
     {
         let mut st = state.update_status.lock();
+        // Atomic check-and-set so rapid double clicks can't start two parallel installs
+        if st.updating {
+            return Ok(());
+        }
         st.updating = true;
         st.download_percent = 0.0;
         st.downloaded_bytes = 0;
