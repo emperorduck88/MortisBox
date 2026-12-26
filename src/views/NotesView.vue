@@ -1303,8 +1303,9 @@ async function emptyTrash() {
             </span>
             <AppIcon
               v-if="note.isPinned"
-              name="pin"
+              name="arrow-to-top"
               :size="12"
+              :filled="true"
               class="text-[var(--accent)] shrink-0"
             />
           </div>
@@ -1364,7 +1365,11 @@ async function emptyTrash() {
                 :title="t('common.pin')"
                 @click="togglePin"
               >
-                <AppIcon name="pin" :size="14" />
+                <AppIcon
+                  name="arrow-to-top"
+                  :size="14"
+                  :filled="isBatchActive ? allCheckedArePinned : activeNote.isPinned"
+                />
                 <span v-if="isBatchActive" class="font-mono text-[11px]">{{ checkedCount }}</span>
               </AppButton>
               <AppButton

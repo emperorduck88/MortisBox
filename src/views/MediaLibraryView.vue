@@ -1031,7 +1031,7 @@ async function handleOpenInEditor(item: MediaRecord) {
         @contextmenu="openFolderMenu($event, folder)"
         @pointerdown="onFolderPointerDown($event, folder)"
       >
-        <AppIcon v-if="folder.isPinned" name="pin" :size="11" class="opacity-80" />
+        <AppIcon v-if="folder.isPinned" name="arrow-to-top" :size="11" :filled="true" class="opacity-85" />
         <AppIcon v-else name="folder" :size="12" class="opacity-75" />
         <span class="max-w-[140px] truncate">{{ folder.name }}</span>
         <span class="font-mono text-[11px] opacity-75">{{ getCountForFolder(folder.id) }}</span>
@@ -1446,7 +1446,7 @@ async function handleOpenInEditor(item: MediaRecord) {
           class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="handleTogglePinFolder(folderMenu.folder)"
         >
-          <AppIcon name="pin" :size="13" />
+          <AppIcon name="arrow-to-top" :size="13" :filled="folderMenu.folder.isPinned" />
           <span>{{ folderMenu.folder.isPinned ? t("media.folderUnpin") : t("media.folderPin") }}</span>
         </button>
         <button

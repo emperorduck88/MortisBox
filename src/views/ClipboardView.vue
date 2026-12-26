@@ -694,116 +694,143 @@ async function togglePaused() {
             </div>
           </div>
 
-          <!-- Actions -->
-          <div class="flex items-center gap-1 shrink-0">
+          <!-- Actions: [Copy] | Type-specific | Send to | Manage -->
+          <div class="flex items-center gap-0.5 shrink-0">
             <AppButton
               size="xs"
+              class="h-7"
               :title="t('clipboard.copyTitle')"
               @click="handleCopy(item)"
             >
-              <AppIcon name="copy" :size="13" /> {{ t("common.copy") }}
+              <AppIcon name="copy" :size="14" /> {{ t("common.copy") }}
             </AppButton>
-            <AppButton
-              v-if="item.kind === 'files'"
-              size="xs"
-              variant="ghost"
-              :disabled="isFilesItemMissing(item)"
-              :title="t('clipboard.openFileTitle')"
-              @click="
-                (() => {
-                  const p = firstAccessiblePath(item);
-                  if (p) requestOpenPath(p);
-                })()
+
+            <!-- Type-specific actions -->
+            <template
+              v-if="
+                item.kind === 'files' ||
+                (item.kind === 'image' && item.fileRelPath) ||
+                item.detectedUrl
               "
             >
-              <AppIcon name="external-link" :size="13" /> {{ t("clipboard.openFile") }}
-            </AppButton>
+              <span class="w-px h-4 bg-[var(--border-subtle)] mx-1 shrink-0" />
+              <AppButton
+                v-if="item.kind === 'files'"
+                size="xs"
+                variant="ghost"
+                class="w-7 h-7 !p-0"
+                :disabled="isFilesItemMissing(item)"
+                :title="t('clipboard.openFileTitle')"
+                @click="
+                  (() => {
+                    const p = firstAccessiblePath(item);
+                    if (p) requestOpenPath(p);
+                  })()
+                "
+              >
+                <AppIcon name="external-link" :size="14" />
+              </AppButton>
+              <AppButton
+                v-if="item.kind === 'files'"
+                size="xs"
+                variant="ghost"
+                class="w-7 h-7 !p-0"
+                :disabled="isFilesItemMissing(item)"
+                :title="t('clipboard.revealFileTitle')"
+                @click="
+                  (() => {
+                    const p = firstAccessiblePath(item);
+                    if (p) void handleRevealPath(p);
+                  })()
+                "
+              >
+                <AppIcon name="folder-open" :size="14" />
+              </AppButton>
+              <AppButton
+                v-if="item.kind === 'image' && item.fileRelPath"
+                size="xs"
+                variant="ghost"
+                class="w-7 h-7 !p-0"
+                :title="t('clipboard.editTitle')"
+                @click="handleEditImage(item)"
+              >
+                <AppIcon name="edit" :size="14" />
+              </AppButton>
+              <AppButton
+                v-if="item.kind === 'image' && item.fileRelPath"
+                size="xs"
+                variant="ghost"
+                class="w-7 h-7 !p-0"
+                :title="t('clipboard.scanQrTitle')"
+                @click="emit('scanQr', item.fileRelPath)"
+              >
+                <AppIcon name="qrcode" :size="14" />
+              </AppButton>
+              <AppButton
+                v-if="item.detectedUrl"
+                size="xs"
+                variant="ghost"
+                class="w-7 h-7 !p-0 !text-[var(--accent)]"
+                :title="t('clipboard.openUrlTitle')"
+                @click="handleOpenUrl(item.detectedUrl)"
+              >
+                <AppIcon name="globe" :size="14" />
+              </AppButton>
+            </template>
+
+            <!-- Send-to actions -->
+            <template v-if="item.kind !== 'files'">
+              <span class="w-px h-4 bg-[var(--border-subtle)] mx-1 shrink-0" />
+              <AppButton
+                size="xs"
+                variant="ghost"
+                class="w-7 h-7 !p-0"
+                :title="t('clipboard.pinToScreen')"
+                @click="handlePinToScreen(item)"
+              >
+                <AppIcon name="pin" :size="14" />
+              </AppButton>
+              <AppButton
+                size="xs"
+                variant="ghost"
+                class="w-7 h-7 !p-0"
+                :title="t('clipboard.toNoteTitle')"
+                @click="handleToNote(item)"
+              >
+                <AppIcon name="note" :size="14" />
+              </AppButton>
+              <AppButton
+                v-if="item.kind === 'text' && item.contentText"
+                size="xs"
+                variant="ghost"
+                class="w-7 h-7 !p-0"
+                :title="t('clipboard.toReminderTitle')"
+                @click="emit('createReminderFromText', item.contentText.slice(0, 80))"
+              >
+                <AppIcon name="bell" :size="14" />
+              </AppButton>
+            </template>
+
+            <!-- Manage actions -->
+            <span class="w-px h-4 bg-[var(--border-subtle)] mx-1 shrink-0" />
             <AppButton
-              v-if="item.kind === 'files'"
               size="xs"
               variant="ghost"
-              :disabled="isFilesItemMissing(item)"
-              :title="t('clipboard.revealFileTitle')"
-              @click="
-                (() => {
-                  const p = firstAccessiblePath(item);
-                  if (p) void handleRevealPath(p);
-                })()
-              "
-            >
-              <AppIcon name="folder-open" :size="13" /> {{ t("clipboard.revealFile") }}
-            </AppButton>
-            <AppButton
-              v-if="item.kind === 'image' && item.fileRelPath"
-              size="xs"
-              variant="ghost"
-              :title="t('clipboard.editTitle')"
-              @click="handleEditImage(item)"
-            >
-              <AppIcon name="edit" :size="14" />
-            </AppButton>
-            <AppButton
-              v-if="item.kind === 'image' && item.fileRelPath"
-              size="xs"
-              variant="ghost"
-              :title="t('clipboard.scanQrTitle')"
-              @click="emit('scanQr', item.fileRelPath)"
-            >
-              <AppIcon name="qrcode" :size="14" />
-            </AppButton>
-            <AppButton
-              v-if="item.kind !== 'files'"
-              size="xs"
-              variant="ghost"
-              :title="t('clipboard.pinToScreen')"
-              @click="handlePinToScreen(item)"
-            >
-              <AppIcon name="external-link" :size="14" />
-            </AppButton>
-            <AppButton
-              v-if="item.kind !== 'files'"
-              size="xs"
-              variant="ghost"
-              :title="t('clipboard.toNoteTitle')"
-              @click="handleToNote(item)"
-            >
-              <AppIcon name="note" :size="14" />
-            </AppButton>
-            <AppButton
-              v-if="item.kind === 'text' && item.contentText"
-              size="xs"
-              variant="ghost"
-              :title="t('clipboard.toReminderTitle')"
-              @click="emit('createReminderFromText', item.contentText.slice(0, 80))"
-            >
-              <AppIcon name="bell" :size="14" />
-            </AppButton>
-            <AppButton
-              size="xs"
-              variant="ghost"
+              class="w-7 h-7 !p-0"
               :active="item.isPinned"
-              :title="t('clipboard.pinTitle')"
+              :title="item.isPinned ? t('clipboard.unpinTitle') : t('clipboard.pinTitle')"
               @click="handleTogglePin(item)"
             >
-              <AppIcon name="pin" :size="14" />
+              <AppIcon name="arrow-to-top" :size="14" :filled="item.isPinned" />
             </AppButton>
             <AppButton
               size="xs"
               variant="ghost"
+              class="w-7 h-7 !p-0"
               :title="t('common.delete')"
               @click="handleDelete(item)"
             >
               <AppIcon name="trash" :size="14" />
-            </AppButton>
-            <AppButton
-              v-if="item.detectedUrl"
-              size="xs"
-              variant="ghost"
-              class="!text-[var(--accent)]"
-              :title="t('clipboard.openUrlTitle')"
-              @click="handleOpenUrl(item.detectedUrl)"
-            >
-              <AppIcon name="globe" :size="14" />
             </AppButton>
           </div>
         </div>
@@ -830,6 +857,14 @@ async function togglePaused() {
           <AppIcon name="copy" :size="13" />
           <span>{{ t("clipboard.copyTitle") }}</span>
         </button>
+        <div
+          v-if="
+            (ctxMenu.item.kind === 'files' && !isFilesItemMissing(ctxMenu.item)) ||
+            (ctxMenu.item.kind === 'image' && ctxMenu.item.fileRelPath) ||
+            ctxMenu.item.detectedUrl
+          "
+          class="my-1 border-t border-[var(--border-subtle)]"
+        />
         <button
           v-if="ctxMenu.item.kind === 'files' && !isFilesItemMissing(ctxMenu.item)"
           type="button"
@@ -877,11 +912,21 @@ async function togglePaused() {
           <span>{{ t("clipboard.scanQrTitle") }}</span>
         </button>
         <button
+          v-if="ctxMenu.item.detectedUrl"
+          type="button"
+          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          @click="runCtxAction((target) => target.detectedUrl && void handleOpenUrl(target.detectedUrl))"
+        >
+          <AppIcon name="globe" :size="13" />
+          <span>{{ t("clipboard.openUrlTitle") }}</span>
+        </button>
+        <div class="my-1 border-t border-[var(--border-subtle)]" />
+        <button
           type="button"
           class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="runCtxAction((target) => void handlePinToScreen(target))"
         >
-          <AppIcon name="external-link" :size="13" />
+          <AppIcon name="pin" :size="13" />
           <span>{{ t("clipboard.pinToScreen") }}</span>
         </button>
         <button
@@ -907,26 +952,17 @@ async function togglePaused() {
           <AppIcon name="bell" :size="13" />
           <span>{{ t("clipboard.toReminderTitle") }}</span>
         </button>
+        <div class="my-1 border-t border-[var(--border-subtle)]" />
         <button
           type="button"
           class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap hover:bg-[var(--bg-hover)] cursor-pointer"
           @click="runCtxAction((target) => void handleTogglePin(target))"
         >
-          <AppIcon name="pin" :size="13" />
+          <AppIcon name="arrow-to-top" :size="13" :filled="ctxMenu.item.isPinned" />
           <span>{{
             ctxMenu.item.isPinned ? t("clipboard.unpinTitle") : t("clipboard.pinTitle")
           }}</span>
         </button>
-        <button
-          v-if="ctxMenu.item.detectedUrl"
-          type="button"
-          class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          @click="runCtxAction((target) => target.detectedUrl && void handleOpenUrl(target.detectedUrl))"
-        >
-          <AppIcon name="globe" :size="13" />
-          <span>{{ t("clipboard.openUrlTitle") }}</span>
-        </button>
-        <div class="my-1 border-t border-[var(--border-subtle)]" />
         <button
           type="button"
           class="flex items-center gap-2 w-full px-3 py-1.5 text-left whitespace-nowrap text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"

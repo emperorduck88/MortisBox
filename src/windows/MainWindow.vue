@@ -761,19 +761,6 @@ async function copyOcrResult() {
             >
               <AppIcon :name="isLightActive ? 'moon' : 'sun'" :size="15" />
             </button>
-            <button
-              type="button"
-              class="p-1.5 rounded-lg transition-colors cursor-pointer"
-              :class="
-                appStore.settings.alwaysOnTop
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-              "
-              :title="t('nav.alwaysOnTop')"
-              @click="appStore.toggleAlwaysOnTop()"
-            >
-              <AppIcon name="pin" :size="15" />
-            </button>
           </div>
       </div>
 
@@ -1011,6 +998,23 @@ async function copyOcrResult() {
         @dblclick.self="toggleMaximizeWindow"
       >
         <div class="flex items-center h-full">
+          <button
+            type="button"
+            :title="t('nav.alwaysOnTop')"
+            class="w-10 h-full flex items-center justify-center transition-colors cursor-pointer"
+            :class="
+              appStore.settings.alwaysOnTop
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            "
+            @click="appStore.toggleAlwaysOnTop()"
+          >
+            <AppIcon
+              name="window-front"
+              :size="13"
+              :filled="appStore.settings.alwaysOnTop"
+            />
+          </button>
           <button
             type="button"
             :title="t('common.minimize')"

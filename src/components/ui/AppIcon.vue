@@ -3,8 +3,9 @@ const props = withDefaults(
   defineProps<{
     name: string;
     size?: number;
+    filled?: boolean;
   }>(),
-  { size: 16 }
+  { size: 16, filled: false }
 );
 </script>
 
@@ -68,6 +69,43 @@ const props = withDefaults(
     <template v-else-if="name === 'pin'">
       <path d="M12 17v5" />
       <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+    </template>
+    <template v-else-if="name === 'arrow-to-top'">
+      <rect
+        v-if="props.filled"
+        x="4"
+        y="3.8"
+        width="16"
+        height="2.6"
+        rx="1.3"
+        fill="currentColor"
+        stroke="none"
+      />
+      <line v-else x1="5" y1="5" x2="19" y2="5" />
+      <line x1="12" y1="19.5" x2="12" y2="9.5" />
+      <polyline points="7 14.5 12 9.5 17 14.5" />
+    </template>
+    <template v-else-if="name === 'window-front'">
+      <rect
+        x="3"
+        y="3"
+        width="13"
+        height="12"
+        rx="2"
+        :fill="props.filled ? 'currentColor' : 'none'"
+        :fill-opacity="props.filled ? 0.14 : undefined"
+      />
+      <path
+        v-if="props.filled"
+        d="M3 5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v2H3V5z"
+        fill="currentColor"
+        stroke="none"
+      />
+      <line v-else x1="3" y1="7" x2="16" y2="7" />
+      <path
+        d="M8 15v4a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-3"
+        :opacity="props.filled ? 0.45 : 0.6"
+      />
     </template>
     <template v-else-if="name === 'window-pin'">
       <path d="M12 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6" />
