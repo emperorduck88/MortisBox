@@ -28,22 +28,9 @@
 
 ---
 
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <img src="./docs/assets/demo-screenshot-ocr.gif" alt="Screenshot, Pin & Native Offline OCR" /><br />
-      <sub><strong>F1 · Screenshot, Pin &amp; Native OCR</strong></sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="./docs/assets/demo-deskpin-scroll.gif" alt="DeskPins (Win) & Scroll Reverser (macOS)" /><br />
-      <sub><strong>F4 · DeskPins (Win) &amp; Scroll Reverser (macOS)</strong></sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="./docs/assets/demo-video-editor.gif" alt="High-FPS Recording & Multi-Track Mini Editor" /><br />
-      <sub><strong>F2 · 240fps Recorder &amp; Multi-Track Editor</strong></sub>
-    </td>
-  </tr>
-</table>
+[![Watch the MortisBox tour · 60 seconds](./docs/assets/tour.jpg)](https://emperorduck88.github.io/MortisBox/demo.mp4)
+
+<p align="center">60-second animated tour · Capture and OCR, recording and editing, advanced QR editing, and AI agents using MCP to inspect traffic, mock requests and responses, update notes and set reminders</p>
 
 ## Why MortisBox?
 
@@ -73,12 +60,6 @@ In **Settings → MCP**, enable the local server, choose the tool groups to shar
 The server is off by default and listens only on loopback. Your AI client may send results to its model provider. Enable only the groups you need.
 
 [MCP setup and permissions](#local-mcp-server-ai-agent-integration) · [Quick install](#quick-install)
-
-## Demo Video
-
-https://github.com/user-attachments/assets/9bf80186-b37b-4027-9d01-6de04c41f17c
-
-> The video covers screenshots, pinning, OCR, window controls, recording and multi-track editing.
 
 ## Quick Install
 

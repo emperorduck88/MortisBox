@@ -28,22 +28,9 @@
 
 ---
 
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <img src="./docs/assets/demo-screenshot-ocr.gif" alt="截图贴图与系统原生离线 OCR" /><br />
-      <sub><strong>F1 · 悬停截图、贴图与原生离线 OCR</strong></sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="./docs/assets/demo-deskpin-scroll.gif" alt="Win 窗口图钉置顶与 macOS 滚轮反转" /><br />
-      <sub><strong>F4 · Win 窗口置顶与 macOS 滚轮反转</strong></sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="./docs/assets/demo-video-editor.gif" alt="高刷录屏与多轨轻量剪辑" /><br />
-      <sub><strong>F2 · 240fps 录屏与多轨轻量剪辑</strong></sub>
-    </td>
-  </tr>
-</table>
+[![播放 MortisBox 产品短片 · 60 秒](./docs/assets/tour.jpg)](https://emperorduck88.github.io/MortisBox/demo.mp4)
+
+<p align="center">60 秒双语动画 · 截图取色与 OCR、录屏剪辑、二维码高级模式、AI Agent 通过 MCP 查看抓包记录、Mock 请求与响应、整理备忘录和创建提醒</p>
 
 ## 为什么选择 MortisBox？
 
@@ -73,12 +60,6 @@
 服务默认关闭，仅监听本机。外部 AI 客户端可能将工具结果发送给模型提供商，请按需开放工具。
 
 [接入 MCP 与查看权限说明](#本地-mcp-服务ai-agent-接入) · [一键安装](#一键安装)
-
-## 视频演示
-
-https://github.com/user-attachments/assets/9bf80186-b37b-4027-9d01-6de04c41f17c
-
-> 视频展示截图、贴图、OCR、窗口置顶、录屏和多轨剪辑等桌面功能。
 
 ## 一键安装
 

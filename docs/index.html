@@ -118,16 +118,11 @@
     .section { padding: 44px 0; }
     .section-title { font-size: 26px; font-weight: 700; margin-bottom: 10px; text-align: center; }
     .section-sub { color: var(--muted); text-align: center; margin-bottom: 28px; font-size: 15px; }
-    .demo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
-    @media (max-width: 760px) { .demo-grid { grid-template-columns: 1fr; } }
+    #tour { display: block; width: 100%; height: auto; margin: 0 auto; scroll-margin-top: 90px; }
     .card {
       background: var(--bg-card); border: 1px solid var(--border);
       border-radius: 16px; overflow: hidden; backdrop-filter: blur(10px);
     }
-    .demo-card img { width: 100%; display: block; border-bottom: 1px solid var(--border); }
-    .demo-card .caption { padding: 14px 18px; }
-    .demo-card h3 { font-size: 15px; margin-bottom: 4px; }
-    .demo-card p { font-size: 13px; color: var(--muted); }
 
     /* Install Tabs */
     .install-box { padding: 24px; max-width: 820px; margin: 0 auto; }
@@ -209,36 +204,10 @@
         <a class="btn btn-ghost" href="https://github.com/emperorduck88/MortisBox" target="_blank" rel="noopener" data-i18n="cta_star">★ Star on GitHub</a>
       </div>
 
-      <div class="demo-grid">
-        <div class="card demo-card">
-          <img src="./assets/demo-screenshot-ocr.gif" alt="Screenshot, Pin & Native OCR" loading="lazy" />
-          <div class="caption">
-            <h3 data-i18n="demo1_t">Screenshot, Pin &amp; Native Offline OCR</h3>
-            <p data-i18n="demo1_d">Press F1 to freeze screen, annotate, pin floating windows, or extract text via WinRT OCR / Apple Vision.</p>
-          </div>
-        </div>
-        <div class="card demo-card">
-          <img src="./assets/demo-deskpin-scroll.gif" alt="DeskPins (Win) & Scroll Reverser (macOS)" loading="lazy" />
-          <div class="caption">
-            <h3 data-i18n="demo3_t">DeskPins (Win) &amp; Scroll Reverser (macOS)</h3>
-            <p data-i18n="demo3_d">Press F4 to pin any Windows app topmost with a red pushpin cursor; reverse macOS external mouse wheel only.</p>
-          </div>
-        </div>
-        <div class="card demo-card">
-          <img src="./assets/demo-video-editor.gif" alt="High-FPS Recording & Multi-Track Editor" loading="lazy" />
-          <div class="caption">
-            <h3 data-i18n="demo2_t">High-FPS Recording &amp; Multi-Track Mini Editor</h3>
-            <p data-i18n="demo2_d">Record up to 240 fps or import local media — trim, overlay images, detach audio, compress or export GIF.</p>
-          </div>
-        </div>
-        <div class="card demo-card">
-          <img src="./assets/demo-clipboard-notes-qr.gif" alt="Clipboard History, Rich-Media Notes, Reminders & Offline QR" loading="lazy" />
-          <div class="caption">
-            <h3 data-i18n="demo4_t">Clipboard, Notes, Reminders &amp; Offline QR</h3>
-            <p data-i18n="demo4_d">Ditto-style clipboard history (Ctrl+O), auto-save rich-media notes, smart reminders &amp; Ctrl+Q offline QR gen/scan.</p>
-          </div>
-        </div>
-      </div>
+      <video id="tour" class="card" controls playsinline preload="none" poster="./assets/tour.jpg" width="1920" height="1080" aria-label="MortisBox · 60s">
+        <source src="./demo.mp4" type="video/mp4" />
+        <a href="./demo.mp4">MortisBox · MP4</a>
+      </video>
     </section>
 
     <section id="install" class="section">
@@ -352,14 +321,6 @@
         hero_title: 'Your desktop toolbox.<br/>Your AI’s toolbox, too.',
         hero_sub: 'Capture screenshots, extract text, record and edit video, or search your clipboard on Windows and macOS. The <strong>built-in MCP server</strong> lets AI agents organize recordings, create reminders and inspect HTTP(S) traffic.',
         cta_download: 'Download Latest Release', cta_star: '★ Star on GitHub', cta_mcp: 'MCP Setup',
-        demo1_t: 'Screenshot, Pin & Native Offline OCR',
-        demo1_d: 'Press F1 to freeze screen, annotate, pin floating windows, or extract text via WinRT OCR / Apple Vision.',
-        demo2_t: 'High-FPS Recording & Multi-Track Mini Editor',
-        demo2_d: 'Record up to 240 fps or import local media — trim, overlay images, detach audio, compress or export GIF.',
-        demo3_t: 'DeskPins (Win) & Scroll Reverser (macOS)',
-        demo3_d: 'Press F4 to pin any Windows app topmost with a red pushpin cursor; reverse macOS external mouse wheel only.',
-        demo4_t: 'Clipboard, Notes, Reminders & Offline QR',
-        demo4_d: 'Ditto-style clipboard history (Ctrl+O), auto-save rich-media notes, smart reminders & Ctrl+Q offline QR gen/scan.',
         inst_title: 'Quick Install', inst_sub: 'Install in seconds via one-liner, Homebrew, Scoop, or download portable binaries directly.',
         feat_title: 'Everything You Need, Locally', feat_sub: 'All features support customizable global hotkeys. No accounts, no cloud sync, zero telemetry — all files live cleanly inside MortisBoxData/.',
         f1_t: 'Screenshot, Pin & Native OCR', f1_d: 'Snipaste-style F1 hover window capture, pixel magnifier, annotations, floating Pin windows, and zero-footprint WinRT / Apple Vision OCR.',
@@ -385,14 +346,6 @@
         hero_title: '你的桌面工具箱，<br/>也是 AI 的工具箱。',
         hero_sub: '截图取色、OCR 提取文字、录屏剪辑、剪贴板管理，一个轻量开源工具箱就够了。通过<strong>内置 MCP 服务</strong>，AI Agent 也能整理录屏、创建提醒、查看网络请求。支持 Windows 和 macOS。',
         cta_download: '下载最新版本', cta_star: '★ GitHub 点个 Star', cta_mcp: '接入 MCP',
-        demo1_t: '截图、Pin 贴图与系统原生离线 OCR',
-        demo1_d: '按 F1 冻结屏幕框选标注、无边框置顶贴图，或调用 Windows WinRT / macOS Apple Vision 零体积离线提字。',
-        demo2_t: '高刷录屏与本地音视频多轨轻量剪辑',
-        demo2_d: '支持最高 240 fps 录屏或直接导入本地媒体，时间轴裁剪、限时遮挡、右键零拷贝分离音视频、压缩与 GIF 导出。',
-        demo3_t: '窗口置顶（Win）与滚轮反转（macOS）',
-        demo3_d: 'Windows 端按 F4 红色图钉点击置顶任意窗口；macOS 端仅反转外接鼠标滚轮，不误伤触控板自然滚动。',
-        demo4_t: '剪贴板、富媒体备忘、提醒与离线二维码',
-        demo4_d: 'Ditto 风格剪贴板（Ctrl+O 直开网址）、永久富媒体备忘录、周期日程提醒与 Ctrl+Q 离线二维码生成和扫码。',
         inst_title: '一键安装', inst_sub: '支持 PowerShell / 终端脚本、Homebrew、Scoop，或前往 Releases 直接下载绿色便携版。',
         feat_title: '高频效率工具，全部纯本地运行', feat_sub: '所有功能均支持自定义全局快捷键。无账号、无云同步、零遥测，所有数据保存在透明可读的 MortisBoxData/ 目录。',
         f1_t: '截图、贴图与原生 OCR', f1_d: '类似 Snipaste：F1 智能窗口悬停识别截图、像素放大镜取色、标注、置顶贴图与零体积 WinRT / Apple Vision 离线 OCR。',
