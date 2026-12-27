@@ -1095,7 +1095,6 @@ async function copyOcrResult() {
           @edit-image="editImageRequest = $event"
           @ocr="handleLightboxOcr"
         />
-        <QrCodeView v-else-if="appStore.activeTab === 'qrcode'" />
         <ProxyView
           v-else-if="appStore.activeTab === 'proxy' && appStore.settings.modules.proxy"
           @preview="previewMedia = $event"
@@ -1103,6 +1102,9 @@ async function copyOcrResult() {
         />
         <StorageView v-else-if="appStore.activeTab === 'storage'" />
         <SettingsView v-else-if="appStore.activeTab === 'settings'" />
+        <KeepAlive>
+          <QrCodeView v-if="appStore.activeTab === 'qrcode'" />
+        </KeepAlive>
       </main>
     </div>
 

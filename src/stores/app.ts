@@ -13,6 +13,11 @@ import type {
   WorkspaceNavTab,
 } from "@/types/models";
 
+export interface ProxyScrollAnchor {
+  key: string;
+  offset: number;
+}
+
 export type NavTab = WorkspaceNavTab | "storage" | "settings";
 
 export const DEFAULT_WORKSPACE_ORDER: readonly WorkspaceNavTab[] = [
@@ -157,6 +162,7 @@ export const useAppStore = defineStore("app", () => {
   const pendingQrSeq = ref(0);
   const qrReturnTab = ref<NavTab | null>(null);
   const proxySelectedId = ref<string | null>(null);
+  const proxyScrollAnchor = ref<ProxyScrollAnchor | null>(null);
   const proxyRunning = ref(false);
   const pendingProxyNav = ref<ProxyNavigatePayload | null>(null);
   const pendingProxyNavSeq = ref(0);
@@ -517,6 +523,7 @@ export const useAppStore = defineStore("app", () => {
     pendingQrSeq,
     qrReturnTab,
     proxySelectedId,
+    proxyScrollAnchor,
     proxyRunning,
     pendingProxyNav,
     pendingProxyNavSeq,

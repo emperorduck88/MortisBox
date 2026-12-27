@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { api, safeListen } from "@/api/tauri";
 import { useI18n } from "@/i18n";
-import { useAppStore } from "@/stores/app";
+import { useAppStore, type ProxyScrollAnchor } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { formatBytes } from "@/utils/format";
 import {
@@ -491,6 +491,26 @@ function handleListScroll(e: Event) {
   scrollTop.value = el.scrollTop;
 }
 
+function captureScrollAnchor(): ProxyScrollAnchor | null {
+  const top = listScrollRef.value?.scrollTop ?? 0;
+  if (top <= 0) return null;
+  const index = Math.floor(top / ROW_HEIGHT);
+  const key = virtualRows.value[index]?.key;
+  return key ? { key, offset: top - index * ROW_HEIGHT } : null;
+}
+
+function restoreScrollAnchor(anchor: ProxyScrollAnchor) {
+  const el = listScrollRef.value;
+  if (!el) return;
+  const index = virtualRows.value.findIndex(row => row.key === anchor.key);
+  if (index < 0) return;
+  const top = index * ROW_HEIGHT + anchor.offset;
+  if (Math.abs(el.scrollTop - top) > 1) {
+    el.scrollTop = top;
+    scrollTop.value = el.scrollTop;
+  }
+}
+
 function clampScrollPosition() {
   const el = listScrollRef.value;
   if (!el) return;
@@ -719,6 +739,8 @@ async function refreshAllMeta() {
     status.value = st;
     portText.value = String(st.port);
     exchanges.value = list;
+    const anchor = appStore.proxyScrollAnchor;
+    if (anchor) void nextTick(() => restoreScrollAnchor(anchor));
     ruleGroups.value = groups;
     if (!groups.some((g) => g.id === selectedGroupId.value) && groups[0]) {
       selectedGroupId.value = groups[0].id;
@@ -850,6 +872,7 @@ async function handleClear() {
     collapsedHosts.value = new Set();
     selectedId.value = null;
     appStore.proxySelectedId = null;
+    appStore.proxyScrollAnchor = null;
     detail.value = null;
     scrollTop.value = 0;
     backendSearchIds.value = null;
@@ -1364,12 +1387,7 @@ onMounted(async () => {
     "proxy-exchanges-batch",
     (batch) => {
       if (!batch || batch.length === 0) return;
-      // Anchor current visible top row so incoming requests NEVER jump or shift the user's scroll view
-      const el = listScrollRef.value;
-      const prevScrollTop = el ? el.scrollTop : scrollTop.value;
-      const anchorIdx = Math.floor(prevScrollTop / ROW_HEIGHT);
-      const anchorKey = virtualRows.value[anchorIdx]?.key ?? null;
-      const subOffset = prevScrollTop - anchorIdx * ROW_HEIGHT;
+      const anchor = captureScrollAnchor();
 
       const maxCap = Math.max(100, appStore.settings.proxy.maxItems || 2000);
       const merged = exchanges.value.concat(batch);
@@ -1385,18 +1403,7 @@ onMounted(async () => {
         scheduleBackendSearch(searchQuery.value);
       }
 
-      if (el && anchorKey && prevScrollTop > 0) {
-        void nextTick(() => {
-          const newIdx = virtualRows.value.findIndex((r) => r.key === anchorKey);
-          if (newIdx >= 0) {
-            const targetTop = newIdx * ROW_HEIGHT + subOffset;
-            if (Math.abs(el.scrollTop - targetTop) > 1) {
-              el.scrollTop = targetTop;
-              scrollTop.value = targetTop;
-            }
-          }
-        });
-      }
+      if (anchor) void nextTick(() => restoreScrollAnchor(anchor));
     }
   );
 
@@ -1445,6 +1452,8 @@ onMounted(async () => {
   unlistenCleared = await safeListen("proxy-exchanges-cleared", () => {
     exchanges.value = [];
     selectedId.value = null;
+    appStore.proxySelectedId = null;
+    appStore.proxyScrollAnchor = null;
     detail.value = null;
     status.value.capturedCount = 0;
   });
@@ -1482,6 +1491,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (listScrollRef.value) appStore.proxyScrollAnchor = captureScrollAnchor();
   unlistenBatch?.();
   unlistenUpdated?.();
   unlistenStatus?.();

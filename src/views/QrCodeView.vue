@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onActivated, ref, watch } from "vue";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "@/api/tauri";
 import { useI18n } from "@/i18n";
@@ -21,6 +21,21 @@ const exportSize = ref(512);
 const fgColor = ref("#111827");
 const bgColor = ref("#ffffff");
 const advancedMode = ref(false);
+const inputEl = ref<HTMLTextAreaElement | null>(null);
+const editorEl = ref<HTMLElement | null>(null);
+const scroll = { input: 0, editor: 0 };
+
+function restoreScroll() {
+  if (inputEl.value) inputEl.value.scrollTop = scroll.input;
+  if (editorEl.value) editorEl.value.scrollTop = scroll.editor;
+}
+
+onActivated(restoreScroll);
+
+function resetScroll() {
+  scroll.input = scroll.editor = 0;
+  restoreScroll();
+}
 
 const activeQrHotkey = computed(() => {
   if (appStore.settings.hotkeys.paused) return "";
@@ -37,6 +52,7 @@ watch(
   () => appStore.pendingQrSeq,
   () => {
     if (appStore.pendingQrUrl) {
+      if (inputText.value !== appStore.pendingQrUrl) resetScroll();
       inputText.value = appStore.pendingQrUrl;
       appStore.pendingQrUrl = null;
     }
@@ -68,6 +84,7 @@ const svgData = computed(() => {
 const isTooLong = computed(() => Boolean(trimmed.value) && !qrMatrix.value);
 
 function clearInput() {
+  resetScroll();
   inputText.value = "";
 }
 
@@ -243,6 +260,8 @@ async function pinQr() {
       </div>
 
       <textarea
+        ref="inputEl"
+        @scroll="scroll.input = inputEl?.scrollTop ?? 0"
         :value="textareaDisplayValue"
         rows="3"
         :placeholder="t('qr.inputPlaceholder')"
@@ -259,6 +278,8 @@ async function pinQr() {
       <!-- Left: URL Parameters Editor (Advanced Mode) -->
       <div
         v-if="advancedMode"
+        ref="editorEl"
+        @scroll="scroll.editor = editorEl?.scrollTop ?? 0"
         class="flex-1 min-w-0 flex flex-col p-3.5 overflow-y-auto gap-3"
       >
         <div class="flex items-center justify-between gap-2">
