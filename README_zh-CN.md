@@ -168,6 +168,8 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
 
 ## 本地 MCP 服务（AI Agent 接入）
 
+[![MortisBox MCP server on Glama](https://glama.ai/mcp/servers/emperorduck88/MortisBox/badges/score.svg)](https://glama.ai/mcp/servers/emperorduck88/MortisBox)
+
 MortisBox 内置按需启用的 **Model Context Protocol（MCP）** 本地服务（默认关闭），基于 **Streamable HTTP**（`JSON-RPC 2.0`，支持协议版本 `2025-06-18` / `2025-03-26` / `2024-11-05`），让 **Cursor**、**Claude Code** 等外部 AI Agent 直接检索并调用已开启的工具。
 
 1. 打开 **偏好设置 → MCP**，开启「启用本地 MCP HTTP 服务」，按需开关要暴露的工具分组。

@@ -168,6 +168,8 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 
 ## Local MCP Server (AI Agent Integration)
 
+[![MortisBox MCP server on Glama](https://glama.ai/mcp/servers/emperorduck88/MortisBox/badges/score.svg)](https://glama.ai/mcp/servers/emperorduck88/MortisBox)
+
 MortisBox ships with an opt-in **Model Context Protocol (MCP)** server (disabled by default) that lets external AI agents — such as **Cursor**, **Claude Code**, or other MCP clients — call the enabled tools over **Streamable HTTP** (`JSON-RPC 2.0`, protocol versions `2025-06-18` / `2025-03-26` / `2024-11-05`).
 
 1. Open **Settings → MCP**, enable **Enable local MCP HTTP server**, and pick which tool groups to expose.
