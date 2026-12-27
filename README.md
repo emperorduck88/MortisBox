@@ -6,9 +6,8 @@
 
 <p align="center">
   <strong>Your desktop toolbox. Your AI’s toolbox, too.</strong><br />
-  A lightweight, open-source app combining everyday features from Snipaste, OBS, CapCut, Charles/Proxyman, DeskPins, Scroll Reverser and Ditto.<br /><br />
-  <sub>Screenshots · Color picker · OCR · Recording · Multi-track editing · GIF export · HTTP(S) capture · Request and response mocking · Window pinning · Scroll reversal · Clipboard · Notes · Reminders · Offline QR</sub><br /><br />
-  <strong>The built-in <a href="#local-mcp-server-ai-agent-integration">MCP server</a> lets AI agents use the tools you enable.</strong>
+  Extract text from screenshots, trim recordings into GIFs, search clipboard history and debug HTTP APIs on Windows and macOS.<br />
+  Enable the local <a href="#local-mcp-server-ai-agent-integration">MCP server</a> to let your AI client organize recordings, find notes or set reminders.
 </p>
 
 <p align="center">
@@ -17,16 +16,25 @@
 
 <p align="center">
   <a href="https://github.com/emperorduck88/MortisBox/releases/latest"><img src="https://img.shields.io/github/v/release/emperorduck88/MortisBox?label=Download&color=2ea44f" alt="Download Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Size-~3%E2%80%935%20MB-0ea5e9" alt="~3–5 MB" />
+  <img src="https://img.shields.io/badge/Size-~4%E2%80%936%20MB-0ea5e9" alt="~4–6 MB" />
   <a href="#local-mcp-server-ai-agent-integration"><img src="https://img.shields.io/badge/MCP-Server%20Built--in-7354cc" alt="Built-in MCP server" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=black" alt="Rust" />
-  <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white" alt="Vue 3" />
   <a href="https://github.com/emperorduck88/MortisBox/stargazers"><img src="https://img.shields.io/github/stars/emperorduck88/MortisBox?style=social" alt="GitHub Stars" /></a>
 </p>
 
----
+<p align="center">
+  <strong><a href="https://github.com/emperorduck88/MortisBox/releases/latest">Download for Windows / macOS</a></strong> · <a href="#quick-install">Quick Install</a> · <a href="https://emperorduck88.github.io/MortisBox/offline-ocr/">Offline OCR</a> · <a href="https://emperorduck88.github.io/MortisBox/clipboard-history/">Clipboard history</a>
+</p>
+
+| [Turn a recording into a GIF](https://emperorduck88.github.io/MortisBox/screen-to-gif/) | [Manage notes with MCP](https://emperorduck88.github.io/MortisBox/mcp-server/) |
+| :---: | :---: |
+| ![Turn a recording into a GIF](./docs/assets/guide-record.gif) | ![Manage notes with MCP](./docs/assets/guide-mcp-notes.gif) |
+
+Install FFmpeg from Settings to record on Windows or to edit and export GIFs on either platform.
+
+If MortisBox saves you time, a **Star** at the top of this page helps others find it.
+
+### Full 60-second tour
 
 https://github.com/user-attachments/assets/9e50950b-fb30-4d9f-85b7-b3227deef5d4
 
@@ -39,7 +47,7 @@ Press F1 to grab a screenshot or pick a color. Press F2 to record a walkthrough,
 | | MortisBox | Separate apps |
 | :--- | :--- | :--- |
 | Everyday tools | One place to set shortcuts for screenshots, recordings, editing and clipboard history | Configure shortcuts and resolve conflicts app by app |
-| Download | **~3–5 MB** | Separate downloads and installers |
+| Download | **~4–6 MB** | Separate downloads and installers |
 | AI agents | Built-in MCP server with individually selectable tool groups | Integration varies by app |
 | Debugging | Capture traffic, mock requests and responses, replay requests and compare pinned images | Switch between proxy, screenshot and recording tools |
 | Privacy and storage | Local-first, no login, zero telemetry and a portable Windows build | Separate settings and data folders |

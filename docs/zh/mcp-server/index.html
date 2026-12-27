@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>给 AI 客户端接入本地 MCP 服务 | MortisBox</title>
+<meta name="description" content="用一条测试便签，在 Cursor、Claude Code 或 Codex 里验证 MortisBox 的连接。服务默认关闭，使用 Streamable HTTP。">
+<link rel="canonical" href="https://emperorduck88.github.io/MortisBox/zh/mcp-server/">
+  <meta property="og:url" content="https://emperorduck88.github.io/MortisBox/zh/mcp-server/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+<link rel="alternate" hreflang="en" href="https://emperorduck88.github.io/MortisBox/mcp-server/"><link rel="alternate" hreflang="zh-CN" href="https://emperorduck88.github.io/MortisBox/zh/mcp-server/"><link rel="alternate" hreflang="x-default" href="https://emperorduck88.github.io/MortisBox/mcp-server/">
+<meta property="og:title" content="给 AI 客户端接入本地 MCP 服务 | MortisBox">
+<meta property="og:description" content="用一条测试便签，在 Cursor、Claude Code 或 Codex 里验证 MortisBox 的连接。服务默认关闭，使用 Streamable HTTP。">
+<meta property="og:image" content="https://emperorduck88.github.io/MortisBox/assets/guide-mcp.webp">
+<link rel="icon" href="../../assets/logo.png">
+<link rel="stylesheet" href="../../guides.css">
+</head><body>
+<header><a href="../../index.html"><img width="36" height="36" src="../../assets/logo.png" alt="">MortisBox</a>
+<a href="../../mcp-server/index.html" hreflang="en">English</a></header>
+<main><small>WINDOWS 10 / 11　 +　 macOS 12.3+</small>
+<h1>给 AI 客户端接入本地 MCP 服务</h1><p>用一条测试便签，在 Cursor、Claude Code 或 Codex 里验证 MortisBox 的连接。服务默认关闭，使用 Streamable HTTP。</p>
+<div class="actions"><a href="https://github.com/emperorduck88/MortisBox/releases/latest">免费下载 ↓</a><a href="https://github.com/emperorduck88/MortisBox#local-mcp-server-ai-agent-integration">MCP 文档 ↗</a></div>
+<img class="demo" src="../../assets/guide-mcp.webp" width="960" height="540" alt="给 AI 客户端接入本地 MCP 服务">
+<section><span>01</span><div><h2>先建一条测试便签</h2><p>在没有私人便签的测试环境中，新建标题为「周五演示」、内容为「检查导出」的便签。授权范围是整个工具组。</p></div></section><section><span>02</span><div><h2>在同一台电脑连接</h2><p>进入设置 → MCP，开启服务，只勾选便签组。复制 MCP 配置，把地址和 Bearer 凭据填到客户端对应的 HTTP MCP 设置中。默认地址是 http://127.0.0.1:18888/mcp。不要公开配置。</p></div></section><section><span>03</span><div><h2>验证能否找到标题</h2><p>向客户端发送「用 notes_list 查找周五演示，只返回标题」。便签组也具备写入能力。客户端可能把工具结果发给模型服务商，测试结束后可关闭服务。</p></div></section>
+<nav aria-label="相关教程"><a href="../screen-to-gif/index.html">把屏幕录制剪成 GIF →</a><a href="../offline-ocr/index.html">离线识别截图里的文字 →</a><a href="../clipboard-history/index.html">把剪贴板里的内容存成便签 →</a></nav>
+<footer><a href="https://github.com/emperorduck88/MortisBox">喜欢 MortisBox？在 GitHub 上点个 Star ↗</a></footer></main>
+</body></html>

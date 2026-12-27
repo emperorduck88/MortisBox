@@ -6,9 +6,8 @@
 
 <p align="center">
   <strong>你的桌面工具箱，也是 AI 的工具箱。</strong><br />
-  轻量开源，集 Snipaste、OBS、剪映轻量版、Charles/Proxyman 轻量版、DeskPins、Scroll Reverser 和 Ditto 的常用功能于一身。<br /><br />
-  <sub>截图贴图 · 取色 · OCR · 高刷录屏 · 多轨剪辑 · GIF 导出 · HTTP(S) 抓包 · Mock 请求与响应 · 窗口置顶 · 滚轮反转 · 剪贴板 · 备忘录 · 提醒 · 离线二维码</sub><br /><br />
-  <strong>内置 <a href="#本地-mcp-服务ai-agent-接入">MCP Server</a>，让 AI Agent 直接调用你开启的工具。</strong>
+  在 Windows 和 macOS 上截图提字、录屏剪 GIF、查剪贴板，还能调试 HTTP 接口。<br />
+  按需开启本地 <a href="#本地-mcp-服务ai-agent-接入">MCP 服务</a>，让 AI 帮你归档录屏、查找备忘录或设置提醒。
 </p>
 
 <p align="center">
@@ -17,16 +16,25 @@
 
 <p align="center">
   <a href="https://github.com/emperorduck88/MortisBox/releases/latest"><img src="https://img.shields.io/github/v/release/emperorduck88/MortisBox?label=Download&color=2ea44f" alt="下载最新版本" /></a>
-  <img src="https://img.shields.io/badge/Size-~3%E2%80%935%20MB-0ea5e9" alt="~3–5 MB" />
+  <img src="https://img.shields.io/badge/Size-~4%E2%80%936%20MB-0ea5e9" alt="~4–6 MB" />
   <a href="#本地-mcp-服务ai-agent-接入"><img src="https://img.shields.io/badge/MCP-Server%20Built--in-7354cc" alt="Built-in MCP server" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=black" alt="Rust" />
-  <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white" alt="Vue 3" />
   <a href="https://github.com/emperorduck88/MortisBox/stargazers"><img src="https://img.shields.io/github/stars/emperorduck88/MortisBox?style=social" alt="GitHub Stars" /></a>
 </p>
 
----
+<p align="center">
+  <strong><a href="https://github.com/emperorduck88/MortisBox/releases/latest">下载 Windows / macOS 版</a></strong> · <a href="#一键安装">一键安装</a> · <a href="https://emperorduck88.github.io/MortisBox/zh/offline-ocr/">离线 OCR</a> · <a href="https://emperorduck88.github.io/MortisBox/zh/clipboard-history/">剪贴板历史</a>
+</p>
+
+| [录屏转 GIF](https://emperorduck88.github.io/MortisBox/zh/screen-to-gif/) | [用 MCP 整理备忘录](https://emperorduck88.github.io/MortisBox/zh/mcp-server/) |
+| :---: | :---: |
+| ![录屏转 GIF](./docs/assets/guide-record.gif) | ![用 MCP 整理备忘录](./docs/assets/guide-mcp-notes.gif) |
+
+Windows 录屏和两个平台的剪辑、GIF 导出需要 FFmpeg，可在设置中按需安装。
+
+如果 MortisBox 帮你省了时间，欢迎在页面顶部点个 **Star**，让更多人发现它。
+
+### 60 秒完整演示
 
 https://github.com/user-attachments/assets/9e50950b-fb30-4d9f-85b7-b3227deef5d4
 
@@ -39,7 +47,7 @@ https://github.com/user-attachments/assets/9e50950b-fb30-4d9f-85b7-b3227deef5d4
 | | MortisBox | 使用多个独立应用时 |
 | :--- | :--- | :--- |
 | 日常操作 | 截图、录屏、剪辑和剪贴板共用一套快捷键设置 | 分别配置，遇到冲突时逐个调整 |
-| 下载体积 | **约 3–5 MB** | 各自下载安装 |
+| 下载体积 | **约 4–6 MB** | 各自下载安装 |
 | AI 协作 | 内置 MCP Server，可按分组开放工具 | 取决于各应用的接入方式 |
 | 开发调试 | 抓包、Mock 请求与响应、重放请求、贴图对比 | 在抓包、截图和录屏软件间切换 |
 | 隐私与存储 | 本地优先，无需登录，零遥测，Windows 支持绿色便携模式 | 各自管理账号、配置和数据 |

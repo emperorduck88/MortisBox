@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="canonical" href="https://emperorduck88.github.io/MortisBox/">
+  <meta property="og:url" content="https://emperorduck88.github.io/MortisBox/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "MortisBox", "url": "https://emperorduck88.github.io/MortisBox/", "applicationCategory": "UtilitiesApplication", "operatingSystem": ["Windows 10/11", "macOS 12.3+"], "license": "https://github.com/emperorduck88/MortisBox/blob/main/LICENSE", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "downloadUrl": "https://github.com/emperorduck88/MortisBox/releases/latest"}</script>
   <title>MortisBox — Lightweight Desktop Toolbox with a Built-in MCP Server</title>
   <meta name="description" content="Screenshots, OCR, recording, editing, HTTP(S) capture and request and response mocking in one desktop toolbox for Windows and macOS. AI agents can use it via MCP." />
   <meta property="og:title" content="MortisBox — Lightweight Desktop Toolbox with a Built-in MCP Server" />
@@ -166,6 +171,8 @@
       text-align: center; color: var(--muted); font-size: 13px;
     }
     .hidden { display: none !important; }
+    html[lang="en"] #guides [lang="zh-CN"], html[lang="zh-CN"] #guides [lang="en"] { display:none; }
+    @media(max-width:540px){.nav{flex-wrap:wrap;gap:10px}.nav-actions{flex-wrap:wrap;gap:10px}}
   </style>
 </head>
 <body>
@@ -188,7 +195,7 @@
     <section class="hero">
       <img class="hero-logo" src="./assets/logo.png" alt="MortisBox Logo" />
       <div class="pill-row">
-        <span class="pill accent">~3–5 MB</span>
+        <span class="pill accent">~4–6 MB</span>
         <span class="pill">Tauri v2 · Rust · Vue 3</span>
         <span class="pill" data-i18n="pill_offline">Local-First · Zero Telemetry</span>
         <span class="pill" data-i18n="pill_mcp">Built-in MCP Server</span>
@@ -259,8 +266,8 @@
           <tbody>
             <tr>
               <td data-i18n="cmp_r1">Download Size</td>
-              <td class="good">~3–5 MB</td>
-              <td data-i18n="cmp_r1b">300 MB – 1 GB+ across 7–8 apps</td>
+              <td class="good">~4–6 MB</td>
+              <td data-i18n="cmp_r1b">Varies by app and extensions</td>
             </tr>
             <tr>
               <td data-i18n="cmp_r2">Privacy</td>
@@ -279,6 +286,26 @@
             </tr>
           </tbody>
         </table>
+      </div>
+    </section>
+    <section class="section" id="guides">
+      <div lang="en">
+        <h2 class="section-title">Step-by-step guides</h2>
+        <div class="bento">
+          <a class="card feat" href="./screen-to-gif/index.html">Turn a screen recording into a GIF →</a>
+          <a class="card feat" href="./offline-ocr/index.html">Copy text from a screenshot offline →</a>
+          <a class="card feat" href="./mcp-server/index.html">Connect a local MCP server to your AI client →</a>
+          <a class="card feat" href="./clipboard-history/index.html">Save clipboard history as local notes →</a>
+</div>
+      </div>
+      <div lang="zh-CN">
+        <h2 class="section-title">使用教程</h2>
+        <div class="bento">
+          <a class="card feat" href="./zh/screen-to-gif/index.html">把屏幕录制剪成 GIF →</a>
+          <a class="card feat" href="./zh/offline-ocr/index.html">离线识别截图里的文字 →</a>
+          <a class="card feat" href="./zh/mcp-server/index.html">给 AI 客户端接入本地 MCP 服务 →</a>
+          <a class="card feat" href="./zh/clipboard-history/index.html">把剪贴板里的内容存成便签 →</a>
+</div>
       </div>
     </section>
   </main>
@@ -334,7 +361,7 @@
         f9_t: 'HTTP/HTTPS MITM Capture Proxy', f9_d: 'For frontend development, inspect HTTP(S) traffic and SSE streams, mock requests and responses, replay requests or switch environments with Map Remote.',
         f10_t: 'Built-in Local MCP Server', f10_d: 'Choose which tools your agent can use. Ask it to find a copied snippet, organize recordings or save a request to a note. The local server is off by default.',
         cmp_title: 'Why MortisBox?', cmp_h1: 'Dimension', cmp_h3: 'Typical Multi-App / Electron Stack',
-        cmp_r1: 'Download Size', cmp_r1b: '300 MB – 1 GB+ across 7–8 apps',
+        cmp_r1: 'Download Size', cmp_r1b: 'Varies by app and extensions',
         cmp_r2: 'Privacy', cmp_r2a: 'Local-first, no login, zero telemetry', cmp_r2b: 'Cloud accounts & background analytics',
         cmp_r3: 'Heavy Extensions', cmp_r3a: 'On-demand FFmpeg & SenseVoice ASR', cmp_r3b: 'Always bundled, high idle RAM',
         cmp_r4: 'License', cmp_r4b: 'Closed source / paid subscriptions'
@@ -359,7 +386,7 @@
         f9_t: 'HTTP/HTTPS 抓包代理（MITM）', f9_d: '适合前端联调。查看 HTTP(S) 请求和 SSE 事件流，Mock 请求与响应，重放请求，或用 Map Remote 切换环境。',
         f10_t: '内置本地 MCP 服务（AI Agent）', f10_d: '按需开放工具，让 AI Agent 查找复制过的文字、整理录屏，或把请求保存到备忘录。服务默认关闭，仅监听本机。',
         cmp_title: '为什么选择 MortisBox？', cmp_h1: '对比维度', cmp_h3: '传统多软件 / Electron 方案',
-        cmp_r1: '安装包体积', cmp_r1b: '多个软件合计 300 MB – 1 GB+',
+        cmp_r1: '安装包体积', cmp_r1b: '取决于所选应用和扩展',
         cmp_r2: '隐私与联网', cmp_r2a: '纯本地优先，无登录无遥测', cmp_r2b: '需注册登录、后台云同步与统计上报',
         cmp_r3: '重型媒体 / AI', cmp_r3a: '按需下载 FFmpeg 与 SenseVoice', cmp_r3b: '强制打包内置，常驻内存占用高',
         cmp_r4: '开源协议', cmp_r4b: '闭源 / 付费订阅'
