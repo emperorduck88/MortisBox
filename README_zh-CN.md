@@ -5,8 +5,10 @@
 <h1 align="center">MortisBox</h1>
 
 <p align="center">
-  <strong>仅约 4–5 MB、纯本地优先的跨平台全能工具箱 —— Snipaste + OBS + 剪映轻量版 + Charles/Proxyman 轻量版 + DeskPins + Scroll Reverser + Ditto + 本地 MCP 服务多合一。</strong><br />
-  <sub>截图贴图与原生 OCR · 高刷录屏与多轨剪辑 · HTTP/HTTPS 抓包代理 · 内置 MCP 服务（支持 AI Agent 调用）· 窗口置顶图钉（Win）· 鼠标滚轮反转（macOS）· 剪贴板 · 备忘录 · 提醒 · 离线二维码</sub>
+  <strong>你的桌面工具箱，也是 AI 的工具箱。</strong><br />
+  轻量开源，集 Snipaste、OBS、剪映轻量版、Charles/Proxyman 轻量版、DeskPins、Scroll Reverser 和 Ditto 的常用功能于一身。<br /><br />
+  <sub>截图贴图 · 取色 · OCR · 高刷录屏 · 多轨剪辑 · GIF 导出 · HTTP(S) 抓包 · Mock 请求与响应 · 窗口置顶 · 滚轮反转 · 剪贴板 · 备忘录 · 提醒 · 离线二维码</sub><br /><br />
+  <strong>内置 <a href="#本地-mcp-服务ai-agent-接入">MCP Server</a>，让 AI Agent 直接调用你开启的工具。</strong>
 </p>
 
 <p align="center">
@@ -15,7 +17,8 @@
 
 <p align="center">
   <a href="https://github.com/emperorduck88/MortisBox/releases/latest"><img src="https://img.shields.io/github/v/release/emperorduck88/MortisBox?label=Download&color=2ea44f" alt="下载最新版本" /></a>
-  <img src="https://img.shields.io/badge/体积-~3.8%20MB%20Win%20%7C%20~8.9--9.4%20MB%20macOS-0ea5e9" alt="应用体积" />
+  <img src="https://img.shields.io/badge/Size-~3%E2%80%935%20MB-0ea5e9" alt="~3–5 MB" />
+  <a href="#本地-mcp-服务ai-agent-接入"><img src="https://img.shields.io/badge/MCP-Server%20Built--in-7354cc" alt="Built-in MCP server" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=black" alt="Rust" />
@@ -44,22 +47,38 @@
 
 ## 为什么选择 MortisBox？
 
-日常办公与开发调试常常要同时挂着 **Snipaste + OBS Studio + 剪映 + Charles/Proxyman + DeskPins + Scroll Reverser + Ditto + 便签软件**，动辄占用几百 MB 到上 GB 硬盘与后台内存，还伴随快捷键冲突和登录/遥测。**MortisBox** 基于 **Tauri v2（Rust）** 与 **Vue 3** 构建，将这些高频能力浓缩进一个 **~4–5 MB** 的纯本地原生应用里——**无账号、无云同步、零遥测**，MIT 开源免费。
+按 F1 截图取色，按 F2 录下操作，再把关键几秒剪成 GIF。MortisBox 把这些常用工具放在同一个桌面应用里，剪贴板历史、备忘录和提醒也随手可用。
 
-| 对比维度 | **MortisBox** | **传统多软件 / Electron 方案** |
+| | MortisBox | 使用多个独立应用时 |
 | :--- | :--- | :--- |
-| **一站式替代** | **Snipaste**（截图/贴图/OCR）+ **OBS**（高刷录屏）+ **剪映轻量版**（多轨裁剪/遮挡/分离/GIF）+ **Charles/Proxyman 轻量版**（HTTP/HTTPS 抓包代理）+ **DeskPins**（Win 窗口图钉置顶）+ **Scroll Reverser**（macOS 滚轮反转）+ **Ditto**（剪贴板）+ 备忘录与提醒 | 7–8 个独立软件常驻后台，快捷键易冲突 |
-| **安装包体积** | **~3.8 MB**（Win 安装版）/ **~4.9 MB**（Win 绿色便携版）/ **~8.9 MB**（macOS arm64）/ **~9.4 MB**（macOS x64） | 多个软件合计 300 MB – 1 GB+ |
-| **隐私与联网** | **100% 纯本地离线**，无登录、无遥测，数据目录 `MortisBoxData/` 清晰可读 | 需注册登录、后台云同步与统计上报 |
-| **AI Agent 接入** | **内置本地 MCP 服务**（默认关闭，仅监听 `127.0.0.1`，支持按分组开关供 AI 直接调用） | 需手动复制粘贴或自行编写胶水脚本 |
-| **重型媒体 / AI** | **按需下载扩展**（FFmpeg 与 SenseVoice 离线转文字），独立短命子进程用完即释 | 强制打包内置，常驻内存占用高 |
-| **开源与便携** | **MIT 开源**，Windows 解压即用真便携模式 | 闭源 / 付费订阅 / 数据散落系统目录 |
+| 日常操作 | 截图、录屏、剪辑和剪贴板共用一套快捷键设置 | 分别配置，遇到冲突时逐个调整 |
+| 下载体积 | **约 3–5 MB** | 各自下载安装 |
+| AI 协作 | 内置 MCP Server，可按分组开放工具 | 取决于各应用的接入方式 |
+| 开发调试 | 抓包、Mock 请求与响应、重放请求、贴图对比 | 在抓包、截图和录屏软件间切换 |
+| 隐私与存储 | 本地优先，无需登录，零遥测，Windows 支持绿色便携模式 | 各自管理账号、配置和数据 |
+| 可选扩展 | 按需下载 FFmpeg 和 SenseVoice 离线语音识别组件 | 取决于各应用的安装包 |
+
+## 让 AI Agent 直接使用 MortisBox
+
+在 **偏好设置 → MCP** 开启本地服务，选择工具分组，点击 **复制 MCP 配置**。接入 Cursor、Claude Code、Codex 等支持 MCP 的客户端后，就可以试试下面这些指令。
+
+| 你可以这样说 | Agent 可以调用的功能 |
+| :--- | :--- |
+| 帮我找一下刚才复制的那段 JSON。 | 只读检索剪贴板历史 |
+| 把今天的录屏移到「产品演示」文件夹。 | 检索媒体库并移动文件 |
+| 明天下午三点提醒我检查上线情况。 | 创建本地提醒 |
+| 查一下最近一次返回 500 的订单请求，把关键信息记到备忘录。 | 查询请求和响应，写入备忘录 |
+| 在测试环境为商品列表接口 Mock 请求与响应，匹配第一页请求并返回 20 条商品数据。 | 按请求匹配规则返回自定义响应 |
+
+服务默认关闭，仅监听本机。外部 AI 客户端可能将工具结果发送给模型提供商，请按需开放工具。
+
+[接入 MCP 与查看权限说明](#本地-mcp-服务ai-agent-接入) · [一键安装](#一键安装)
 
 ## 视频演示
 
 https://github.com/user-attachments/assets/9bf80186-b37b-4027-9d01-6de04c41f17c
 
-> 1080p HD · 45 秒高满屏快节奏宣传片 · 中英双语字幕 + 轻科技感 BGM —— 演示「~4 MB 替代 6 款软件（Snipaste + OBS + 剪映轻量版 + DeskPins + Scroll Reverser + Ditto）」、`F1` 智能窗口悬停截图/贴图/原生 OCR、`F4` Win 红图钉窗口置顶、macOS 滚轮反转、`F2` 240fps 录屏与多轨分离剪辑、剪贴板/备忘录/提醒/`Ctrl+Q` 离线二维码扫码及深浅双主题切换。
+> 视频展示截图、贴图、OCR、窗口置顶、录屏和多轨剪辑等桌面功能。
 
 ## 一键安装
 
@@ -88,7 +107,7 @@ brew install --cask emperorduck88/tap/mortisbox
 curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.sh | bash
 ```
 
-> **手动下载**：也可直接前往 [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) 获取安装包 —— **Windows 推荐使用绿色便携版**（`*-x64-portable.zip`，约 4.9 MB，解压到任意可写目录直接运行 `MortisBox.exe`，亦提供约 3.8 MB 的 `setup.exe` 安装版）；**macOS** 下载对应芯片的 `.dmg`（Apple Silicon 约 8.9 MB / Intel 约 9.4 MB）拖入应用程序即可。
+> **[手动下载](https://github.com/emperorduck88/MortisBox/releases/latest)** · Windows 可选便携版（解压 `*-x64-portable.zip` 后运行 `MortisBox.exe`）或安装版（`setup.exe`）。macOS 请按芯片选择 Apple Silicon（`aarch64`）或 Intel（`x64`）的 `.dmg`，将 MortisBox 拖入应用程序。
 
 ## 核心特性
 
@@ -118,9 +137,9 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
   - 内置独立二维码标签页，输入链接或任意文本即可纯本地离线实时预览，支持自定义容错率、配色与尺寸、离线识别二维码图片，一键复制图片、保存 PNG 或贴图到屏幕。
 - **HTTP/HTTPS 抓包代理（类似 Charles / Proxyman，按需懒加载）**
   - 未启用时零开销；开启后支持 MITM HTTPS 解密、SSE 流式抓包、域名分组、全文搜索、`Ctrl+F` 详情查找、嵌套 JSON 展开以及 cURL 复制与重放。
-  - 内置 **Map Remote / Map Local / Header / Mock** 重写规则与前后 Diff 对比、应用/URL 允许与屏蔽列表、内存/磁盘分档大包缓存、**手机扫码安装 CA 证书**，并支持自动接管系统代理与退出/崩溃自动还原。
+  - 内置 **Map Remote / Map Local / Header / Mock 请求与响应** 重写规则与前后 Diff 对比、应用/URL 允许与屏蔽列表、内存/磁盘分档大包缓存、**手机扫码安装 CA 证书**，并支持自动接管系统代理与退出/崩溃自动还原。
 - **内置本地 MCP 服务（供外部 AI Agent 调用，按需开启）**
-  - 默认关闭；在「偏好设置 → MCP」开启后，通过本地回环地址（`http://127.0.0.1:18888/mcp`）供 Cursor / Claude Code 等外部 AI Agent 直接调用 **5 大可开关工具分组**（网络抓包代理、媒体库、备忘录、提醒、只读剪贴板）。
+  - 默认关闭；在「偏好设置 → MCP」开启后，通过本地回环地址（`http://127.0.0.1:18888/mcp`）供 Cursor / Claude Code 等外部 AI Agent 直接调用 **可独立开关的工具分组**（网络抓包代理、媒体库、备忘录、提醒、只读剪贴板）。
   - 默认启用常量时间 Bearer Token 鉴权、拒绝浏览器 `Origin` 与非回环 `Host`（防 DNS 重绑定）、敏感请求头自动脱敏（重放仍保留原头），并支持一键「复制 MCP 配置」。详见下方 [本地 MCP 服务](#本地-mcp-服务ai-agent-接入)。
 - **任意窗口置顶（类似 DeskPins，仅 Windows）**
   - 按 `F4`（或托盘/侧栏点击）切换抗锯齿红色图钉光标，点击任意窗口即可一键置顶或取消置顶（`HWND_TOPMOST`），并带置顶边框高亮提示。
@@ -132,6 +151,12 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
   - 内置「存储空间」管理页，直观查看各模块占用、一键打开目录、恢复异常中断遗留的 `temp/` 录制缓存或清理缓存目录。
 - **中英双语界面、双主题与侧栏拖拽排序**
   - 内置 **简体中文 / English** 一键切换、**跟随系统 / 深色（Apple 石墨蓝）/ 浅色（暖米纸）** 主题，支持工作区侧边栏拖拽排序、`F1`/`F2` 二次按下切换取消/隐藏，以及静默开机自启不闪主窗。
+
+## 也很适合前端开发者
+
+- **还原设计稿** · 按 F1 截取设计稿并贴在页面上方，用 Alt + 滚轮调整透明度，检查间距、颜色和对齐。
+- **联调接口** · 用 Map Remote 切换开发环境，Mock 请求与响应来测试空列表和错误状态，或查看 SSE 事件排查流式输出问题。
+- **反馈 Bug** · 按 F2 录下复现过程，裁成 GIF 附在 Issue 里。
 
 ## 平台支持矩阵
 
@@ -154,7 +179,7 @@ curl -fsSL https://raw.githubusercontent.com/emperorduck88/MortisBox/main/instal
 
 ## 本地 MCP 服务（AI Agent 接入）
 
-MortisBox 内置按需启用的 **Model Context Protocol（MCP）** 本地服务（默认关闭），基于 **Streamable HTTP**（`JSON-RPC 2.0`，支持协议版本 `2025-06-18` / `2025-03-26` / `2024-11-05`），让 **Cursor**、**Claude Code** 等外部 AI Agent 直接检索并调用项目中的大部分高频功能。
+MortisBox 内置按需启用的 **Model Context Protocol（MCP）** 本地服务（默认关闭），基于 **Streamable HTTP**（`JSON-RPC 2.0`，支持协议版本 `2025-06-18` / `2025-03-26` / `2024-11-05`），让 **Cursor**、**Claude Code** 等外部 AI Agent 直接检索并调用已开启的工具。
 
 1. 打开 **偏好设置 → MCP**，开启「启用本地 MCP HTTP 服务」，按需开关要暴露的工具分组。
 2. 点击 **复制 MCP 配置**，粘贴到客户端 MCP 配置中即可接入：
@@ -171,6 +196,7 @@ MortisBox 内置按需启用的 **Model Context Protocol（MCP）** 本地服务
   }
 }
 ```
+> **数据范围** · 本地运行的是 MCP 服务。外部客户端可能将工具结果发送给模型提供商。请求体和响应体仍可能含有敏感信息，建议用测试数据，只开启需要的分组。
 
 | 工具分组 | 暴露能力 |
 | :--- | :--- |

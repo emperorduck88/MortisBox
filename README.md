@@ -5,8 +5,10 @@
 <h1 align="center">MortisBox</h1>
 
 <p align="center">
-  <strong>~4–5 MB, 100% offline-first desktop toolbox — Snipaste + OBS + CapCut (lite) + Charles/Proxyman (lite) + DeskPins + Scroll Reverser + Ditto + Local MCP Server in one native app.</strong><br />
-  <sub>Screenshot &amp; native OCR · High-FPS recorder &amp; multi-track mini editor · HTTP/HTTPS MITM proxy · Built-in MCP server for AI agents · Window pin (Win) · Mouse scroll reverser (macOS) · Clipboard · Notes · Reminders · Offline QR</sub>
+  <strong>Your desktop toolbox. Your AI’s toolbox, too.</strong><br />
+  A lightweight, open-source app combining everyday features from Snipaste, OBS, CapCut, Charles/Proxyman, DeskPins, Scroll Reverser and Ditto.<br /><br />
+  <sub>Screenshots · Color picker · OCR · Recording · Multi-track editing · GIF export · HTTP(S) capture · Request and response mocking · Window pinning · Scroll reversal · Clipboard · Notes · Reminders · Offline QR</sub><br /><br />
+  <strong>The built-in <a href="#local-mcp-server-ai-agent-integration">MCP server</a> lets AI agents use the tools you enable.</strong>
 </p>
 
 <p align="center">
@@ -15,7 +17,8 @@
 
 <p align="center">
   <a href="https://github.com/emperorduck88/MortisBox/releases/latest"><img src="https://img.shields.io/github/v/release/emperorduck88/MortisBox?label=Download&color=2ea44f" alt="Download Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Size-~3.8%20MB%20Win%20%7C%20~8.9--9.4%20MB%20macOS-0ea5e9" alt="App Size" />
+  <img src="https://img.shields.io/badge/Size-~3%E2%80%935%20MB-0ea5e9" alt="~3–5 MB" />
+  <a href="#local-mcp-server-ai-agent-integration"><img src="https://img.shields.io/badge/MCP-Server%20Built--in-7354cc" alt="Built-in MCP server" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=black" alt="Rust" />
@@ -44,22 +47,38 @@
 
 ## Why MortisBox?
 
-Instead of running **Snipaste + OBS Studio + CapCut + Charles/Proxyman + DeskPins + Scroll Reverser + Ditto + a notes app** in the background (hundreds of MB to 1 GB+ of disk & RAM, conflicting hotkeys, accounts & telemetry), **MortisBox** combines their most-used daily workflows into a single **~4–5 MB Tauri v2 (Rust) + Vue 3** native app — **local-first, no login, zero telemetry**.
+Press F1 to grab a screenshot or pick a color. Press F2 to record a walkthrough, then trim it down to a GIF. Clipboard history, notes and reminders are in the same desktop app.
 
-| | **MortisBox** | **Typical Multi-App / Electron Stack** |
+| | MortisBox | Separate apps |
 | :--- | :--- | :--- |
-| **Replaces** | **Snipaste** (screenshot/pin/OCR) + **OBS** (high-FPS capture) + **CapCut lite** (multi-track trim/overlay/GIF) + **Charles/Proxyman lite** (HTTP/HTTPS MITM proxy) + **DeskPins** (Win window pin) + **Scroll Reverser** (macOS) + **Ditto** (clipboard) + Notes &amp; Reminders | 7–8 separate apps running in tray with conflicting hotkeys |
-| **Download Size** | **~3.8 MB** (Win installer) / **~4.9 MB** (Win portable) / **~8.9 MB** (macOS arm64) / **~9.4 MB** (macOS x64) | 300 MB – 1 GB+ across multiple apps |
-| **Privacy & Network** | **100% offline-first**, no login, no telemetry, transparent `MortisBoxData/` folder | Cloud accounts, background sync & analytics |
-| **AI Agent Integration** | **Built-in local MCP server** (opt-in, `127.0.0.1`, toggleable tool groups for AI agents) | Manual copy-paste or ad-hoc glue scripts |
-| **Heavy Media / AI** | **On-demand extensions** (FFmpeg & SenseVoice ASR), isolated short-lived processes | Always bundled, heavy RAM footprint |
-| **License & Portability** | **MIT open source**, true portable mode on Windows | Closed source / paid tiers / scattered app data |
+| Everyday tools | One place to set shortcuts for screenshots, recordings, editing and clipboard history | Configure shortcuts and resolve conflicts app by app |
+| Download | **~3–5 MB** | Separate downloads and installers |
+| AI agents | Built-in MCP server with individually selectable tool groups | Integration varies by app |
+| Debugging | Capture traffic, mock requests and responses, replay requests and compare pinned images | Switch between proxy, screenshot and recording tools |
+| Privacy and storage | Local-first, no login, zero telemetry and a portable Windows build | Separate settings and data folders |
+| Optional extensions | Download FFmpeg and SenseVoice offline transcription on demand | Bundling varies by app |
+
+## Let your AI agent use MortisBox
+
+In **Settings → MCP**, enable the local server, choose the tool groups to share and click **Copy MCP Config**. Connect an MCP client such as Cursor, Claude Code or Codex, then try these prompts.
+
+| Ask your agent | MortisBox tools it can use |
+| :--- | :--- |
+| Find the JSON I copied a few minutes ago. | Search clipboard history with read-only access |
+| Move today’s recordings to the Product Demo folder. | Search and organize the media library |
+| Remind me to check the deployment tomorrow at 3 PM. | Create a local reminder |
+| Find the last orders request that returned 500 and save the key details in a note. | Inspect requests and responses and write notes |
+| Mock requests and responses for the staging product list. Match page one and return 20 products. | Match a request and return a custom response |
+
+The server is off by default and listens only on loopback. Your AI client may send results to its model provider. Enable only the groups you need.
+
+[MCP setup and permissions](#local-mcp-server-ai-agent-integration) · [Quick install](#quick-install)
 
 ## Demo Video
 
 https://github.com/user-attachments/assets/9bf80186-b37b-4027-9d01-6de04c41f17c
 
-> 1080p HD · 45s Full-Bleed Promo · Bilingual Subtitles &amp; Synth BGM — Highlights the ~4 MB 6-in-1 replacement (`Snipaste + OBS + CapCut lite + DeskPins + Scroll Reverser + Ditto`), `F1` smart hover capture/Pin/native OCR, `F4` Windows red-pushpin window pinning, macOS external mouse scroll reversal, `F2` 240fps recording &amp; multi-track editing, clipboard/notes/reminders/`Ctrl+Q` offline QR, and dual themes.
+> The video covers screenshots, pinning, OCR, window controls, recording and multi-track editing.
 
 ## Quick Install
 
@@ -88,7 +107,7 @@ scoop install mortisbox/mortisbox
 irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 | iex
 ```
 
-> **Manual Download**: Grab binaries directly from [Releases](https://github.com/emperorduck88/MortisBox/releases/latest) — on **Windows**, the **portable zip** (`*-x64-portable.zip`, ~4.9 MB, unzip & run `MortisBox.exe`) is recommended (`setup.exe` ~3.8 MB is also available); on **macOS**, download the `.dmg` for Apple Silicon (`aarch64`, ~8.9 MB) or Intel (`x64`, ~9.4 MB) and drag MortisBox to Applications.
+> **[Download manually](https://github.com/emperorduck88/MortisBox/releases/latest)** · On Windows, unzip `*-x64-portable.zip` and run `MortisBox.exe`, or use `setup.exe`. On macOS, choose the Apple Silicon (`aarch64`) or Intel (`x64`) `.dmg` and drag MortisBox to Applications.
 
 ## Core Features
 
@@ -118,9 +137,9 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
   - Dedicated QR Code tab with real-time 100% offline preview for URLs or arbitrary text, customizable error correction, colors, and export size, offline QR image/screen scanning, plus one-click copy, save PNG, or pin to screen.
 - **HTTP/HTTPS MITM Capture Proxy** *(Charles / Proxyman-style, lazy-loaded)*
   - Zero overhead when off; enable it in Settings to inspect HTTP/HTTPS traffic with MITM decryption, SSE streaming capture, domain grouping, full-text search, `Ctrl+F` detail find bar, nested JSON expansion, and cURL copy/replay.
-  - Supports **Map Remote / Map Local / Header / Mock** rewrite rules with before/after diff, app/URL allow & block lists, tiered memory/disk large-body caching, **mobile QR code CA certificate setup**, and safe system proxy takeover with automatic restore on exit or crash recovery.
+  - Supports **Map Remote / Map Local / Header / request and response mocking** rewrite rules with before/after diff, app/URL allow & block lists, tiered memory/disk large-body caching, **mobile QR code CA certificate setup**, and safe system proxy takeover with automatic restore on exit or crash recovery.
 - **Built-in Local MCP Server** *(for Cursor / Claude Code / external AI agents, opt-in)*
-  - Off by default; enable in **Settings → MCP** to let Cursor / Claude Code / external AI agents call MortisBox across **5 toggleable tool groups** (network proxy, media library, notes, reminders, and read-only clipboard) over loopback HTTP (`http://127.0.0.1:18888/mcp`).
+  - Off by default; enable in **Settings → MCP** to let Cursor / Claude Code / external AI agents call MortisBox across **toggleable tool groups** (network proxy, media library, notes, reminders, and read-only clipboard) over loopback HTTP (`http://127.0.0.1:18888/mcp`).
   - Secured with constant-time Bearer token auth, browser `Origin` rejection, loopback `Host` validation, and sensitive header redaction (enabled by default; replays preserve original headers) — with one-click **Copy MCP Config** JSON. See [Local MCP Server](#local-mcp-server-ai-agent-integration) below.
 - **Window Always-on-Top Pinning — DeskPins-style (Windows only)**
   - Press `F4` (or click from the tray/sidebar) to activate a custom anti-aliased red pushpin cursor; click any window to pin or unpin it always-on-top (`HWND_TOPMOST`) with a subtle border indicator.
@@ -132,6 +151,12 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
   - Built-in **Storage** dashboard to inspect per-module disk usage, open folders, recover unsaved `temp/` recordings, or clear caches.
 - **Bilingual UI, Dual Themes & Reorderable Sidebar**
   - Built-in **English / 简体中文** language switcher, **System / Dark (Apple Graphite) / Light (Warm Paper)** themes, drag-to-reorder workspace sidebar navigation, toggle-cancel `F1`/`F2` hotkeys, and flicker-free silent autostart.
+
+## For frontend developers
+
+- **Compare a design with the page.** Press F1 to capture and pin the design. Hold Alt and scroll to adjust opacity while checking spacing, colors and alignment.
+- **Test API behavior.** Switch environments with Map Remote, mock requests and responses to test empty and error states, or inspect SSE events to debug streaming output.
+- **Report a bug.** Press F2 to record the steps, then trim and export a GIF for the issue.
 
 ## Platform Support Matrix
 
@@ -154,7 +179,7 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 
 ## Local MCP Server (AI Agent Integration)
 
-MortisBox ships with an opt-in **Model Context Protocol (MCP)** server (disabled by default) that lets external AI agents — such as **Cursor**, **Claude Code**, or other MCP clients — inspect and automate most daily workflows locally over **Streamable HTTP** (`JSON-RPC 2.0`, protocol versions `2025-06-18` / `2025-03-26` / `2024-11-05`).
+MortisBox ships with an opt-in **Model Context Protocol (MCP)** server (disabled by default) that lets external AI agents — such as **Cursor**, **Claude Code**, or other MCP clients — call the enabled tools over **Streamable HTTP** (`JSON-RPC 2.0`, protocol versions `2025-06-18` / `2025-03-26` / `2024-11-05`).
 
 1. Open **Settings → MCP**, enable **Enable local MCP HTTP server**, and pick which tool groups to expose.
 2. Click **Copy MCP Config** and paste it into your agent's MCP configuration:
@@ -171,6 +196,7 @@ MortisBox ships with an opt-in **Model Context Protocol (MCP)** server (disabled
   }
 }
 ```
+> **Data sharing** · The MCP server runs locally. Your client may send tool results to its model provider. Request and response bodies can contain sensitive data. Use test data and enable only the groups you need.
 
 | Tool Group | Exposed Capabilities |
 | :--- | :--- |
