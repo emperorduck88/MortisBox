@@ -28,7 +28,7 @@
 
 ---
 
-[![Watch the MortisBox tour · 60 seconds](./docs/assets/tour.jpg)](https://emperorduck88.github.io/MortisBox/demo.mp4)
+https://github.com/user-attachments/assets/9e50950b-fb30-4d9f-85b7-b3227deef5d4
 
 <p align="center">60-second animated tour · Capture and OCR, recording and editing, advanced QR editing, and AI agents using MCP to inspect traffic, mock requests and responses, update notes and set reminders</p>
 

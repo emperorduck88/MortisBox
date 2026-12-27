@@ -28,7 +28,7 @@
 
 ---
 
-[![播放 MortisBox 产品短片 · 60 秒](./docs/assets/tour.jpg)](https://emperorduck88.github.io/MortisBox/demo.mp4)
+https://github.com/user-attachments/assets/9e50950b-fb30-4d9f-85b7-b3227deef5d4
 
 <p align="center">60 秒双语动画 · 截图取色与 OCR、录屏剪辑、二维码高级模式、AI Agent 通过 MCP 查看抓包记录、Mock 请求与响应、整理备忘录和创建提醒</p>
 
