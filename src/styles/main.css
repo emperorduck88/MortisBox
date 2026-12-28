@@ -59,6 +59,33 @@
   --clip-emerald-text: #064e3b;
 }
 
+:root[data-theme="mint"] {
+  color-scheme: light;
+  --bg-base: #dfece3;
+  --bg-sidebar: #d3e3d8;
+  --bg-surface: #eaf4ed;
+  --bg-elevated: #dbe9df;
+  --bg-hover: #c9dfcf;
+  --border-subtle: #b9d2c0;
+  --border-strong: #9cbea7;
+  --text-primary: #203229;
+  --text-secondary: #587064;
+  --text-muted: #82968a;
+  --accent: #3b9b68;
+  --accent-hover: #2f8255;
+  --accent-soft: rgba(59, 155, 104, 0.14);
+  --danger: #c94b4b;
+  --success: #31945e;
+  --warning: #bd7a22;
+  --shadow-card: 0 2px 8px rgba(35, 91, 54, 0.07);
+  --shadow-popover: 0 14px 32px rgba(35, 91, 54, 0.15);
+  --clip-violet-text: #4c1d95;
+  --clip-rose-text: #881337;
+  --clip-amber-text: #78350f;
+  --clip-sky-text: #0c4a6e;
+  --clip-emerald-text: #065f46;
+}
+
 .no-spin {
   appearance: textfield;
   -moz-appearance: textfield;
@@ -83,6 +110,10 @@ body,
   color: var(--text-primary);
   background: transparent;
   -webkit-font-smoothing: antialiased;
+}
+
+html[data-theme-pending="1"] #app {
+  visibility: hidden;
 }
 
 /* Scoped typography for Network Proxy view only (does not affect other tabs) */

@@ -1,4 +1,4 @@
-export type ThemeMode = "dark" | "light" | "system";
+export type ThemeMode = "dark" | "light" | "mint" | "system";
 export type LanguageMode = "zh" | "en";
 export type BuiltinRingtone = "crystal" | "marimba" | "pulse" | "zen" | "custom";
 export type WorkspaceNavTab =

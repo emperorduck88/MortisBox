@@ -96,7 +96,9 @@ onMounted(async () => {
   const needsAuxSettings = isThemedAux || ["capture", "pin"].includes(windowType.value);
   if (needsAuxSettings) {
     if (isThemedAux) {
-      applyGlobalTheme("system");
+      // Keep auxiliary windows hidden until their persisted theme is applied.
+      // This prevents a brief warm-light flash before a custom theme such as mint loads.
+      document.documentElement.dataset.themePending = "1";
       if (window.matchMedia) {
         colorSchemeMq = window.matchMedia("(prefers-color-scheme: light)");
         colorSchemeMq.addEventListener("change", onSystemColorSchemeChange);
@@ -108,6 +110,10 @@ onMounted(async () => {
       if (isThemedAux) applyGlobalTheme(s.theme);
     } catch {
       // default system / zh
+    } finally {
+      if (isThemedAux) {
+        delete document.documentElement.dataset.themePending;
+      }
     }
     unlistenTheme = await safeListen<AppSettings>("settings-changed", (updated) => {
       setLocale(updated.language);

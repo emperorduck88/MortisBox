@@ -19,7 +19,14 @@ import {
 } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { formatBytes, formatDuration } from "@/utils/format";
-import type { ImageEditRequest, NoteItem, RecordingDraft, TempOrphanItem, WorkspaceNavTab } from "@/types/models";
+import type {
+  ImageEditRequest,
+  NoteItem,
+  RecordingDraft,
+  TempOrphanItem,
+  ThemeMode,
+  WorkspaceNavTab,
+} from "@/types/models";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppModal from "@/components/ui/AppModal.vue";
@@ -492,13 +499,29 @@ watch(
   }
 );
 
-const isLightActive = computed(() => {
-  if (appStore.settings.theme === "light") return true;
-  if (appStore.settings.theme === "dark") return false;
-  return (
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-color-scheme: light)").matches
-  );
+const activeTheme = computed<Exclude<ThemeMode, "system">>(() => {
+  const selected = appStore.settings.theme;
+  if (selected !== "system") return selected;
+  return typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: light)").matches
+    ? "light"
+    : "dark";
+});
+
+const nextTheme = computed<Exclude<ThemeMode, "system">>(() => {
+  if (activeTheme.value === "dark") return "light";
+  if (activeTheme.value === "light") return "mint";
+  return "dark";
+});
+
+const themeShortcutIcon = computed(() => {
+  if (nextTheme.value === "mint") return "tree";
+  return nextTheme.value === "dark" ? "moon" : "sun";
+});
+
+const themeShortcutTitle = computed(() => {
+  if (nextTheme.value === "dark") return t("nav.themeNextDark");
+  if (nextTheme.value === "mint") return t("nav.themeNextMint");
+  return t("nav.themeNextLight");
 });
 
 onMounted(async () => {
@@ -552,7 +575,7 @@ async function closeWindow() {
 async function quickToggleTheme() {
   try {
     const next = cloneSettings(appStore.settings);
-    next.theme = isLightActive.value ? "dark" : "light";
+    next.theme = nextTheme.value;
     await appStore.updateSettings(next);
   } catch (err) {
     toast.error(t("main.themeSwitchFailed", { err: String(err) }));
@@ -756,10 +779,10 @@ async function copyOcrResult() {
             <button
               type="button"
               class="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-              :title="isLightActive ? t('nav.toggleDark') : t('nav.toggleLight')"
+              :title="themeShortcutTitle"
               @click="quickToggleTheme"
             >
-              <AppIcon :name="isLightActive ? 'moon' : 'sun'" :size="15" />
+              <AppIcon :name="themeShortcutIcon" :size="15" />
             </button>
           </div>
       </div>

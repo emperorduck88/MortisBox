@@ -625,6 +625,7 @@ function updateActiveSectionOnScroll() {
           <option value="system">{{ t("settings.themeSystem") }}</option>
           <option value="dark">{{ t("settings.themeDark") }}</option>
           <option value="light">{{ t("settings.themeLight") }}</option>
+          <option value="mint">{{ t("settings.themeMint") }}</option>
         </select>
       </div>
 

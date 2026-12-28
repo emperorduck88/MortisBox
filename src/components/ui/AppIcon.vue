@@ -258,6 +258,12 @@ const props = withDefaults(
     <template v-else-if="name === 'moon'">
       <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
     </template>
+    <template v-else-if="name === 'tree'">
+      <path d="M12 21V10" />
+      <path d="M12 13 8 9M12 16l4-4" />
+      <path d="M12 10c-3.6 0-6-2.2-6-5.2C6 4 7.2 3 8.8 3c1.5 0 2.7.8 3.2 2.1C12.5 3.8 13.7 3 15.2 3 16.8 3 18 4 18 4.8c0 3-2.4 5.2-6 5.2Z" />
+      <path d="M8.5 21h7" />
+    </template>
     <template v-else-if="name === 'network'">
       <circle cx="12" cy="5" r="2.5" />
       <circle cx="5" cy="19" r="2.5" />
