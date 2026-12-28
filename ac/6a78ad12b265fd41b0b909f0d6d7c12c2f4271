@@ -1,0 +1,39 @@
+src-tauri/tauri.conf.json
+  s_b331991d63f84d::t_dad11cc58b41c5 4
+src-tauri/src/models.rs
+  s_b331991d63f84d::t_e9ae4cf846dc25 385-386,411
+src-tauri/src/modules/updater.rs
+  s_b331991d63f84d::t_54403f0fded94a 653-659,672-673,1334,1443
+  s_b331991d63f84d::t_d371e7de588897 626-631,652,671,674-676,747-750,754-760,1272,1308,1314,1332-1333,1335-1337,1343,1364,1370,1389,1442,1444-1446,1456,1507-1538,1614-1615,1630,1705
+  s_b331991d63f84d::t_8c317eaec421e6 1590-1594,1687-1704
+src-tauri/src/lib.rs
+  s_b331991d63f84d::t_54403f0fded94a 997,1036-1040
+src-tauri/Cargo.toml
+  s_b331991d63f84d::t_dad11cc58b41c5 3
+package.json
+  s_b331991d63f84d::t_dad11cc58b41c5 4
+src/i18n/index.ts
+  s_b331991d63f84d::t_e9ae4cf846dc25 237,1390
+src/types/models.ts
+  s_b331991d63f84d::t_e9ae4cf846dc25 127
+src/stores/app.ts
+  s_b331991d63f84d::t_e9ae4cf846dc25 61
+src/views/SettingsView.vue
+  s_b331991d63f84d::t_e9ae4cf846dc25 274,289,291-295,590,594-602
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ac6a78ad12b265fd41b0b909f0d6d7c12c2f4271",
+  "prompts": {},
+  "sessions": {
+    "s_b331991d63f84d": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-05b2e977-5ac1-42b0-988b-9121eac183f4",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
