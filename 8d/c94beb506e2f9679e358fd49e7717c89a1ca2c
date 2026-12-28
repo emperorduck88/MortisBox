@@ -1,0 +1,35 @@
+src/types/models.ts
+  s_3e336aa7a0411e::t_17e045765ca840 1
+src/styles/main.css
+  s_3e336aa7a0411e::t_d0fb14c804be58 115-118
+  s_3e336aa7a0411e::t_d64e4dc21a760a 64-70
+  s_3e336aa7a0411e::t_17e045765ca840 62-63,71-88
+src/i18n/index.ts
+  s_3e336aa7a0411e::t_c5dd6c7f33a3bb 65-67,1222-1224
+  s_3e336aa7a0411e::t_17e045765ca840 117,121,1274,1278
+src/windows/MainWindow.vue
+  s_3e336aa7a0411e::t_d64e4dc21a760a 517-518
+  s_3e336aa7a0411e::t_c5dd6c7f33a3bb 22-29,502-516,519-524,578,782,785
+src/views/SettingsView.vue
+  s_3e336aa7a0411e::t_17e045765ca840 628
+src/components/ui/AppIcon.vue
+  s_3e336aa7a0411e::t_c5dd6c7f33a3bb 261-266
+src/App.vue
+  s_3e336aa7a0411e::t_d0fb14c804be58 99-101,113-116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8dc94beb506e2f9679e358fd49e7717c89a1ca2c",
+  "prompts": {},
+  "sessions": {
+    "s_3e336aa7a0411e": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-044815b0-c8aa-484a-b8c7-6aae4f7696cd",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
