@@ -124,6 +124,7 @@ export interface AppSettings {
   closeToTray: boolean;
   alwaysOnTop: boolean;
   includePrerelease: boolean;
+  autoSilentUpdate: boolean;
   modules: ModuleSwitches;
   workspaceOrder: WorkspaceNavTab[];
   hotkeys: HotkeySettings;

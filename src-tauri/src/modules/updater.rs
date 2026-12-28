@@ -623,6 +623,12 @@ pub fn spawn_startup_update_check(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let _ = run_update_check(&app, true).await;
+        loop {
+            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+            if app.state::<AppState>().settings.read().auto_silent_update {
+                let _ = run_update_check(&app, true).await;
+            }
+        }
     });
 }
 
@@ -641,20 +647,16 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
         emit_update_status(app, &snapshot);
     }
 
-    let (no_redirect_client, follow_redirect_client) = get_updater_clients(app)?;
     let include_prerelease = state.settings.read().include_prerelease;
-    let result = if include_prerelease {
-        fetch_candidate_prerelease_tags(&follow_redirect_client, &no_redirect_client).await
-    } else {
-        fetch_latest_release_tag(&no_redirect_client)
-            .await
-            .map(|tag| vec![tag])
-    };
-
     let install_kind = detect_install_kind().to_string();
-    let current_ver = current_app_version().to_string();
-    let resolution = match result {
-        Ok(candidates) => select_best_update_candidate(candidates, &current_ver, |tag| {
+    let resolution = async {
+        let (no_redirect_client, follow_redirect_client) = get_updater_clients(app)?;
+        let candidates = if include_prerelease {
+            fetch_candidate_prerelease_tags(&follow_redirect_client, &no_redirect_client).await?
+        } else {
+            vec![fetch_latest_release_tag(&no_redirect_client).await?]
+        };
+        select_best_update_candidate(candidates, current_app_version(), |tag| {
             let client = no_redirect_client.clone();
             let kind = install_kind.clone();
             async move { resolve_available_download_url(&client, &tag, &kind).await }
@@ -666,8 +668,12 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
                 "Could not resolve latest release version, please retry later",
             )
             .to_string()
-        }),
-        Err(err) => Err(err),
+        })
+    }
+    .await;
+    let auto_install = {
+        let settings = state.settings.read();
+        settings.auto_silent_update && settings.include_prerelease == include_prerelease
     };
     let now = Utc::now().timestamp_millis();
 
@@ -738,9 +744,20 @@ async fn run_update_check(app: &AppHandle, silent: bool) -> Result<UpdateStatus,
                 st.badge_visible = false;
             }
 
+            let automatic = auto_install && has_update && st.download_url.is_some();
+            if automatic {
+                begin_download(&mut st);
+            }
             let snapshot = st.clone();
             drop(st);
             emit_update_status(app, &snapshot);
+            if automatic {
+                let app = app.clone();
+                let release = snapshot.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = install_release(app, release, true).await;
+                });
+            }
             Ok(snapshot)
         }
         Err(err) => {
@@ -1252,6 +1269,7 @@ fn apply_windows_portable_update(
     zip_path: &Path,
     temp_dir: &Path,
     target_exe: &Path,
+    silent: bool,
 ) -> Result<(), String> {
     let new_exe = temp_dir.join("MortisBox.new.exe");
     extract_portable_exe_from_zip(zip_path, &new_exe)?;
@@ -1287,13 +1305,13 @@ try {
   Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue
 } finally {
   if (Test-Path -LiteralPath $TargetExe) {
-    Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe)
+    Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe) #RESTART_ARGS
   }
   Start-Sleep -Seconds 1
   Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 "#;
-    write_utf8_bom_script(&script_path, script)?;
+    write_restart_script(&script_path, script, silent)?;
 
     let pid = std::process::id().to_string();
     spawn_windows_hidden_powershell(
@@ -1312,10 +1330,17 @@ try {
 }
 
 #[cfg(windows)]
+fn write_restart_script(path: &Path, script: &str, silent: bool) -> Result<(), String> {
+    let args = if silent { "-ArgumentList '--silent-update'" } else { "" };
+    write_utf8_bom_script(path, &script.replace("#RESTART_ARGS", args))
+}
+
+#[cfg(windows)]
 fn apply_windows_installer_update(
     setup_exe: &Path,
     temp_dir: &Path,
     target_exe: &Path,
+    silent: bool,
 ) -> Result<(), String> {
     verify_pe_header(setup_exe)?;
 
@@ -1336,13 +1361,13 @@ try {
   Start-Process -FilePath $SetupExe -ArgumentList '/S' -Wait
 } finally {
   if (Test-Path -LiteralPath $TargetExe) {
-    Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe)
+    Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe) #RESTART_ARGS
   }
   Start-Sleep -Seconds 1
   Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 "#;
-    write_utf8_bom_script(&script_path, script)?;
+    write_restart_script(&script_path, script, silent)?;
 
     let pid = std::process::id().to_string();
     spawn_windows_hidden_powershell(
@@ -1361,7 +1386,7 @@ try {
 }
 
 #[cfg(target_os = "macos")]
-fn apply_macos_dmg_update(dmg_path: &Path, temp_dir: &Path) -> Result<(), String> {
+fn apply_macos_dmg_update(dmg_path: &Path, temp_dir: &Path, silent: bool) -> Result<(), String> {
     let target_app = resolve_macos_app_bundle().ok_or_else(|| {
         tr(
             "未检测到当前 .app 运行路径，请前往发布页手动更新",
@@ -1414,7 +1439,11 @@ else
   exit 1
 fi
 
-open -n "$TARGET_APP" >/dev/null 2>&1 || true
+if [[ "$5" == silent ]]; then
+  open -gj -n "$TARGET_APP" --args --silent-update >/dev/null 2>&1 || true
+else
+  open -n "$TARGET_APP" >/dev/null 2>&1 || true
+fi
 "#;
     fs::write(&script_path, script).map_err(|e| e.to_string())?;
 
@@ -1424,6 +1453,7 @@ open -n "$TARGET_APP" >/dev/null 2>&1 || true
         .arg(dmg_path)
         .arg(&target_app)
         .arg(temp_dir)
+        .arg(if silent { "silent" } else { "normal" })
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1474,6 +1504,38 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
         return Err(tr("当前已是最新版本", "You are already on the latest version").to_string());
     }
 
+    if current_st.download_url.is_none() {
+        return Err(tr(
+            "当前平台暂不支持一键更新，请前往发布页手动下载",
+            "One-click update is not supported on this platform; please download from the release page",
+        ).to_string());
+    }
+    {
+        let mut st = state.update_status.lock();
+        if st.updating || st.latest_tag != current_st.latest_tag {
+            return Ok(());
+        }
+        begin_download(&mut st);
+        let snapshot = st.clone();
+        drop(st);
+        emit_update_status(&app, &snapshot);
+    }
+    install_release(app, current_st, false).await
+}
+
+fn begin_download(st: &mut UpdateStatus) {
+    st.updating = true;
+    st.badge_visible = false;
+    st.download_percent = 0.0;
+    st.downloaded_bytes = 0;
+    st.total_bytes = None;
+    st.download_speed_bps = 0;
+    st.stage = "downloading".to_string();
+    st.error_message = None;
+}
+
+async fn install_release(app: AppHandle, current_st: UpdateStatus, silent: bool) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let download_url = current_st.download_url.clone().ok_or_else(|| {
         tr(
             "当前平台暂不支持一键更新，请前往发布页手动下载",
@@ -1486,24 +1548,6 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
         .latest_tag
         .as_deref()
         .and_then(|tag| build_fallback_download_url(tag, &install_kind));
-
-    {
-        let mut st = state.update_status.lock();
-        // Atomic check-and-set so rapid double clicks can't start two parallel installs
-        if st.updating {
-            return Ok(());
-        }
-        st.updating = true;
-        st.download_percent = 0.0;
-        st.downloaded_bytes = 0;
-        st.total_bytes = None;
-        st.download_speed_bps = 0;
-        st.stage = "downloading".to_string();
-        st.error_message = None;
-        let snapshot = st.clone();
-        drop(st);
-        emit_update_status(&app, &snapshot);
-    }
 
     let temp_dir = std::env::temp_dir().join(format!("mortisbox-update-{}", Uuid::new_v4()));
     let run_res: Result<(), String> = async {
@@ -1543,6 +1587,11 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
             }
         }
 
+        // Don't restart during recording or while an unsaved recording is open.
+        while silent && (state.recording_state.lock().active || !state.recording_drafts.lock().is_empty()) {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+
         {
             let mut st = state.update_status.lock();
             st.stage = if install_kind == "windows_portable" {
@@ -1562,8 +1611,8 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
             let tmp_clone = temp_dir.clone();
             let kind_clone = install_kind.clone();
             tokio::task::spawn_blocking(move || match kind_clone.as_str() {
-                "windows_portable" => apply_windows_portable_update(&dl_clone, &tmp_clone, &target_exe),
-                "windows_installer" => apply_windows_installer_update(&dl_clone, &tmp_clone, &target_exe),
+                "windows_portable" => apply_windows_portable_update(&dl_clone, &tmp_clone, &target_exe, silent),
+                "windows_installer" => apply_windows_installer_update(&dl_clone, &tmp_clone, &target_exe, silent),
                 _ => Err(tr(
                     "暂不支持当前安装模式的一键更新",
                     "One-click update is not supported for this install mode",
@@ -1578,7 +1627,7 @@ pub async fn install_latest_update(app: AppHandle) -> Result<(), String> {
         {
             let dl_clone = downloaded_path.clone();
             let tmp_clone = temp_dir.clone();
-            tokio::task::spawn_blocking(move || apply_macos_dmg_update(&dl_clone, &tmp_clone))
+            tokio::task::spawn_blocking(move || apply_macos_dmg_update(&dl_clone, &tmp_clone, silent))
                 .await
                 .map_err(|e| e.to_string())??;
         }
@@ -1634,6 +1683,25 @@ mod tests {
         parse_sorted_tags_from_atom, parse_tag_from_location, select_best_update_candidate,
         AssetAvailability,
     };
+
+    #[test]
+    fn old_settings_do_not_opt_in_to_automatic_updates() {
+        let mut json = serde_json::to_value(crate::models::AppSettings::default()).unwrap();
+        assert_eq!(json["autoSilentUpdate"], false);
+        json.as_object_mut().unwrap().remove("autoSilentUpdate");
+        let saved: crate::models::AppSettings = serde_json::from_value(json).unwrap();
+        assert!(!saved.auto_silent_update);
+    }
+
+    #[test]
+    fn download_reservation_clears_the_update_badge() {
+        let mut status = super::default_update_status();
+        status.badge_visible = true;
+        super::begin_download(&mut status);
+        assert!(status.updating);
+        assert!(!status.badge_visible);
+        assert_eq!(status.stage, "downloading");
+    }
 
     #[test]
     fn parses_release_tag_from_github_redirect_location() {

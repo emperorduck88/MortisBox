@@ -994,7 +994,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // If launched again manually (without --silent), reveal & focus the existing instance
-            if !argv.iter().any(|a| a == "--silent") {
+            if !argv.iter().any(|a| a == "--silent" || a == "--silent-update") {
                 show_or_rebuild_main_window(app);
             }
         }))
@@ -1033,9 +1033,11 @@ pub fn run() {
             modules::proxy::guard::install_signal_handlers_once();
             let settings = state.settings.read().clone();
 
-            // Silent autostart: skip creating the main WebView window entirely when launched with --silent
-            let launched_silent = std::env::args().any(|a| a == "--silent");
-            if !(launched_silent && settings.silent_startup) {
+            // Update restarts stay in the tray regardless of the login preference.
+            let launched_silent = std::env::args().any(|a| {
+                a == "--silent-update" || (a == "--silent" && settings.silent_startup)
+            });
+            if !launched_silent {
                 let _ = build_main_window(handle);
             }
 

@@ -271,6 +271,7 @@ function updateInstallModeLabel(): string {
 async function handleCheckUpdates() {
   try {
     const res = await appStore.checkForUpdates();
+    if (appStore.settings.autoSilentUpdate && res.hasUpdate && res.downloadUrl) return;
     if (res.hasUpdate && res.latestVersion) {
       if (res.stage === "building") {
         toast.info(t("settings.updateBuildingToast", { ver: res.latestVersion }));
@@ -285,9 +286,13 @@ async function handleCheckUpdates() {
   }
 }
 
-async function handleToggleBetaChannel() {
+async function handleUpdatePreference() {
   await commitSettings();
-  await handleCheckUpdates();
+  if (appStore.settings.autoSilentUpdate) {
+    await appStore.checkForUpdates(true).catch(() => {});
+  } else {
+    await handleCheckUpdates();
+  }
 }
 
 async function handleInstallUpdate() {
@@ -582,16 +587,19 @@ function updateActiveSectionOnScroll() {
 
       <!-- Beta Pre-release Channel Toggle -->
       <div class="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)]">
-        <div>
-          <div class="text-[14px] font-medium">{{ t("settings.updateBetaChannel") }}</div>
-          <div class="text-[12.5px] text-[var(--text-muted)]">
-            {{ t("settings.updateBetaChannelDesc") }}
-          </div>
-        </div>
+        <div class="text-[14px] font-medium">{{ t("settings.updateBetaChannel") }}</div>
         <AppSwitch
           v-model="appStore.settings.includePrerelease"
           :disabled="appStore.updateStatus.checking || appStore.updateStatus.updating"
-          @update:model-value="handleToggleBetaChannel"
+          @update:model-value="handleUpdatePreference"
+        />
+      </div>
+      <div class="flex items-center justify-between">
+        <div class="text-[14px] font-medium">{{ t("settings.autoSilentUpdate") }}</div>
+        <AppSwitch
+          v-model="appStore.settings.autoSilentUpdate"
+          :disabled="appStore.updateStatus.checking || appStore.updateStatus.updating"
+          @update:model-value="$event ? handleUpdatePreference() : commitSettings()"
         />
       </div>
     </section>
