@@ -20,6 +20,7 @@
   <a href="#本地-mcp-服务ai-agent-接入"><img src="https://img.shields.io/badge/MCP-Server%20Built--in-7354cc" alt="Built-in MCP server" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://github.com/emperorduck88/MortisBox/stargazers"><img src="https://img.shields.io/github/stars/emperorduck88/MortisBox?style=social" alt="GitHub Stars" /></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-emperorduck88-mortisbox-69aed29b"><img src="https://mcp-index.tensorblock.co/v1/servers/github-emperorduck88-mortisbox-69aed29b/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 <p align="center">
