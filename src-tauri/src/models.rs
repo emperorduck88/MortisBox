@@ -382,7 +382,7 @@ pub struct AppSettings {
     pub always_on_top: bool,
     #[serde(default)]
     pub include_prerelease: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub auto_silent_update: bool,
     pub modules: ModuleSwitches,
     #[serde(default = "default_workspace_order")]
@@ -408,7 +408,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             always_on_top: false,
             include_prerelease: false,
-            auto_silent_update: false,
+            auto_silent_update: true,
             modules: ModuleSwitches::default(),
             workspace_order: default_workspace_order(),
             hotkeys: HotkeySettings::default(),

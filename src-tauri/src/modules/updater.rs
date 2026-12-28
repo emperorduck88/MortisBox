@@ -1685,12 +1685,15 @@ mod tests {
     };
 
     #[test]
-    fn old_settings_do_not_opt_in_to_automatic_updates() {
+    fn automatic_updates_default_on_but_explicit_opt_out_is_preserved() {
         let mut json = serde_json::to_value(crate::models::AppSettings::default()).unwrap();
-        assert_eq!(json["autoSilentUpdate"], false);
+        assert_eq!(json["autoSilentUpdate"], true);
         json.as_object_mut().unwrap().remove("autoSilentUpdate");
-        let saved: crate::models::AppSettings = serde_json::from_value(json).unwrap();
-        assert!(!saved.auto_silent_update);
+        let old_saved: crate::models::AppSettings = serde_json::from_value(json.clone()).unwrap();
+        assert!(old_saved.auto_silent_update);
+        json["autoSilentUpdate"] = false.into();
+        let explicitly_disabled: crate::models::AppSettings = serde_json::from_value(json).unwrap();
+        assert!(!explicitly_disabled.auto_silent_update);
     }
 
     #[test]

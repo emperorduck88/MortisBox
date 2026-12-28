@@ -149,7 +149,7 @@ fn build_main_window(app: &AppHandle) -> Result<(), String> {
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(false)
         .devtools(false)
-        .inner_size(980.0, 640.0)
+        .inner_size(1080.0, 720.0)
         .min_inner_size(800.0, 520.0)
         .always_on_top(always_on_top)
         .center()

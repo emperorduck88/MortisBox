@@ -58,7 +58,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   closeToTray: true,
   alwaysOnTop: false,
   includePrerelease: false,
-  autoSilentUpdate: false,
+  autoSilentUpdate: true,
   modules: {
     screenshot: true,
     screenRecorder: true,
