@@ -128,6 +128,7 @@ fn relocate_recorder_bar_outside_region(
 
 pub fn open_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("recorder-bar") {
+        let _ = existing.set_size(tauri::LogicalSize::new(378.0, 452.0));
         let _ = existing.show();
         let _ = existing.set_focus();
         let _ = existing.emit("recorder-bar-shown", mode);
@@ -144,7 +145,7 @@ pub fn open_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), Strin
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(false)
         .devtools(false)
-        .inner_size(378.0, 408.0)
+        .inner_size(378.0, 452.0)
         .center()
         .build()
         .map_err(|e| e.to_string())?;
