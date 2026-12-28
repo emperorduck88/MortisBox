@@ -1,0 +1,20 @@
+src-tauri/src/modules/recorder.rs
+  s_3e336aa7a0411e::t_d9088688335997 148
+  s_3e336aa7a0411e::t_5529018e2ec110 131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7fd5f972af6178104ec597380fdb736c739dffe0",
+  "prompts": {},
+  "sessions": {
+    "s_3e336aa7a0411e": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-044815b0-c8aa-484a-b8c7-6aae4f7696cd",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
