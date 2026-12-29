@@ -16,15 +16,14 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use parking_lot::RwLock;
-use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -616,7 +615,7 @@ async fn handle_jsonrpc_message(
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             match call_tool(app, state, mask_sensitive_headers, name, &args).await {
                 Ok(val) => {
-                    let text = serde_json::to_string_pretty(&val)
+                    let text = serde_json::to_string(&val)
                         .unwrap_or_else(|_| val.to_string());
                     Some(jsonrpc_ok(
                         id,
@@ -670,7 +669,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_search_exchanges",
-            "description": "Search captured proxy exchanges in memory by keyword, method, host, path, client app, content type, status range, time range, or error/mock/rewrite flags.",
+            "description": "Search captured proxy exchanges in memory by keyword, method, host, path, client app, content type, status range, time range, error/mock/rewrite flags, or seq cursors (beforeSeq/afterSeq). Returns compact items (omitting scheme/host/path/isHttps duplicates and default falsy/empty/normal body states; clientIp omitted for localhost) plus total, returned, hasMore, latestSeq, nextBeforeSeq, and nextAfterSeq.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -687,6 +686,8 @@ fn tool_definitions() -> Vec<Value> {
                     "untilTs": { "type": "integer", "description": "Maximum startedAt timestamp in Unix milliseconds (inclusive)." },
                     "statusMin": { "type": "integer", "description": "Minimum HTTP status code (inclusive)." },
                     "statusMax": { "type": "integer", "description": "Maximum HTTP status code (inclusive)." },
+                    "beforeSeq": { "type": "integer", "minimum": 1, "description": "Return only exchanges with seq < beforeSeq (drift-free cursor for paging older items)." },
+                    "afterSeq": { "type": "integer", "minimum": 0, "description": "Return only exchanges with seq > afterSeq (drift-free cursor for paging or waiting for newer items)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Max items to return (default 50)." },
                     "newestFirst": { "type": "boolean", "description": "Sort newest exchanges first (default true)." },
                     "waitMs": { "type": "integer", "minimum": 0, "maximum": 15000, "description": "Optional wait in milliseconds (0-15000). Polls every 200ms and returns immediately once at least one matching exchange is found." }
@@ -695,7 +696,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_get_exchange",
-            "description": "Inspect one captured exchange (headers, rewrite diff, cURL, request/response bodies). Large text bodies are paginated via bodyOffset/bodyLimit. Sensitive headers may be redacted per user setting.",
+            "description": "Inspect one captured exchange (compact summary fields, flattened headers with template noise filtered, incremental rewrite diff with unfiltered header changes, and request/response bodies). Empty bodies, default falsy metadata, and cURL are omitted. Large text bodies are paginated via bodyOffset/bodyLimit. Sensitive headers may be redacted per user setting.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -709,7 +710,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_list_rules",
-            "description": "List all proxy rule groups and rewrite/mock/map_local/map_remote/header/fault rules.",
+            "description": "List all proxy rule groups and compact rewrite/mock/map_local/map_remote/header/fault rules (only fields relevant to each ruleKind or non-default options are emitted; mockBody is included in full).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -719,7 +720,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "proxy_upsert_rule",
-            "description": "Create or update a proxy rule (hot-reloaded immediately). When updating by id, omitted fields keep previous values (matchPattern is only required on create). Field mapping by ruleKind: mock -> mockStatus/mockContentType/mockBody; map_local -> mapLocalPath (plus optional mockStatus/mockContentType); map_remote -> mapRemoteUrl (plus rewriteHost/rewriteCookie); header -> headerOps; fault -> fault (pass null to clear).",
+            "description": "Create or update a proxy rule (hot-reloaded immediately) and return a compact acknowledgement without echoing mockBody. When updating by id, omitted fields keep previous values (matchPattern is only required on create). Field mapping by ruleKind: mock -> mockStatus/mockContentType/mockBody; map_local -> mapLocalPath (plus optional mockStatus/mockContentType); map_remote -> mapRemoteUrl (plus rewriteHost/rewriteCookie); header -> headerOps; fault -> fault (pass null to clear).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -925,13 +926,14 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "media_list",
-            "description": "List MortisBox media library records (screenshots, recordings, audio) and folders. Returns local absPath, folderName, dimensions, durationMs, and transcript preview.",
+            "description": "List MortisBox media library records (screenshots, recordings, audio) and folders. Returns total, returned, offset, hasMore, nextOffset, local absPath, folderName, dimensions, durationMs, and transcript preview.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Matches title or transcript text." },
                     "kind": { "type": "string", "enum": ["all", "screenshot", "recording", "audio"], "description": "Default all." },
                     "folder": { "type": "string", "description": "Folder name filter, or 'ungrouped' for items without a folder." },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Items to skip for pagination (default 0)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20." }
                 }
             }
@@ -964,11 +966,12 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "reminders_list",
-            "description": "List MortisBox reminders by status.",
+            "description": "List MortisBox reminders by status. Returns total, returned, offset, hasMore, nextOffset, and items.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "status": { "type": "string", "enum": ["pending", "snoozed", "done", "all"], "description": "Default pending." },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Items to skip for pagination (default 0)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 50." }
                 }
             }
@@ -992,7 +995,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "notes_list",
-            "description": "List or read notes. Pass id for one note with contentOffset/contentLimit pagination, or query/tag to search. Use includeContent=false to scan titles/tags cheaply.",
+            "description": "List or read notes. Pass id for one note with contentOffset/contentLimit pagination, or query/tag to search with offset/limit pagination. Use includeContent=false to scan titles/tags cheaply. Returns total, returned, offset, hasMore, nextOffset, and items.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1003,6 +1006,7 @@ fn tool_definitions() -> Vec<Value> {
                     "includeContent": { "type": "boolean", "description": "Default true." },
                     "contentOffset": { "type": "integer", "minimum": 0 },
                     "contentLimit": { "type": "integer", "minimum": 1, "maximum": 131072, "description": "Default 8192." },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Items to skip for list pagination (default 0)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20." }
                 }
             }
@@ -1034,13 +1038,14 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "clipboard_list",
-            "description": "Read-only access to MortisBox clipboard history items (text, files, and image metadata).",
+            "description": "Read-only access to MortisBox clipboard history items (text, files, and image metadata). Returns total, returned, offset, hasMore, nextOffset, and items.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Optional keyword filter." },
                     "kind": { "type": "string", "enum": ["all", "text", "image", "files"], "description": "Item kind filter (default all)." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max items to return (default 20)." }
+                    "offset": { "type": "integer", "minimum": 0, "description": "Items to skip for pagination (default 0)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max items to return (default 20)." }
                 }
             }
         }),
@@ -1155,6 +1160,8 @@ struct ExchangeSearchFilters {
     until_ts: Option<i64>,
     status_min: Option<u16>,
     status_max: Option<u16>,
+    before_seq: Option<u64>,
+    after_seq: Option<u64>,
 }
 
 fn matches_exchange_filters(s: &ProxyExchangeSummary, f: &ExchangeSearchFilters) -> bool {
@@ -1209,6 +1216,16 @@ fn matches_exchange_filters(s: &ProxyExchangeSummary, f: &ExchangeSearchFilters)
     }
     if let Some(max_s) = f.status_max {
         if s.status > max_s {
+            return false;
+        }
+    }
+    if let Some(b_seq) = f.before_seq {
+        if s.seq >= b_seq {
+            return false;
+        }
+    }
+    if let Some(a_seq) = f.after_seq {
+        if s.seq <= a_seq {
             return false;
         }
     }
@@ -1269,6 +1286,8 @@ async fn tool_proxy_search_exchanges(state: &AppState, args: &Value) -> Result<V
             .get("statusMax")
             .and_then(|v| v.as_u64())
             .map(|n| n as u16),
+        before_seq: args.get("beforeSeq").and_then(|v| v.as_u64()),
+        after_seq: args.get("afterSeq").and_then(|v| v.as_u64()),
     };
     let limit = args
         .get("limit")
@@ -1308,18 +1327,27 @@ fn run_proxy_search(
     limit: usize,
     newest_first: bool,
 ) -> Value {
-    let mut matched: Vec<ProxyExchangeSummary> = {
+    let (latest_seq, mut matched): (Option<u64>, Vec<ProxyExchangeSummary>) = {
         let guard = state.proxy.lock();
         let Some(rt) = guard.as_ref() else {
-            return json!({ "total": 0, "returned": 0, "items": [] });
+            return json!({
+                "total": 0,
+                "returned": 0,
+                "hasMore": false,
+                "latestSeq": null,
+                "nextBeforeSeq": null,
+                "nextAfterSeq": null,
+                "items": [],
+            });
         };
         let store = rt.ctx.store.lock();
+        let latest = store.items.back().map(|e| e.summary.seq);
         let id_filter: Option<std::collections::HashSet<String>> = if query.is_empty() {
             None
         } else {
             Some(store.search_exchange_ids(query).into_iter().collect())
         };
-        store
+        let list = store
             .items
             .iter()
             .filter_map(|entry| {
@@ -1334,20 +1362,37 @@ fn run_proxy_search(
                 }
                 Some(s.clone())
             })
-            .collect()
+            .collect();
+        (latest, list)
     };
 
     if newest_first {
         matched.reverse();
     }
     let total = matched.len();
+    let has_more = total > limit;
     matched.truncate(limit);
     let returned = matched.len();
+    let next_before_seq = if newest_first && has_more {
+        matched.last().map(|s| s.seq)
+    } else {
+        None
+    };
+    let next_after_seq = if !newest_first && has_more {
+        matched.last().map(|s| s.seq)
+    } else {
+        None
+    };
+    let items: Vec<Value> = matched.iter().map(compact_exchange_summary).collect();
 
     json!({
         "total": total,
         "returned": returned,
-        "items": matched,
+        "hasMore": has_more,
+        "latestSeq": latest_seq,
+        "nextBeforeSeq": next_before_seq,
+        "nextAfterSeq": next_after_seq,
+        "items": items,
     })
 }
 
@@ -1522,30 +1567,49 @@ fn tool_proxy_get_exchange(
         detail.req_headers = mask_headers(&detail.req_headers);
         detail.res_headers = mask_headers(&detail.res_headers);
         detail.diff = detail.diff.map(|d| mask_diff(&d));
-        detail.curl_command = mask_curl_command(&detail.curl_command);
     }
 
     let req_body_json = if side == "response" {
-        Value::Null
+        None
     } else {
-        format_body_window(&detail.req_body, body_offset, body_limit)
+        compact_body_window(&detail.req_body, body_offset, body_limit)
     };
     let res_body_json = if side == "request" {
-        Value::Null
+        None
     } else {
-        format_body_window(&detail.res_body, body_offset, body_limit)
+        compact_body_window(&detail.res_body, body_offset, body_limit)
     };
 
-    Ok(json!({
-        "summary": detail.summary,
-        "headersMasked": mask_sensitive_headers,
-        "reqHeaders": detail.req_headers,
-        "resHeaders": detail.res_headers,
-        "reqBody": req_body_json,
-        "resBody": res_body_json,
-        "diff": detail.diff,
-        "curlCommand": detail.curl_command,
-    }))
+    let mut out = match compact_exchange_summary(&detail.summary) {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    if res_body_json
+        .as_ref()
+        .and_then(|v| v.get("contentType"))
+        .is_some()
+    {
+        out.remove("contentType");
+    }
+    out.insert("headersMasked".into(), Value::Bool(mask_sensitive_headers));
+    let req_headers = flatten_headers(&detail.req_headers, Some(true));
+    if !req_headers.is_empty() {
+        out.insert("reqHeaders".into(), Value::Object(req_headers));
+    }
+    let res_headers = flatten_headers(&detail.res_headers, Some(false));
+    if !res_headers.is_empty() {
+        out.insert("resHeaders".into(), Value::Object(res_headers));
+    }
+    if let Some(body) = req_body_json {
+        out.insert("reqBody".into(), body);
+    }
+    if let Some(body) = res_body_json {
+        out.insert("resBody".into(), body);
+    }
+    if let Some(diff) = detail.diff.as_ref().and_then(compact_diff) {
+        out.insert("diff".into(), diff);
+    }
+    Ok(Value::Object(out))
 }
 
 fn tool_proxy_list_rules(state: &AppState, args: &Value) -> Result<Value, String> {
@@ -1557,9 +1621,10 @@ fn tool_proxy_list_rules(state: &AppState, args: &Value) -> Result<Value, String
     let db = state.db();
     let groups = db.ensure_default_proxy_group()?;
     let rules = db.list_proxy_rules(group_id)?;
+    let compact_rules: Vec<Value> = rules.iter().map(compact_rule).collect();
     Ok(json!({
         "groups": groups,
-        "rules": rules,
+        "rules": compact_rules,
     }))
 }
 
@@ -1702,7 +1767,7 @@ fn tool_proxy_upsert_rule(
     }
 
     let saved = proxy::upsert_rule_internal(app, state, rule)?;
-    serde_json::to_value(saved).map_err(|e| e.to_string())
+    Ok(compact_rule_ack(&saved))
 }
 
 fn tool_proxy_delete_rule(
@@ -1796,7 +1861,7 @@ async fn tool_proxy_replay_request(
     }
 
     let summary = proxy::replay_request_internal(app, state, req).await?;
-    serde_json::to_value(summary).map_err(|e| e.to_string())
+    Ok(compact_exchange_summary(&summary))
 }
 
 fn tool_proxy_save_filter_config(
@@ -1936,6 +2001,10 @@ fn tool_notes_list(state: &AppState, args: &Value) -> Result<Value, String> {
         .and_then(|v| v.as_u64())
         .unwrap_or(8_192)
         .clamp(1, 131_072) as usize;
+    let offset = args
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
@@ -1954,6 +2023,7 @@ fn tool_notes_list(state: &AppState, args: &Value) -> Result<Value, String> {
     let total = rows.len();
     let items: Vec<Value> = rows
         .into_iter()
+        .skip(offset)
         .take(limit)
         .map(|n| {
             let mut obj = json!({
@@ -1980,10 +2050,14 @@ fn tool_notes_list(state: &AppState, args: &Value) -> Result<Value, String> {
             obj
         })
         .collect();
+    let (has_more, next_offset) = paginate_bounds(total, offset, items.len());
 
     Ok(json!({
         "total": total,
         "returned": items.len(),
+        "offset": offset,
+        "hasMore": has_more,
+        "nextOffset": next_offset,
         "items": items,
     }))
 }
@@ -2114,6 +2188,10 @@ fn tool_media_list(state: &AppState, args: &Value) -> Result<Value, String> {
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let offset = args
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
@@ -2140,7 +2218,11 @@ fn tool_media_list(state: &AppState, args: &Value) -> Result<Value, String> {
                 None => {
                     return Ok(json!({
                         "folders": folders.iter().map(|f| json!({ "id": f.id, "name": f.name })).collect::<Vec<_>>(),
+                        "total": 0,
                         "returned": 0,
+                        "offset": offset,
+                        "hasMore": false,
+                        "nextOffset": null,
                         "items": []
                     }));
                 }
@@ -2150,6 +2232,7 @@ fn tool_media_list(state: &AppState, args: &Value) -> Result<Value, String> {
 
     let data_root = state.storage.read().data_root.clone();
     let rows = state.db().list_media_records(kind, query)?;
+    let mut total = 0usize;
     let mut items = Vec::new();
     for rec in rows {
         if let Some(ref want) = target_folder_id {
@@ -2157,35 +2240,40 @@ fn tool_media_list(state: &AppState, args: &Value) -> Result<Value, String> {
                 continue;
             }
         }
-        let abs_path = data_root.join(&rec.rel_path).to_string_lossy().to_string();
-        let folder_name = rec
-            .folder_id
-            .as_ref()
-            .and_then(|fid| folder_map.get(fid).cloned());
-        let transcript_preview: String = rec.transcript_text.chars().take(400).collect();
-        items.push(json!({
-            "id": rec.id,
-            "kind": rec.kind,
-            "title": rec.title,
-            "folderId": rec.folder_id,
-            "folderName": folder_name,
-            "absPath": abs_path,
-            "width": rec.width,
-            "height": rec.height,
-            "fps": rec.fps,
-            "durationMs": rec.duration_ms,
-            "byteSize": rec.byte_size,
-            "transcriptPreview": transcript_preview,
-            "createdAt": rec.created_at,
-        }));
-        if items.len() >= limit {
-            break;
+        if total >= offset && items.len() < limit {
+            let abs_path = data_root.join(&rec.rel_path).to_string_lossy().to_string();
+            let folder_name = rec
+                .folder_id
+                .as_ref()
+                .and_then(|fid| folder_map.get(fid).cloned());
+            let transcript_preview: String = rec.transcript_text.chars().take(400).collect();
+            items.push(json!({
+                "id": rec.id,
+                "kind": rec.kind,
+                "title": rec.title,
+                "folderId": rec.folder_id,
+                "folderName": folder_name,
+                "absPath": abs_path,
+                "width": rec.width,
+                "height": rec.height,
+                "fps": rec.fps,
+                "durationMs": rec.duration_ms,
+                "byteSize": rec.byte_size,
+                "transcriptPreview": transcript_preview,
+                "createdAt": rec.created_at,
+            }));
         }
+        total += 1;
     }
+    let (has_more, next_offset) = paginate_bounds(total, offset, items.len());
 
     Ok(json!({
         "folders": folders.iter().map(|f| json!({ "id": f.id, "name": f.name })).collect::<Vec<_>>(),
+        "total": total,
         "returned": items.len(),
+        "offset": offset,
+        "hasMore": has_more,
+        "nextOffset": next_offset,
         "items": items,
     }))
 }
@@ -2396,16 +2484,26 @@ fn tool_reminders_list(state: &AppState, args: &Value) -> Result<Value, String> 
     if !matches!(status, "pending" | "snoozed" | "done" | "all") {
         return Err(format!("Invalid status '{status}'"));
     }
+    let offset = args
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
         .unwrap_or(50)
         .clamp(1, 100) as usize;
-    let mut items = state.db().list_reminders(status)?;
-    items.truncate(limit);
+    let all = state.db().list_reminders(status)?;
+    let total = all.len();
+    let items: Vec<_> = all.into_iter().skip(offset).take(limit).collect();
     let returned = items.len();
+    let (has_more, next_offset) = paginate_bounds(total, offset, returned);
     Ok(json!({
+        "total": total,
         "returned": returned,
+        "offset": offset,
+        "hasMore": has_more,
+        "nextOffset": next_offset,
         "items": items,
     }))
 }
@@ -2504,14 +2602,19 @@ fn tool_clipboard_list(state: &AppState, args: &Value) -> Result<Value, String> 
     if !matches!(kind, "all" | "text" | "image" | "files") {
         return Err(format!("Invalid kind '{kind}'"));
     }
+    let offset = args
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
         .unwrap_or(20)
-        .clamp(1, 50) as usize;
+        .clamp(1, 100) as usize;
 
     let rows = state.db().list_clipboard_items(query, kind)?;
     let storage = state.storage.read();
+    let mut total = 0usize;
     let mut items = Vec::with_capacity(rows.len().min(limit));
     for item in rows {
         if item.kind == "image"
@@ -2520,23 +2623,28 @@ fn tool_clipboard_list(state: &AppState, args: &Value) -> Result<Value, String> 
         {
             continue;
         }
-        items.push(json!({
-            "id": item.id,
-            "kind": item.kind,
-            "contentText": item.content_text,
-            "fileRelPath": item.file_rel_path,
-            "byteSize": item.byte_size,
-            "isPinned": item.is_pinned,
-            "sourceApp": item.source_app,
-            "createdAt": item.created_at,
-        }));
-        if items.len() >= limit {
-            break;
+        if total >= offset && items.len() < limit {
+            items.push(json!({
+                "id": item.id,
+                "kind": item.kind,
+                "contentText": item.content_text,
+                "fileRelPath": item.file_rel_path,
+                "byteSize": item.byte_size,
+                "isPinned": item.is_pinned,
+                "sourceApp": item.source_app,
+                "createdAt": item.created_at,
+            }));
         }
+        total += 1;
     }
+    let (has_more, next_offset) = paginate_bounds(total, offset, items.len());
 
     Ok(json!({
+        "total": total,
         "returned": items.len(),
+        "offset": offset,
+        "hasMore": has_more,
+        "nextOffset": next_offset,
         "items": items,
     }))
 }
@@ -2586,22 +2694,265 @@ fn mask_diff(diff: &ProxyRewriteDiff) -> ProxyRewriteDiff {
     }
 }
 
-fn mask_curl_command(curl: &str) -> String {
-    static HEADER_RE: OnceLock<Regex> = OnceLock::new();
-    let re = HEADER_RE
-        .get_or_init(|| Regex::new(r#"(-H\s+['"])([^:'"]+):\s*([^'"]+)(['"])"#).unwrap());
-    re.replace_all(curl, |caps: &regex::Captures| {
-        let prefix = &caps[1];
-        let name = &caps[2];
-        let val = &caps[3];
-        let quote = &caps[4];
-        if is_sensitive_header_name(name) {
-            format!("{prefix}{name}: <redacted>{quote}")
-        } else {
-            format!("{prefix}{name}: {val}{quote}")
+fn is_noise_header_name(name: &str, is_request: bool) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if is_request {
+        low.starts_with("sec-ch-ua")
+            || matches!(
+                low.as_str(),
+                "sec-fetch-site"
+                    | "sec-fetch-mode"
+                    | "sec-fetch-dest"
+                    | "sec-fetch-user"
+                    | "host"
+                    | "content-length"
+                    | "connection"
+                    | "proxy-connection"
+                    | "keep-alive"
+                    | "upgrade-insecure-requests"
+                    | "te"
+                    | "priority"
+                    | "dnt"
+                    | "pragma"
+            )
+    } else {
+        matches!(
+            low.as_str(),
+            "content-length"
+                | "connection"
+                | "keep-alive"
+                | "transfer-encoding"
+                | "date"
+                | "alt-svc"
+                | "accept-ranges"
+                | "strict-transport-security"
+                | "x-content-type-options"
+                | "x-xss-protection"
+                | "nel"
+                | "report-to"
+                | "reporting-endpoints"
+        )
+    }
+}
+
+fn flatten_headers(
+    headers: &[ProxyHeaderEntry],
+    filter_noise_is_request: Option<bool>,
+) -> serde_json::Map<String, Value> {
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for h in headers {
+        if let Some(is_request) = filter_noise_is_request {
+            if is_noise_header_name(&h.name, is_request) {
+                continue;
+            }
         }
-    })
-    .into_owned()
+        grouped
+            .entry(h.name.trim().to_ascii_lowercase())
+            .or_default()
+            .push(h.value.clone());
+    }
+    let mut out = serde_json::Map::new();
+    for (k, mut vals) in grouped {
+        if vals.len() == 1 {
+            out.insert(k, Value::String(vals.remove(0)));
+        } else {
+            out.insert(k, Value::Array(vals.into_iter().map(Value::String).collect()));
+        }
+    }
+    out
+}
+
+fn diff_header_maps(orig: &[ProxyHeaderEntry], rewritten: &[ProxyHeaderEntry]) -> Option<Value> {
+    let before = flatten_headers(orig, None);
+    let after = flatten_headers(rewritten, None);
+    let mut added = serde_json::Map::new();
+    let mut removed = serde_json::Map::new();
+    let mut changed = serde_json::Map::new();
+
+    for (k, v_before) in &before {
+        match after.get(k) {
+            None => {
+                removed.insert(k.clone(), v_before.clone());
+            }
+            Some(v_after) if v_after != v_before => {
+                changed.insert(k.clone(), json!({ "from": v_before, "to": v_after }));
+            }
+            _ => {}
+        }
+    }
+    for (k, v_after) in &after {
+        if !before.contains_key(k) {
+            added.insert(k.clone(), v_after.clone());
+        }
+    }
+
+    let mut obj = serde_json::Map::new();
+    if !added.is_empty() {
+        obj.insert("added".into(), Value::Object(added));
+    }
+    if !removed.is_empty() {
+        obj.insert("removed".into(), Value::Object(removed));
+    }
+    if !changed.is_empty() {
+        obj.insert("changed".into(), Value::Object(changed));
+    }
+    (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
+fn compact_diff(diff: &ProxyRewriteDiff) -> Option<Value> {
+    let mut obj = serde_json::Map::new();
+    if !diff.rewritten_url.is_empty() && diff.rewritten_url != diff.original_url {
+        obj.insert("originalUrl".into(), Value::String(diff.original_url.clone()));
+        obj.insert("rewrittenUrl".into(), Value::String(diff.rewritten_url.clone()));
+    }
+    if let Some(req_diff) = diff_header_maps(&diff.original_req_headers, &diff.rewritten_req_headers) {
+        obj.insert("reqHeaders".into(), req_diff);
+    }
+    if let Some(res_diff) = diff_header_maps(&diff.original_res_headers, &diff.rewritten_res_headers) {
+        obj.insert("resHeaders".into(), res_diff);
+    }
+    (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
+fn is_non_normal_body_state(state: &str, size: u64) -> bool {
+    state != "inline" && !(state == "empty" && size == 0)
+}
+
+fn compact_exchange_summary(s: &ProxyExchangeSummary) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("id".into(), Value::String(s.id.clone()));
+    m.insert("seq".into(), json!(s.seq));
+    m.insert("startedAt".into(), json!(s.started_at));
+    m.insert("durationMs".into(), json!(s.duration_ms));
+    m.insert("method".into(), Value::String(s.method.clone()));
+    m.insert("url".into(), Value::String(s.url.clone()));
+    m.insert("status".into(), json!(s.status));
+    if !s.content_type.is_empty() {
+        m.insert("contentType".into(), Value::String(s.content_type.clone()));
+    }
+    m.insert("reqSize".into(), json!(s.req_size));
+    m.insert("resSize".into(), json!(s.res_size));
+    if !s.client_app.is_empty() {
+        m.insert("clientApp".into(), Value::String(s.client_app.clone()));
+    }
+    if !s.client_ip.is_empty()
+        && !matches!(s.client_ip.as_str(), "127.0.0.1" | "::1" | "localhost")
+    {
+        m.insert("clientIp".into(), Value::String(s.client_ip.clone()));
+    }
+    if !s.matched_rules.is_empty() {
+        m.insert("matchedRules".into(), json!(s.matched_rules));
+    }
+    if let Some(ref u) = s.rewritten_url {
+        if !u.is_empty() {
+            m.insert("rewrittenUrl".into(), Value::String(u.clone()));
+        }
+    }
+    if s.has_rewrite {
+        m.insert("hasRewrite".into(), Value::Bool(true));
+    }
+    if s.is_mocked {
+        m.insert("isMocked".into(), Value::Bool(true));
+    }
+    if let Some(ref err) = s.error {
+        m.insert("error".into(), Value::String(err.clone()));
+    }
+    if is_non_normal_body_state(&s.req_body_state, s.req_size) {
+        m.insert("reqBodyState".into(), Value::String(s.req_body_state.clone()));
+    }
+    if is_non_normal_body_state(&s.res_body_state, s.res_size) {
+        m.insert("resBodyState".into(), Value::String(s.res_body_state.clone()));
+    }
+    if let Some(ref fault) = s.injected_fault {
+        m.insert("injectedFault".into(), Value::String(fault.clone()));
+    }
+    if s.added_delay_ms > 0 {
+        m.insert("addedDelayMs".into(), json!(s.added_delay_ms));
+    }
+    Value::Object(m)
+}
+
+fn compact_rule(r: &ProxyRule) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("id".into(), Value::String(r.id.clone()));
+    m.insert("groupId".into(), Value::String(r.group_id.clone()));
+    m.insert("name".into(), Value::String(r.name.clone()));
+    m.insert("enabled".into(), Value::Bool(r.enabled));
+    if r.sort_order != 0 {
+        m.insert("sortOrder".into(), json!(r.sort_order));
+    }
+    m.insert("matchPattern".into(), Value::String(r.match_pattern.clone()));
+    if r.match_type != "wildcard" {
+        m.insert("matchType".into(), Value::String(r.match_type.clone()));
+    }
+    if !r.methods.is_empty() {
+        m.insert("methods".into(), json!(r.methods));
+    }
+    m.insert("ruleKind".into(), Value::String(r.rule_kind.clone()));
+    if r.auto_cors {
+        m.insert("autoCors".into(), Value::Bool(true));
+    }
+    if r.skip_tls_verify {
+        m.insert("skipTlsVerify".into(), Value::Bool(true));
+    }
+    if r.rule_kind == "map_remote" || !r.map_remote_url.is_empty() {
+        m.insert("mapRemoteUrl".into(), Value::String(r.map_remote_url.clone()));
+        if !r.rewrite_host {
+            m.insert("rewriteHost".into(), Value::Bool(false));
+        }
+        if r.rewrite_cookie {
+            m.insert("rewriteCookie".into(), Value::Bool(true));
+        }
+    }
+    if !r.header_ops.is_empty() {
+        m.insert("headerOps".into(), json!(r.header_ops));
+    }
+    if r.rule_kind == "mock" || (r.rule_kind == "map_local" && r.mock_status != 200) {
+        m.insert("mockStatus".into(), json!(r.mock_status));
+    }
+    if (r.rule_kind == "mock" || r.rule_kind == "map_local") && !r.mock_content_type.is_empty() {
+        m.insert("mockContentType".into(), Value::String(r.mock_content_type.clone()));
+    }
+    if r.rule_kind == "mock" || !r.mock_body.is_empty() {
+        m.insert("mockBody".into(), Value::String(r.mock_body.clone()));
+    }
+    if r.rule_kind == "map_local" || !r.map_local_path.is_empty() {
+        m.insert("mapLocalPath".into(), Value::String(r.map_local_path.clone()));
+    }
+    if let Some(ref fault) = r.fault {
+        m.insert("fault".into(), json!(fault));
+    }
+    Value::Object(m)
+}
+
+fn compact_rule_ack(r: &ProxyRule) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("id".into(), Value::String(r.id.clone()));
+    m.insert("groupId".into(), Value::String(r.group_id.clone()));
+    m.insert("name".into(), Value::String(r.name.clone()));
+    m.insert("ruleKind".into(), Value::String(r.rule_kind.clone()));
+    m.insert("enabled".into(), Value::Bool(r.enabled));
+    m.insert("matchPattern".into(), Value::String(r.match_pattern.clone()));
+    if r.rule_kind == "mock" || !r.mock_body.is_empty() {
+        m.insert("mockBodyChars".into(), json!(r.mock_body.chars().count()));
+    }
+    if !r.map_local_path.is_empty() {
+        m.insert("mapLocalPath".into(), Value::String(r.map_local_path.clone()));
+    }
+    if !r.map_remote_url.is_empty() {
+        m.insert("mapRemoteUrl".into(), Value::String(r.map_remote_url.clone()));
+    }
+    m.insert("updatedAt".into(), json!(r.updated_at));
+    Value::Object(m)
+}
+
+fn paginate_bounds(total: usize, offset: usize, returned: usize) -> (bool, Option<usize>) {
+    let end = offset.saturating_add(returned);
+    if end < total {
+        (true, Some(end))
+    } else {
+        (false, None)
+    }
 }
 
 fn slice_text_window(text: &str, offset: usize, limit: usize) -> (String, usize, bool, Option<usize>) {
@@ -2616,37 +2967,81 @@ fn slice_text_window(text: &str, offset: usize, limit: usize) -> (String, usize,
     (slice, total_chars, has_more, next_offset)
 }
 
-fn format_body_window(payload: &ProxyBodyPayload, offset: usize, limit: usize) -> Value {
+fn compact_body_window(payload: &ProxyBodyPayload, offset: usize, limit: usize) -> Option<Value> {
     if let Some(ref text) = payload.text {
         let (window, total_chars, has_more, next_offset) = slice_text_window(text, offset, limit);
-        json!({
-            "state": payload.state,
-            "contentType": payload.content_type,
-            "totalBytes": payload.total_bytes,
-            "loadedBytes": payload.loaded_bytes,
-            "truncatedByStore": payload.truncated,
-            "isBinary": payload.is_binary,
-            "isImage": payload.is_image,
-            "spillExpired": payload.spill_expired,
-            "offset": offset,
-            "returnedChars": window.chars().count(),
-            "totalChars": total_chars,
-            "hasMore": has_more,
-            "nextOffset": next_offset,
-            "text": window,
-        })
+        let mut m = serde_json::Map::new();
+        if payload.state != "inline" {
+            m.insert("state".into(), Value::String(payload.state.clone()));
+        }
+        if !payload.content_type.is_empty() {
+            m.insert("contentType".into(), Value::String(payload.content_type.clone()));
+        }
+        let include_sizes = payload.state != "inline"
+            || payload.truncated
+            || payload.is_binary
+            || payload.is_image
+            || payload.loaded_bytes != payload.total_bytes
+            || payload.total_bytes != text.len() as u64;
+        if include_sizes {
+            m.insert("totalBytes".into(), json!(payload.total_bytes));
+            if payload.loaded_bytes != payload.total_bytes {
+                m.insert("loadedBytes".into(), json!(payload.loaded_bytes));
+            }
+        }
+        if payload.truncated {
+            m.insert("truncatedByStore".into(), Value::Bool(true));
+        }
+        if payload.is_binary {
+            m.insert("isBinary".into(), Value::Bool(true));
+        }
+        if payload.is_image {
+            m.insert("isImage".into(), Value::Bool(true));
+        }
+        if payload.spill_expired {
+            m.insert("spillExpired".into(), Value::Bool(true));
+        }
+        if offset > 0 {
+            m.insert("offset".into(), json!(offset));
+        }
+        if has_more || offset > 0 {
+            m.insert("returnedChars".into(), json!(window.chars().count()));
+            m.insert("totalChars".into(), json!(total_chars));
+        }
+        if has_more {
+            m.insert("hasMore".into(), Value::Bool(true));
+        }
+        if let Some(next) = next_offset {
+            m.insert("nextOffset".into(), json!(next));
+        }
+        m.insert("text".into(), Value::String(window));
+        Some(Value::Object(m))
     } else {
-        json!({
-            "state": payload.state,
-            "contentType": payload.content_type,
-            "totalBytes": payload.total_bytes,
-            "loadedBytes": payload.loaded_bytes,
-            "truncatedByStore": payload.truncated,
-            "isBinary": payload.is_binary,
-            "isImage": payload.is_image,
-            "spillExpired": payload.spill_expired,
-            "text": Value::Null,
-        })
+        if payload.state == "empty" && payload.total_bytes == 0 {
+            return None;
+        }
+        let mut m = serde_json::Map::new();
+        m.insert("state".into(), Value::String(payload.state.clone()));
+        if !payload.content_type.is_empty() {
+            m.insert("contentType".into(), Value::String(payload.content_type.clone()));
+        }
+        m.insert("totalBytes".into(), json!(payload.total_bytes));
+        if payload.loaded_bytes > 0 && payload.loaded_bytes != payload.total_bytes {
+            m.insert("loadedBytes".into(), json!(payload.loaded_bytes));
+        }
+        if payload.truncated {
+            m.insert("truncatedByStore".into(), Value::Bool(true));
+        }
+        if payload.is_binary {
+            m.insert("isBinary".into(), Value::Bool(true));
+        }
+        if payload.is_image {
+            m.insert("isImage".into(), Value::Bool(true));
+        }
+        if payload.spill_expired {
+            m.insert("spillExpired".into(), Value::Bool(true));
+        }
+        Some(Value::Object(m))
     }
 }
 
@@ -2676,7 +3071,7 @@ mod tests {
     }
 
     #[test]
-    fn masks_sensitive_headers_and_curl() {
+    fn masks_sensitive_headers() {
         let headers = vec![
             ProxyHeaderEntry {
                 name: "Authorization".into(),
@@ -2700,11 +3095,199 @@ mod tests {
         assert_eq!(masked[1].value, "<redacted>");
         assert_eq!(masked[2].value, "application/json");
         assert_eq!(masked[3].value, "<redacted>");
+    }
 
-        let curl = r#"curl -X GET 'https://example.com' -H 'Authorization: Bearer secret' -H 'Accept: */*'"#;
-        let masked_curl = mask_curl_command(curl);
-        assert!(masked_curl.contains("Authorization: <redacted>"));
-        assert!(masked_curl.contains("Accept: */*"));
+    #[test]
+    fn compacts_headers_diff_summary_body_and_rules() {
+        let req_headers = vec![
+            ProxyHeaderEntry { name: "Host".into(), value: "api.example.com".into() },
+            ProxyHeaderEntry { name: "Sec-CH-UA".into(), value: "\"Chromium\";v=\"130\"".into() },
+            ProxyHeaderEntry { name: "Sec-Fetch-Site".into(), value: "same-origin".into() },
+            ProxyHeaderEntry { name: "Content-Length".into(), value: "20".into() },
+            ProxyHeaderEntry { name: "Connection".into(), value: "keep-alive".into() },
+            ProxyHeaderEntry { name: "Content-Type".into(), value: "application/json".into() },
+            ProxyHeaderEntry { name: "Authorization".into(), value: "<redacted>".into() },
+            ProxyHeaderEntry { name: "Sign".into(), value: "abc123".into() },
+        ];
+        let flat_req = flatten_headers(&req_headers, Some(true));
+        assert!(!flat_req.contains_key("host"));
+        assert!(!flat_req.contains_key("sec-ch-ua"));
+        assert!(!flat_req.contains_key("sec-fetch-site"));
+        assert!(!flat_req.contains_key("content-length"));
+        assert!(!flat_req.contains_key("connection"));
+        assert_eq!(flat_req.get("content-type"), Some(&json!("application/json")));
+        assert_eq!(flat_req.get("authorization"), Some(&json!("<redacted>")));
+        assert_eq!(flat_req.get("sign"), Some(&json!("abc123")));
+
+        let res_headers = vec![
+            ProxyHeaderEntry { name: "Date".into(), value: "Tue, 29 Dec 2026 03:00:00 GMT".into() },
+            ProxyHeaderEntry { name: "X-Content-Type-Options".into(), value: "nosniff".into() },
+            ProxyHeaderEntry { name: "Strict-Transport-Security".into(), value: "max-age=31536000".into() },
+            ProxyHeaderEntry { name: "Set-Cookie".into(), value: "<redacted>".into() },
+            ProxyHeaderEntry { name: "Set-Cookie".into(), value: "<redacted>".into() },
+            ProxyHeaderEntry { name: "Content-Type".into(), value: "application/json; charset=utf-8".into() },
+        ];
+        let flat_res = flatten_headers(&res_headers, Some(false));
+        assert!(!flat_res.contains_key("date"));
+        assert!(!flat_res.contains_key("x-content-type-options"));
+        assert!(!flat_res.contains_key("strict-transport-security"));
+        assert_eq!(flat_res.get("set-cookie"), Some(&json!(["<redacted>", "<redacted>"])));
+        assert_eq!(flat_res.get("content-type"), Some(&json!("application/json; charset=utf-8")));
+
+        // Diff preserves unfiltered header changes (including noise headers like pragma)
+        let diff = ProxyRewriteDiff {
+            original_url: "https://api.example.com/a".into(),
+            rewritten_url: "https://api.example.com/b".into(),
+            original_req_headers: vec![
+                ProxyHeaderEntry { name: "Content-Type".into(), value: "application/json".into() },
+                ProxyHeaderEntry { name: "Pragma".into(), value: "no-cache".into() },
+            ],
+            rewritten_req_headers: vec![
+                ProxyHeaderEntry { name: "Content-Type".into(), value: "application/json".into() },
+                ProxyHeaderEntry { name: "Pragma".into(), value: "cache".into() },
+                ProxyHeaderEntry { name: "X-Env".into(), value: "staging".into() },
+            ],
+            original_res_headers: vec![
+                ProxyHeaderEntry { name: "X-Old".into(), value: "1".into() },
+            ],
+            rewritten_res_headers: vec![],
+            matched_rules: vec!["r1".into()],
+            is_mocked: false,
+        };
+        let cd = compact_diff(&diff).unwrap();
+        assert_eq!(cd.get("rewrittenUrl"), Some(&json!("https://api.example.com/b")));
+        assert_eq!(
+            cd.get("reqHeaders"),
+            Some(&json!({
+                "added": { "x-env": "staging" },
+                "changed": { "pragma": { "from": "no-cache", "to": "cache" } }
+            }))
+        );
+        assert_eq!(cd.get("resHeaders"), Some(&json!({ "removed": { "x-old": "1" } })));
+
+        // Summary omits duplicates and defaults, keeps abnormal body states
+        let normal = ProxyExchangeSummary {
+            id: "ex-1".into(),
+            seq: 12,
+            started_at: 1_735_441_500_123,
+            duration_ms: 86,
+            method: "GET".into(),
+            scheme: "https".into(),
+            host: "api.example.com".into(),
+            path: "/v1/users".into(),
+            url: "https://api.example.com/v1/users".into(),
+            status: 200,
+            content_type: "application/json; charset=utf-8".into(),
+            req_size: 0,
+            res_size: 34,
+            client_app: "chrome.exe".into(),
+            client_ip: "127.0.0.1".into(),
+            is_https: true,
+            matched_rules: vec![],
+            rewritten_url: None,
+            has_rewrite: false,
+            is_mocked: false,
+            error: None,
+            req_body_state: "empty".into(),
+            res_body_state: "inline".into(),
+            injected_fault: None,
+            added_delay_ms: 0,
+        };
+        let cs = compact_exchange_summary(&normal);
+        let obj = cs.as_object().unwrap();
+        assert!(!obj.contains_key("scheme"));
+        assert!(!obj.contains_key("host"));
+        assert!(!obj.contains_key("path"));
+        assert!(!obj.contains_key("isHttps"));
+        assert!(!obj.contains_key("clientIp"));
+        assert!(!obj.contains_key("matchedRules"));
+        assert!(!obj.contains_key("reqBodyState"));
+        assert!(!obj.contains_key("resBodyState"));
+
+        let mut spilled = normal.clone();
+        spilled.res_body_state = "spilled".into();
+        spilled.client_ip = "192.168.1.25".into();
+        let cs2 = compact_exchange_summary(&spilled);
+        assert_eq!(cs2.get("resBodyState"), Some(&json!("spilled")));
+        assert_eq!(cs2.get("clientIp"), Some(&json!("192.168.1.25")));
+
+        // Body window omits empty body and default metadata on normal inline text
+        let empty_body = ProxyBodyPayload {
+            state: "empty".into(),
+            total_bytes: 0,
+            loaded_bytes: 0,
+            truncated: false,
+            is_binary: false,
+            is_image: false,
+            content_type: String::new(),
+            text: None,
+            base64: None,
+            spill_expired: false,
+        };
+        assert!(compact_body_window(&empty_body, 0, 16_384).is_none());
+
+        let small_text = ProxyBodyPayload {
+            state: "inline".into(),
+            total_bytes: 12,
+            loaded_bytes: 12,
+            truncated: false,
+            is_binary: false,
+            is_image: false,
+            content_type: "application/json".into(),
+            text: Some("{\"code\":0}\n!".into()),
+            base64: None,
+            spill_expired: false,
+        };
+        let bw = compact_body_window(&small_text, 0, 16_384).unwrap();
+        assert_eq!(bw, json!({ "contentType": "application/json", "text": "{\"code\":0}\n!" }));
+
+        let paged = compact_body_window(&small_text, 2, 5).unwrap();
+        assert_eq!(paged.get("offset"), Some(&json!(2)));
+        assert_eq!(paged.get("returnedChars"), Some(&json!(5)));
+        assert_eq!(paged.get("totalChars"), Some(&json!(12)));
+        assert_eq!(paged.get("hasMore"), Some(&json!(true)));
+        assert_eq!(paged.get("nextOffset"), Some(&json!(7)));
+
+        // Rules keep full mockBody on list, omit unrelated fields, and ack omits mockBody
+        let mock_rule = ProxyRule {
+            id: "r-1".into(),
+            group_id: "g-1".into(),
+            name: "mock users".into(),
+            enabled: true,
+            sort_order: 0,
+            match_pattern: "*://api.example.com/v1/users*".into(),
+            match_type: "wildcard".into(),
+            methods: vec!["GET".into()],
+            rule_kind: "mock".into(),
+            map_remote_url: String::new(),
+            rewrite_host: true,
+            rewrite_cookie: false,
+            auto_cors: false,
+            skip_tls_verify: false,
+            header_ops: vec![],
+            mock_status: 200,
+            mock_content_type: "application/json".into(),
+            mock_body: "{\"ok\":true}".into(),
+            map_local_path: String::new(),
+            fault: None,
+            created_at: 100,
+            updated_at: 200,
+        };
+        let cr = compact_rule(&mock_rule);
+        let cro = cr.as_object().unwrap();
+        assert_eq!(cro.get("mockBody"), Some(&json!("{\"ok\":true}")));
+        assert!(!cro.contains_key("mapRemoteUrl"));
+        assert!(!cro.contains_key("mapLocalPath"));
+        assert!(!cro.contains_key("headerOps"));
+        assert!(!cro.contains_key("fault"));
+        assert!(!cro.contains_key("createdAt"));
+        assert!(!cro.contains_key("updatedAt"));
+
+        let ack = compact_rule_ack(&mock_rule);
+        let acko = ack.as_object().unwrap();
+        assert!(!acko.contains_key("mockBody"));
+        assert_eq!(acko.get("mockBodyChars"), Some(&json!(11)));
+        assert_eq!(acko.get("updatedAt"), Some(&json!(200)));
     }
 
     #[test]
@@ -2799,5 +3382,36 @@ mod tests {
                 ..Default::default()
             }
         ));
+        assert!(matches_exchange_filters(
+            &sample,
+            &ExchangeSearchFilters {
+                before_seq: Some(2),
+                after_seq: Some(0),
+                ..Default::default()
+            }
+        ));
+        assert!(!matches_exchange_filters(
+            &sample,
+            &ExchangeSearchFilters {
+                before_seq: Some(1),
+                ..Default::default()
+            }
+        ));
+        assert!(!matches_exchange_filters(
+            &sample,
+            &ExchangeSearchFilters {
+                after_seq: Some(1),
+                ..Default::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn paginate_bounds_computes_has_more_and_next_offset() {
+        assert_eq!(paginate_bounds(500, 0, 100), (true, Some(100)));
+        assert_eq!(paginate_bounds(500, 400, 100), (false, None));
+        assert_eq!(paginate_bounds(500, 450, 50), (false, None));
+        assert_eq!(paginate_bounds(500, 600, 0), (false, None));
+        assert_eq!(paginate_bounds(0, 0, 0), (false, None));
     }
 }
