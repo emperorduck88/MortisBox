@@ -2049,7 +2049,7 @@ onBeforeUnmount(() => {
                 v-if="detail.summary.rewrittenUrl"
                 class="px-2.5 py-1 rounded-lg bg-[var(--warning)]/10 border border-[var(--warning)]/25 font-mono text-[11.5px] leading-[18px] max-h-[82px] overflow-y-auto text-[var(--warning)] break-all selectable"
               >
-                ⚡ → {{ detail.summary.rewrittenUrl }}
+                <AppIcon name="zap" :size="12" class="inline-block align-[-2px] mr-0.5" />→ {{ detail.summary.rewrittenUrl }}
               </div>
 
               <!-- Row 3: Clean Single-Row Primary Actions with Visual Hierarchy -->

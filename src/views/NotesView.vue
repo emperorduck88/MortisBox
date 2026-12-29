@@ -1318,8 +1318,8 @@ async function emptyTrash() {
           <div class="flex items-center justify-between mt-2 text-[11.5px] text-[var(--text-muted)] gap-2">
             <span class="truncate">{{ formatRelativeTime(note.updatedAt) }}</span>
             <div class="flex items-center gap-2 shrink-0">
-              <span v-if="note.attachments.length > 0">
-                📎 {{ note.attachments.length }}
+              <span v-if="note.attachments.length > 0" class="inline-flex items-center gap-0.5">
+                <AppIcon name="paperclip" :size="11" />{{ note.attachments.length }}
               </span>
               <span
                 v-if="getNoteTodoStats(note).total > 0"

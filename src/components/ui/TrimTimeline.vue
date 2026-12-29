@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { toMediaUrl } from "@/api/tauri";
 import { useI18n } from "@/i18n";
 import { formatDuration } from "@/utils/format";
+import AppIcon from "./AppIcon.vue";
 import type {
   AudioTrackClip,
   VideoImageOverlay,
@@ -911,19 +912,7 @@ onBeforeUnmount(() => {
             :title="t('timeline.snapTitle')"
             @click="snapEnabled = !snapEnabled"
           >
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-            >
-              <path d="M4 3v5a4 4 0 0 0 8 0V3" />
-              <line x1="2.5" y1="5.5" x2="5.5" y2="5.5" />
-              <line x1="10.5" y1="5.5" x2="13.5" y2="5.5" />
-            </svg>
+            <AppIcon name="magnet" :size="11" />
             <span>{{ t("timeline.snap") }}</span>
           </button>
       </div>
@@ -1234,10 +1223,11 @@ onBeforeUnmount(() => {
                     )
                 "
               />
-              <span class="truncate pointer-events-none">
-                {{ vt.title }} ({{ vt.startSec.toFixed(1) }}–{{ vt.endSec.toFixed(1) }}s){{
-                  vt.audioDetached ? " · 🔇" : ""
-                }}
+              <span class="inline-flex items-center gap-1 min-w-0 max-w-full pointer-events-none">
+                <span class="truncate">
+                  {{ vt.title }} ({{ vt.startSec.toFixed(1) }}–{{ vt.endSec.toFixed(1) }}s)
+                </span>
+                <AppIcon v-if="vt.audioDetached" name="volume-off" :size="11" class="opacity-80" />
               </span>
               <div
                 class="absolute right-0 inset-y-0 w-2 cursor-ew-resize hover:bg-sky-300/60"
@@ -1353,10 +1343,11 @@ onBeforeUnmount(() => {
                     )
                 "
               />
-              <span class="truncate pointer-events-none">
-                {{ at.muted ? "🔇 " : "♪ " }}{{ at.title }} ({{ at.startSec.toFixed(1) }}–{{
-                  at.endSec.toFixed(1)
-                }}s)
+              <span class="inline-flex items-center gap-1 min-w-0 max-w-full pointer-events-none">
+                <AppIcon :name="at.muted ? 'volume-off' : 'music-note'" :size="11" class="opacity-85" />
+                <span class="truncate">
+                  {{ at.title }} ({{ at.startSec.toFixed(1) }}–{{ at.endSec.toFixed(1) }}s)
+                </span>
               </span>
               <div
                 class="absolute right-0 inset-y-0 w-2 cursor-ew-resize hover:bg-emerald-300/60"

@@ -140,7 +140,7 @@ const saveFolderOptions = computed<
   ...mediaFolders.value.map((f, idx) => ({
     id: f.id,
     label: f.name,
-    icon: f.isPinned ? "pin" : "folder",
+    icon: f.isPinned ? "arrow-to-top" : "folder",
     dividerBefore: idx === 0,
   })),
 ]);

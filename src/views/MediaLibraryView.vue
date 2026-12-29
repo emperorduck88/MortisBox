@@ -1521,7 +1521,12 @@ async function handleOpenInEditor(item: MediaRecord) {
           @click="moveItemsToFolder(moveMenu.targetIds, folder.id)"
         >
           <span class="inline-flex items-center gap-1.5 min-w-0">
-            <AppIcon :name="folder.isPinned ? 'pin' : 'folder'" :size="12" class="opacity-75 shrink-0" />
+            <AppIcon
+              :name="folder.isPinned ? 'arrow-to-top' : 'folder'"
+              :size="12"
+              :filled="folder.isPinned"
+              class="opacity-75 shrink-0"
+            />
             <span class="truncate">{{ folder.name }}</span>
           </span>
           <AppIcon

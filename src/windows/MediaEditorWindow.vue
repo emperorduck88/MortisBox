@@ -2126,9 +2126,7 @@ onBeforeUnmount(() => {
           class="w-9 h-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
           @click="minimizeEditor"
         >
-          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3">
-            <line x1="2" y1="6" x2="10" y2="6" />
-          </svg>
+          <AppIcon name="win-min" :size="11" />
         </button>
         <button
           type="button"
@@ -2136,29 +2134,7 @@ onBeforeUnmount(() => {
           class="w-9 h-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
           @click="toggleMaximizeEditor"
         >
-          <svg
-            v-if="isMaximized"
-            width="11"
-            height="11"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.2"
-          >
-            <rect x="2" y="3.5" width="6.5" height="6.5" rx="0.8" />
-            <path d="M3.8 3.5V2.3c0-.4.3-.8.8-.8h5.1c.4 0 .8.3.8.8v5.1c0 .4-.3.8-.8.8H8.5" />
-          </svg>
-          <svg
-            v-else
-            width="11"
-            height="11"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.2"
-          >
-            <rect x="2" y="2" width="8" height="8" rx="1" />
-          </svg>
+          <AppIcon :name="isMaximized ? 'win-restore' : 'win-max'" :size="11" />
         </button>
         <button
           type="button"
@@ -2166,10 +2142,7 @@ onBeforeUnmount(() => {
           class="w-10 h-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--danger)] hover:text-white transition-colors cursor-pointer"
           @click="handleFinishAndClean"
         >
-          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35">
-            <line x1="2.5" y1="2.5" x2="9.5" y2="9.5" />
-            <line x1="9.5" y1="2.5" x2="2.5" y2="9.5" />
-          </svg>
+          <AppIcon name="win-close" :size="11" />
         </button>
       </div>
     </header>
