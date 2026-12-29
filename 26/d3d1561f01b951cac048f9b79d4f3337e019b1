@@ -1,0 +1,61 @@
+src-tauri/src/models.rs
+  s_4ec9503e6ec866::t_488d79635e723e 354-356,379-380,409
+  s_4ec9503e6ec866::t_66480db90df0b8 121
+src-tauri/src/storage/db.rs
+  s_4ec9503e6ec866::t_66480db90df0b8 224,232,277
+docs/index.html
+  s_4ec9503e6ec866::t_66480db90df0b8 295,404,435
+src/views/SettingsView.vue
+  s_8396249a36717b::t_aee946830b285e 858
+  s_4ec9503e6ec866::t_66480db90df0b8 854
+src-tauri/src/modules/settings.rs
+  s_4ec9503e6ec866::t_488d79635e723e 1,10-44,46,48-52,54-56,159-165,255-354
+  s_8396249a36717b::t_aee946830b285e 355
+  s_4ec9503e6ec866::t_66480db90df0b8 156
+src/stores/app.ts
+  s_4ec9503e6ec866::t_488d79635e723e 54
+  s_4ec9503e6ec866::t_66480db90df0b8 91
+docs/zh/clipboard-history/index.html
+  s_8396249a36717b::t_b4fdfc64e30c1a 26
+  s_4ec9503e6ec866::t_c38d3f02acf100 23
+src-tauri/src/modules/proxy/store.rs
+  s_4ec9503e6ec866::t_bf3f98cd3a889a 393,771
+src/types/models.ts
+  s_4ec9503e6ec866::t_66480db90df0b8 42
+  s_4ec9503e6ec866::t_488d79635e723e 120
+README.md
+  s_4ec9503e6ec866::t_66480db90df0b8 116-117,210
+src/i18n/index.ts
+  s_4ec9503e6ec866::t_66480db90df0b8 149,511,974,1306,1668,2131
+README_zh-CN.md
+  s_4ec9503e6ec866::t_66480db90df0b8 116-117,210
+docs/clipboard-history/index.html
+  s_4ec9503e6ec866::t_c38d3f02acf100 23
+  s_8396249a36717b::t_b4fdfc64e30c1a 26
+src-tauri/src/storage/mod.rs
+  s_4ec9503e6ec866::t_66480db90df0b8 91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "26d3d1561f01b951cac048f9b79d4f3337e019b1",
+  "prompts": {},
+  "sessions": {
+    "s_4ec9503e6ec866": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-8d24b5f0-5961-45d5-a49b-421e0b1643f6",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    },
+    "s_8396249a36717b": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-5875e0ca-1f66-407c-b358-8858e7b61fd8",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
