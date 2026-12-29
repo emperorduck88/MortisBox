@@ -1,0 +1,38 @@
+src-tauri/src/modules/mcp.rs
+  s_8396249a36717b::t_acc198c2ce57b6 2613
+  s_9a91c1387ddabd::t_d550647bcd9d59 20,26,618,672,699,713,723,1386,1395,1573,1575,1578,1580,1583-1612,1624,1627,1770,1864,2697-2757,2759,2761-2925,2928-2948,2970,2973-3018,3020-3044,3074,3098-3166,3168-3290
+  s_8396249a36717b::t_c66cc3cb50e14f 1048
+  s_4ec9503e6ec866::t_66480db90df0b8 689-690,929,936,969,974,998,1009,1041,1047,1163-1164,1222-1231,1289-1290,1330,1333-1341,1344,1350,1365-1366,1373,1376-1385,1391-1394,2004-2007,2026,2053,2058-2060,2191-2194,2221,2223-2225,2235,2243-2264,2266,2268,2272,2274-2276,2487-2490,2496-2498,2500,2502,2504-2506,2605-2608,2617,2626-2636,2638,2640,2643,2645-2647,2926-2927,2949-2955,3385-3415
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bbf475700d127b4bb0531dcfc0757c979b9347f4",
+  "prompts": {},
+  "sessions": {
+    "s_4ec9503e6ec866": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-8d24b5f0-5961-45d5-a49b-421e0b1643f6",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    },
+    "s_8396249a36717b": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-5875e0ca-1f66-407c-b358-8858e7b61fd8",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    },
+    "s_9a91c1387ddabd": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-4444b953-f598-4e5c-b99f-bd73b7648f0b",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
