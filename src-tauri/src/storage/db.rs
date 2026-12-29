@@ -221,7 +221,7 @@ impl Database {
         })
     }
 
-    // ==================== Clipboard (1..=50 FIFO) ====================
+    // ==================== Clipboard (1..=200 FIFO) ====================
 
     pub fn insert_clipboard_item(
         &self,
@@ -229,7 +229,7 @@ impl Database {
         max_items: u32,
     ) -> Result<Vec<String>, String> {
         let conn = self.conn.lock();
-        let limit = max_items.clamp(1, 50) as i64;
+        let limit = max_items.clamp(1, 200) as i64;
 
         if (item.kind == "text" || item.kind == "files") && !item.content_text.is_empty() {
             let latest: Option<(String, String, String)> = conn
@@ -274,7 +274,7 @@ impl Database {
 
     pub fn enforce_clipboard_limit(&self, max_items: u32) -> Result<Vec<String>, String> {
         let conn = self.conn.lock();
-        Self::evict_clipboard_overflow_locked(&conn, max_items.clamp(1, 50) as i64)
+        Self::evict_clipboard_overflow_locked(&conn, max_items.clamp(1, 200) as i64)
     }
 
     fn evict_clipboard_overflow_locked(

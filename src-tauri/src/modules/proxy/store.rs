@@ -390,7 +390,7 @@ impl ExchangeStore {
             .iter()
             .find(|i| i.summary.id == id)
             .ok_or_else(|| "Exchange not found".to_string())?;
-        let max_bytes = if full { usize::MAX } else { 512 * 1024 };
+        let max_bytes = if full { usize::MAX } else { 1024 * 1024 };
         if side == "request" {
             let ct = header_value(&entry.req_headers, "content-type").unwrap_or_default();
             Ok(build_body_payload(&entry.req_body, &ct, true, max_bytes))
@@ -768,7 +768,7 @@ pub fn build_curl_command(entry: &StoredExchange) -> String {
     } = &entry.req_body
     {
         let decoded = decompress_bytes(bytes, content_encoding);
-        if !decoded.is_empty() && decoded.len() <= 64 * 1024 {
+        if !decoded.is_empty() && decoded.len() <= 256 * 1024 {
             if let Ok(text) = std::str::from_utf8(&decoded) {
                 parts.push(format!("--data-raw '{}'", shell_escape_single(text)));
             }

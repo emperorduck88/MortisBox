@@ -88,7 +88,7 @@ pub struct StorageManager {
 pub const SUBDIRS: &[(&str, &str, &str, bool)] = &[
     ("temp", "临时缓存（未保存录制、抓包大包缓存等）", "Temporary cache (unsaved recordings, large proxy bodies)", true),
     ("thumbs", "缩略图缓存（图片 / 视频列表封面）", "Thumbnail cache (image / video previews)", true),
-    ("clipboard", "剪贴板临时缓存（1–50条）", "Clipboard image cache (1–50 items)", true),
+    ("clipboard", "剪贴板临时缓存（1–200条）", "Clipboard image cache (1–200 items)", true),
     ("notes", "备忘录永久存储与媒体附件", "Permanent notes and media attachments", false),
     ("screenshots", "原生截图目录", "Saved native screenshots", false),
     ("recordings", "录屏 MP4 / GIF 目录", "Exported MP4 / GIF recordings", false),

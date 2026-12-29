@@ -118,7 +118,7 @@ pub struct ClipboardSettings {
 impl Default for ClipboardSettings {
     fn default() -> Self {
         Self {
-            max_items: 20,
+            max_items: 100,
             paused: false,
             max_image_mb: 20,
             ignored_apps: Vec::new(),
@@ -351,6 +351,9 @@ pub const DEFAULT_WORKSPACE_ORDER: [&str; 6] = [
     "proxy",
 ];
 
+/// Bump this `YYYYMMDDHHmm` timestamp to trigger a one-time reset of selected settings for existing users.
+pub const SETTINGS_DEFAULTS_RESET_AT: u64 = 202612291135;
+
 pub fn default_workspace_order() -> Vec<String> {
     DEFAULT_WORKSPACE_ORDER.iter().map(|s| (*s).to_string()).collect()
 }
@@ -373,6 +376,8 @@ pub fn normalize_workspace_order(order: &[String]) -> Vec<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
+    pub defaults_reset_at: u64,
     pub theme: String,
     #[serde(default = "default_language")]
     pub language: String,
@@ -401,6 +406,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            defaults_reset_at: SETTINGS_DEFAULTS_RESET_AT,
             theme: "system".into(),
             language: default_language(),
             launch_at_startup: true,

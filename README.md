@@ -113,8 +113,8 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 - **Audio Recording & On-Demand Offline Speech-to-Text**
   - System audio and microphone recording with a live RMS level meter and pre-save timeline trimming (`M4A / MP3 / WAV`).
   - Optional on-demand offline ASR powered by `sherpa-onnx` + `SenseVoice-Small (int8)` running as an isolated short-lived subprocess that exits immediately after transcription to free 100% RAM.
-- **Clipboard History (1–50 Items)**
-  - Configurable FIFO history limit (1–50 unpinned items) supporting text, images, and copied files.
+- **Clipboard History (1–200 Items)**
+  - Configurable FIFO history limit (1–200 unpinned items) supporting text, images, and copied files.
   - Automatic pruning of oldest unpinned items and cached image files, pause/resume monitoring toggle, pinning, and one-click conversion to a Note or Reminder.
 - **Permanent Auto-Save Notes**
   - Auto-saved local notes with direct drag-and-drop or clipboard paste for images, audio, and video attachments.
@@ -207,7 +207,7 @@ MortisBox stores all data locally in a transparent folder layout (`MortisBoxData
 MortisBoxData/
 ├── temp/         # Unsaved recording masters & staged overlay previews (cleanable)
 ├── thumbs/       # Cached image/video thumbnails (cleanable)
-├── clipboard/    # Clipboard image cache bounded by your 1–50 limit (cleanable)
+├── clipboard/    # Clipboard image cache bounded by your 1–200 limit (cleanable)
 ├── notes/        # Permanent notes media attachments
 ├── screenshots/  # Saved native-resolution screenshots
 ├── recordings/   # Exported MP4 / GIF recordings

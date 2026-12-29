@@ -51,6 +51,7 @@ export function normalizeWorkspaceOrder(
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  defaultsResetAt: 202612291135,
   theme: "system",
   language: "zh",
   launchAtStartup: true,
@@ -87,7 +88,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     paused: false,
   },
   clipboard: {
-    maxItems: 20,
+    maxItems: 100,
     paused: false,
     maxImageMb: 20,
     ignoredApps: [],

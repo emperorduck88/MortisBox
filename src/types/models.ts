@@ -39,7 +39,7 @@ export interface HotkeySettings {
 }
 
 export interface ClipboardSettings {
-  maxItems: number; // 1..=50
+  maxItems: number; // 1..=200
   paused: boolean;
   maxImageMb: number;
   ignoredApps: string[];
@@ -117,6 +117,7 @@ export interface McpStatus {
 }
 
 export interface AppSettings {
+  defaultsResetAt?: number;
   theme: ThemeMode;
   language: LanguageMode;
   launchAtStartup: boolean;

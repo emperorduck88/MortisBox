@@ -851,11 +851,11 @@ function updateActiveSectionOnScroll() {
             v-model.number="appStore.settings.clipboard.maxItems"
             type="range"
             min="1"
-            max="50"
+            max="200"
             class="w-32 accent-[var(--accent)]"
             @change="commitSettings"
           />
-          <span class="w-8 text-right font-mono text-[14px] font-semibold">
+          <span class="w-9 text-right font-mono text-[14px] font-semibold">
             {{ appStore.settings.clipboard.maxItems }}
           </span>
         </div>

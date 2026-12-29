@@ -1,4 +1,4 @@
-use crate::models::{AppSettings, HotkeySettings, RecorderSettings};
+use crate::models::{AppSettings, HotkeySettings, RecorderSettings, SETTINGS_DEFAULTS_RESET_AT};
 #[cfg(target_os = "macos")]
 use crate::platform;
 use crate::state::AppState;
@@ -7,12 +7,53 @@ use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
+fn apply_defaults_reset_if_needed(loaded: &mut AppSettings) -> bool {
+    if loaded.defaults_reset_at >= SETTINGS_DEFAULTS_RESET_AT {
+        return false;
+    }
+
+    let defaults = AppSettings::default();
+    // Update & general switches
+    loaded.include_prerelease = defaults.include_prerelease;
+    loaded.auto_silent_update = defaults.auto_silent_update;
+    loaded.launch_at_startup = defaults.launch_at_startup;
+    loaded.silent_startup = defaults.silent_startup;
+    loaded.close_to_tray = defaults.close_to_tray;
+    // Module switches & global hotkeys
+    loaded.modules = defaults.modules;
+    loaded.hotkeys = defaults.hotkeys;
+    // Clipboard limits & URL switches (preserve ignored_apps, paused, max_image_mb)
+    loaded.clipboard.max_items = defaults.clipboard.max_items;
+    loaded.clipboard.url_popup_enabled = defaults.clipboard.url_popup_enabled;
+    loaded.clipboard.url_hotkey_enabled = defaults.clipboard.url_hotkey_enabled;
+    // Proxy switches, upstream mode & memory/disk limits (preserve port, allow_lan, custom_upstream)
+    loaded.proxy.decrypt_https = defaults.proxy.decrypt_https;
+    loaded.proxy.auto_system_proxy = defaults.proxy.auto_system_proxy;
+    loaded.proxy.show_process_name = defaults.proxy.show_process_name;
+    loaded.proxy.lan_device_popup_enabled = defaults.proxy.lan_device_popup_enabled;
+    loaded.proxy.upstream_mode = defaults.proxy.upstream_mode;
+    loaded.proxy.max_items = defaults.proxy.max_items;
+    loaded.proxy.memory_body_budget_mb = defaults.proxy.memory_body_budget_mb;
+    loaded.proxy.inline_body_limit_kb = defaults.proxy.inline_body_limit_kb;
+    loaded.proxy.disk_body_limit_mb = defaults.proxy.disk_body_limit_mb;
+    loaded.proxy.disk_quota_mb = defaults.proxy.disk_quota_mb;
+
+    loaded.defaults_reset_at = SETTINGS_DEFAULTS_RESET_AT;
+    true
+}
+
 pub fn load_settings_from_disk(path: &Path) -> AppSettings {
-    let mut loaded = fs::read_to_string(path)
+    let parsed = fs::read_to_string(path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        .unwrap_or_default();
+        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok());
+    let mut loaded = match parsed {
+        Some(s) => s,
+        None => return AppSettings::default(),
+    };
     loaded.workspace_order = crate::models::normalize_workspace_order(&loaded.workspace_order);
+    if apply_defaults_reset_if_needed(&mut loaded) {
+        let _ = write_settings_to_disk(path, &loaded);
+    }
     loaded
 }
 
@@ -112,9 +153,16 @@ pub async fn save_settings(
     state: tauri::State<'_, AppState>,
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    settings.clipboard.max_items = settings.clipboard.max_items.clamp(1, 50);
+    settings.clipboard.max_items = settings.clipboard.max_items.clamp(1, 200);
     settings.workspace_order = crate::models::normalize_workspace_order(&settings.workspace_order);
     settings.mcp.port = settings.mcp.port.clamp(1024, 65535);
+    if settings.defaults_reset_at == 0 {
+        settings.defaults_reset_at = state
+            .settings
+            .read()
+            .defaults_reset_at
+            .max(SETTINGS_DEFAULTS_RESET_AT);
+    }
     if settings.mcp.enabled && settings.mcp.token.trim().is_empty() {
         settings.mcp.token = crate::modules::mcp::generate_mcp_token();
     }
@@ -203,4 +251,105 @@ pub fn set_window_always_on_top(app: AppHandle, always_on_top: bool) -> Result<(
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_reset_runs_once_for_legacy_settings_and_preserves_other_fields() {
+        let dir = std::env::temp_dir().join(format!("mortisbox-settings-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("settings.json");
+
+        let mut legacy = AppSettings::default();
+        legacy.language = "en".into();
+        legacy.theme = "light".into();
+        legacy.include_prerelease = true;
+        legacy.auto_silent_update = false;
+        legacy.launch_at_startup = false;
+        legacy.silent_startup = false;
+        legacy.close_to_tray = false;
+        legacy.modules.proxy = false;
+        legacy.hotkeys.screenshot = "F9".into();
+        legacy.hotkeys.paused = true;
+        legacy.clipboard.max_items = 50;
+        legacy.clipboard.url_popup_enabled = false;
+        legacy.clipboard.url_hotkey_enabled = false;
+        legacy.clipboard.ignored_apps = vec!["KeePass".into()];
+        legacy.proxy.port = 9999;
+        legacy.proxy.allow_lan = false;
+        legacy.proxy.custom_upstream = "http://127.0.0.1:7890".into();
+        legacy.proxy.upstream_mode = "custom".into();
+        legacy.proxy.decrypt_https = true;
+        legacy.proxy.auto_system_proxy = false;
+        legacy.proxy.show_process_name = true;
+        legacy.proxy.lan_device_popup_enabled = false;
+        legacy.proxy.max_items = 500;
+        legacy.proxy.memory_body_budget_mb = 16;
+        legacy.proxy.inline_body_limit_kb = 1024;
+        legacy.proxy.disk_body_limit_mb = 10;
+        legacy.proxy.disk_quota_mb = 100;
+        legacy.mcp.token = "mb_keep_token".into();
+
+        let mut legacy_json = serde_json::to_value(&legacy).unwrap();
+        legacy_json.as_object_mut().unwrap().remove("defaultsResetAt");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+
+        // First load triggers the one-time reset and persists the timestamp marker
+        let migrated = load_settings_from_disk(&path);
+        assert_eq!(migrated.defaults_reset_at, SETTINGS_DEFAULTS_RESET_AT);
+        assert!(!migrated.include_prerelease);
+        assert!(migrated.auto_silent_update);
+        assert!(migrated.launch_at_startup);
+        assert!(migrated.silent_startup);
+        assert!(migrated.close_to_tray);
+        assert!(migrated.modules.proxy);
+        assert_eq!(migrated.hotkeys.screenshot, "F1");
+        assert_eq!(migrated.hotkeys.toggle_screen_record, "F2");
+        assert_eq!(migrated.hotkeys.toggle_main_window, "F3");
+        assert_eq!(migrated.hotkeys.deskpin, "F4");
+        assert_eq!(migrated.hotkeys.open_clipboard_url, "Ctrl+O");
+        assert_eq!(migrated.hotkeys.open_qrcode, "Ctrl+Q");
+        assert!(!migrated.hotkeys.paused);
+        assert_eq!(migrated.clipboard.max_items, 100);
+        assert!(migrated.clipboard.url_popup_enabled);
+        assert!(migrated.clipboard.url_hotkey_enabled);
+        assert!(!migrated.proxy.decrypt_https);
+        assert!(migrated.proxy.auto_system_proxy);
+        assert!(!migrated.proxy.show_process_name);
+        assert!(migrated.proxy.lan_device_popup_enabled);
+        assert_eq!(migrated.proxy.upstream_mode, "auto");
+        assert_eq!(migrated.proxy.max_items, 2000);
+        assert_eq!(migrated.proxy.memory_body_budget_mb, 64);
+        assert_eq!(migrated.proxy.inline_body_limit_kb, 3072);
+        assert_eq!(migrated.proxy.disk_body_limit_mb, 30);
+        assert_eq!(migrated.proxy.disk_quota_mb, 500);
+        // Unrelated user preferences remain untouched
+        assert_eq!(migrated.language, "en");
+        assert_eq!(migrated.theme, "light");
+        assert_eq!(migrated.clipboard.ignored_apps, vec!["KeePass"]);
+        assert_eq!(migrated.proxy.port, 9999);
+        assert!(!migrated.proxy.allow_lan);
+        assert_eq!(migrated.proxy.custom_upstream, "http://127.0.0.1:7890");
+        assert_eq!(migrated.mcp.token, "mb_keep_token");
+
+        // User changes values after migration; next load must NOT reset them again
+        let mut customized = migrated;
+        customized.include_prerelease = true;
+        customized.proxy.decrypt_https = true;
+        customized.clipboard.max_items = 42;
+        customized.hotkeys.screenshot = "F8".into();
+        write_settings_to_disk(&path, &customized).unwrap();
+
+        let reloaded = load_settings_from_disk(&path);
+        assert_eq!(reloaded.defaults_reset_at, SETTINGS_DEFAULTS_RESET_AT);
+        assert!(reloaded.include_prerelease);
+        assert!(reloaded.proxy.decrypt_https);
+        assert_eq!(reloaded.clipboard.max_items, 42);
+        assert_eq!(reloaded.hotkeys.screenshot, "F8");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
