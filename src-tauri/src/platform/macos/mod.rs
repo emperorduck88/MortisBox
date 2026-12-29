@@ -363,3 +363,72 @@ pub fn open_permission_settings(key: &str) -> Result<(), String> {
         Err(crate::state::tr("无法打开 macOS 系统隐私设置面板", "Failed to open macOS Privacy & Security settings").into())
     }
 }
+
+extern "C" {
+    fn mb_scroll_capture_start(dx: i32, dy: i32, x: i32, y: i32, w: u32, h: u32) -> *mut c_void;
+    fn mb_scroll_capture_wait(handle: *mut c_void) -> i32;
+    fn mb_scroll_capture_read(handle: *mut c_void, rgb: *mut u8, len: usize) -> i32;
+    fn mb_scroll_capture_stop(handle: *mut c_void);
+}
+
+pub struct ScrollSource {
+    origin: (i32, i32),
+    handle: *mut c_void,
+}
+
+// The Swift object owns a locked pixel buffer. The session mutex serializes
+// reads and teardown even when Tokio schedules them on different threads.
+unsafe impl Send for ScrollSource {}
+
+impl ScrollSource {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self { origin: (x, y), handle: std::ptr::null_mut() }
+    }
+
+    pub fn frame(&mut self, region: &crate::models::RecordingRegion) -> Result<Option<image::RgbImage>, String> {
+        if self.handle.is_null() {
+            self.handle = unsafe {
+                mb_scroll_capture_start(
+                    self.origin.0, self.origin.1, region.x - self.origin.0, region.y - self.origin.1,
+                    region.width, region.height,
+                )
+            };
+        }
+        if self.handle.is_null() {
+            return Err(crate::state::tr("无法截取选区，请检查屏幕录制权限", "Capture failed. Check Screen Recording permission.").into());
+        }
+        // Wait before allocating the RGB output buffer. Idle sampling now costs
+        // only a condition wait instead of a fresh width*height allocation.
+        let ready = unsafe { mb_scroll_capture_wait(self.handle) };
+        if ready == 0 {
+            return Ok(None);
+        }
+        if ready < 0 {
+            self.stop();
+            return Err(crate::state::tr("无法截取选区，请检查屏幕录制权限", "Capture failed. Check Screen Recording permission.").into());
+        }
+        let mut pixels = vec![0; (region.width * region.height * 3) as usize];
+        let result = unsafe { mb_scroll_capture_read(self.handle, pixels.as_mut_ptr(), pixels.len()) };
+        if result == 0 {
+            return Ok(None);
+        }
+        if result < 0 {
+            self.stop();
+            return Err(crate::state::tr("无法截取选区，请检查屏幕录制权限", "Capture failed. Check Screen Recording permission.").into());
+        }
+        Ok(image::RgbImage::from_raw(region.width, region.height, pixels))
+    }
+
+    pub fn stop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe { mb_scroll_capture_stop(self.handle) };
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
+impl Drop for ScrollSource {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

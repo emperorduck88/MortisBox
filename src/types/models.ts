@@ -747,4 +747,5 @@ export interface ImageEditRequest {
   relPath: string;
   title?: string;
   source?: ImageEditSource;
+  originalPng?: Blob;
 }

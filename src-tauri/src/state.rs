@@ -33,6 +33,8 @@ pub struct AppState {
     pub storage: RwLock<StorageManager>,
     pub db: RwLock<Arc<Database>>,
     pub settings: RwLock<AppSettings>,
+    pub pending_scroll_png: tokio::sync::Mutex<Option<Vec<u8>>>,
+    pub scroll_capture: Mutex<Option<Arc<crate::modules::scroll_capture::Session>>>,
     pub capture_sessions: Mutex<HashMap<String, CaptureSessionPayload>>,
     /// Transient in-memory screenshot buffer (cleared to 0 bytes as soon as capture closes)
     pub capture_image_cache: Mutex<HashMap<String, (Vec<u8>, &'static str)>>,
@@ -83,6 +85,8 @@ impl AppState {
             storage: RwLock::new(storage),
             db: RwLock::new(db),
             settings: RwLock::new(settings),
+            pending_scroll_png: tokio::sync::Mutex::new(None),
+            scroll_capture: Mutex::new(None),
             capture_sessions: Mutex::new(HashMap::new()),
             capture_image_cache: Mutex::new(HashMap::new()),
             pin_text_cache: Mutex::new(HashMap::new()),

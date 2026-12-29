@@ -213,7 +213,9 @@ async function resetHotkeys() {
       toggleScrollReverse: "",
       togglePinsVisibility: "",
       quickNote: "",
-      openClipboard: "",
+      openClipboard: /Mac|iPhone|iPad|iPod/i.test(navigator.platform)
+        ? "Cmd+Shift+C"
+        : "Ctrl+Shift+C",
       openClipboardUrl: "Ctrl+O",
       openQrcode: "Ctrl+Q",
       toggleProxy: "",

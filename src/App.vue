@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import { api, safeListen } from "@/api/tauri";
 import { setLocale } from "@/i18n";
 import type { AppSettings, ThemeMode } from "@/types/models";
 import AppToast from "@/components/ui/AppToast.vue";
-import MainWindow from "@/windows/MainWindow.vue";
 import CaptureOverlay from "@/windows/CaptureOverlay.vue";
-import PinWindow from "@/windows/PinWindow.vue";
-import RecorderBar from "@/windows/RecorderBar.vue";
-import RegionFrameWindow from "@/windows/RegionFrameWindow.vue";
-import MediaEditorWindow from "@/windows/MediaEditorWindow.vue";
-import ReminderAlertWindow from "@/windows/ReminderAlertWindow.vue";
-import ClipboardUrlPopup from "@/windows/ClipboardUrlPopup.vue";
-import ProxyLanPopup from "@/windows/ProxyLanPopup.vue";
+
+// Keep the capture overlay synchronous for the hotkey's first-paint latency.
+// Auxiliary windows and the main shell only load when this entry is used for them.
+const MainWindow = defineAsyncComponent(() => import("@/windows/MainWindow.vue"));
+const PinWindow = defineAsyncComponent(() => import("@/windows/PinWindow.vue"));
+const RecorderBar = defineAsyncComponent(() => import("@/windows/RecorderBar.vue"));
+const ScrollCaptureBar = defineAsyncComponent(() => import("@/windows/ScrollCaptureBar.vue"));
+const RegionFrameWindow = defineAsyncComponent(() => import("@/windows/RegionFrameWindow.vue"));
+const MediaEditorWindow = defineAsyncComponent(() => import("@/windows/MediaEditorWindow.vue"));
+const ReminderAlertWindow = defineAsyncComponent(() => import("@/windows/ReminderAlertWindow.vue"));
+const ClipboardUrlPopup = defineAsyncComponent(() => import("@/windows/ClipboardUrlPopup.vue"));
+const ClipboardHistoryPopup = defineAsyncComponent(() => import("@/windows/ClipboardHistoryPopup.vue"));
+const ProxyLanPopup = defineAsyncComponent(() => import("@/windows/ProxyLanPopup.vue"));
 
 const params = new URLSearchParams(window.location.search);
 const windowType = computed(() => params.get("window") || "main");
@@ -25,6 +30,7 @@ const recMode = computed<"screen" | "audio">(() =>
 const reminderId = computed(() => params.get("reminderId") || "");
 const reminderTitle = computed(() => params.get("title") || "");
 const reminderDesc = computed(() => params.get("description") || "");
+const clipboardHotkey = ref("");
 
 let unlistenTheme: (() => void) | null = null;
 let currentThemeMode: ThemeMode = "system";
@@ -92,7 +98,7 @@ onMounted(async () => {
   window.addEventListener("keydown", blockBrowserShortcuts, { capture: true });
   window.addEventListener("contextmenu", blockDefaultContextMenu);
   // Keep auxiliary windows synced with language (and Dark B / Light D theme where applicable)
-  const isThemedAux = ["recorder-bar", "editor", "reminder-alert", "clipboard-url-popup", "proxy-lan-popup"].includes(windowType.value);
+  const isThemedAux = ["scroll-capture", "recorder-bar", "editor", "reminder-alert", "clipboard-url-popup", "clipboard-history-popup", "proxy-lan-popup"].includes(windowType.value);
   const needsAuxSettings = isThemedAux || ["capture", "pin"].includes(windowType.value);
   if (needsAuxSettings) {
     if (isThemedAux) {
@@ -104,10 +110,15 @@ onMounted(async () => {
         colorSchemeMq.addEventListener("change", onSystemColorSchemeChange);
       }
     }
-    try {
-      const s = await api.getSettings();
+    function applySettings(s: AppSettings) {
       setLocale(s.language);
       if (isThemedAux) applyGlobalTheme(s.theme);
+      if (windowType.value === "clipboard-history-popup") {
+        clipboardHotkey.value = s.modules.clipboard && !s.hotkeys.paused ? s.hotkeys.openClipboard.trim() : "";
+      }
+    }
+    try {
+      applySettings(await api.getSettings());
     } catch {
       // default system / zh
     } finally {
@@ -115,10 +126,7 @@ onMounted(async () => {
         delete document.documentElement.dataset.themePending;
       }
     }
-    unlistenTheme = await safeListen<AppSettings>("settings-changed", (updated) => {
-      setLocale(updated.language);
-      if (isThemedAux) applyGlobalTheme(updated.theme);
-    });
+    unlistenTheme = await safeListen<AppSettings>("settings-changed", applySettings);
   }
 });
 
@@ -134,6 +142,7 @@ onBeforeUnmount(() => {
   <CaptureOverlay v-if="windowType === 'capture'" :session-id="sessionId" />
   <PinWindow v-else-if="windowType === 'pin'" :rel-path="relPath" :text-key="textKey" />
   <RecorderBar v-else-if="windowType === 'recorder-bar'" :initial-mode="recMode" />
+  <ScrollCaptureBar v-else-if="windowType === 'scroll-capture'" />
   <RegionFrameWindow v-else-if="windowType === 'region-frame'" />
   <MediaEditorWindow v-else-if="windowType === 'editor'" :session-id="sessionId" />
   <ReminderAlertWindow
@@ -143,6 +152,7 @@ onBeforeUnmount(() => {
     :description="reminderDesc"
   />
   <ClipboardUrlPopup v-else-if="windowType === 'clipboard-url-popup'" />
+  <ClipboardHistoryPopup v-else-if="windowType === 'clipboard-history-popup'" :open-hotkey="clipboardHotkey" />
   <ProxyLanPopup v-else-if="windowType === 'proxy-lan-popup'" />
   <MainWindow v-else />
 

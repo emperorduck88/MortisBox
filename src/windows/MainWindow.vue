@@ -8,6 +8,7 @@ import {
   ref,
   watch,
 } from "vue";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { api, isTauriEnv } from "@/api/tauri";
@@ -30,19 +31,18 @@ import type {
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppModal from "@/components/ui/AppModal.vue";
-import MediaLightbox, {
-  type PreviewMediaPayload,
-} from "@/components/ui/MediaLightbox.vue";
-import ClipboardView from "@/views/ClipboardView.vue";
-import NotesView from "@/views/NotesView.vue";
-import RemindersView from "@/views/RemindersView.vue";
-import MediaLibraryView from "@/views/MediaLibraryView.vue";
-import QrCodeView from "@/views/QrCodeView.vue";
-import StorageView from "@/views/StorageView.vue";
-import SettingsView from "@/views/SettingsView.vue";
+import type { PreviewMediaPayload } from "@/components/ui/MediaLightbox.vue";
 
 // Lazy-loaded so heavy optional surfaces incur zero JS/DOM overhead until opened
 const ProxyView = defineAsyncComponent(() => import("@/views/ProxyView.vue"));
+const ClipboardView = defineAsyncComponent(() => import("@/views/ClipboardView.vue"));
+const NotesView = defineAsyncComponent(() => import("@/views/NotesView.vue"));
+const RemindersView = defineAsyncComponent(() => import("@/views/RemindersView.vue"));
+const MediaLibraryView = defineAsyncComponent(() => import("@/views/MediaLibraryView.vue"));
+const QrCodeView = defineAsyncComponent(() => import("@/views/QrCodeView.vue"));
+const StorageView = defineAsyncComponent(() => import("@/views/StorageView.vue"));
+const SettingsView = defineAsyncComponent(() => import("@/views/SettingsView.vue"));
+const MediaLightbox = defineAsyncComponent(() => import("@/components/ui/MediaLightbox.vue"));
 const ImageEditorModal = defineAsyncComponent(
   () => import("@/components/ui/ImageEditorModal.vue")
 );
@@ -53,6 +53,36 @@ const { t } = useI18n();
 
 const previewMedia = ref<PreviewMediaPayload | null>(null);
 const editImageRequest = ref<ImageEditRequest | null>(null);
+let unlistenScrollImage: (() => void) | undefined;
+let scrollImageWaiting = false;
+
+async function openScrollImage() {
+  if (editImageRequest.value) {
+    scrollImageWaiting = true;
+    return;
+  }
+  const bytes = await api.takeScrollCapturePng().catch(() => null);
+  if (!bytes?.byteLength) return;
+  const originalPng = new Blob([bytes], { type: "image/png" });
+  editImageRequest.value = {
+    relPath: URL.createObjectURL(originalPng),
+    originalPng,
+    title: t("scroll.title"),
+  };
+}
+
+watch(editImageRequest, (request, _, onCleanup) => {
+  if (request?.originalPng) onCleanup(() => URL.revokeObjectURL(request.relPath));
+});
+
+function closeImageEditor() {
+  editImageRequest.value = null;
+  if (scrollImageWaiting) {
+    scrollImageWaiting = false;
+    void openScrollImage();
+  }
+}
+
 const reminderDraftTitle = ref("");
 const reminderDraftNoteId = ref<string | null>(null);
 const showOrphanModal = ref(false);
@@ -525,6 +555,10 @@ const themeShortcutTitle = computed(() => {
 });
 
 onMounted(async () => {
+  if (isTauriEnv()) {
+    unlistenScrollImage = await getCurrentWebviewWindow().listen("scroll-image-ready", openScrollImage);
+    void openScrollImage();
+  }
   await appStore.bootstrap();
   if (appStore.tempOrphans.length > 0) {
     showOrphanModal.value = true;
@@ -547,6 +581,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  unlistenScrollImage?.();
   unlistenResize?.();
   cleanupNavDrag();
   if (suppressClickTimer !== null) {
@@ -1108,6 +1143,7 @@ async function copyOcrResult() {
 
     <!-- Lightweight media lightbox -->
     <MediaLightbox
+      v-if="previewMedia"
       :media="previewMedia"
       @close="previewMedia = null"
       @edit="editImageRequest = $event"
@@ -1122,7 +1158,8 @@ async function copyOcrResult() {
     <ImageEditorModal
       v-if="editImageRequest"
       :request="editImageRequest"
-      @close="editImageRequest = null"
+      :initial-fit-width="Boolean(editImageRequest.originalPng)"
+      @close="closeImageEditor"
     />
 
     <!-- OCR / QR quick result modal -->

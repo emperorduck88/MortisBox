@@ -81,7 +81,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     toggleScrollReverse: "",
     togglePinsVisibility: "",
     quickNote: "",
-    openClipboard: "",
+    openClipboard:
+      typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform)
+        ? "Cmd+Shift+C"
+        : "Ctrl+Shift+C",
     openClipboardUrl: "Ctrl+O",
     openQrcode: "Ctrl+Q",
     toggleProxy: "",

@@ -7,5 +7,6 @@ pub mod notes;
 pub mod proxy;
 pub mod recorder;
 pub mod reminders;
+pub mod scroll_capture;
 pub mod settings;
 pub mod updater;

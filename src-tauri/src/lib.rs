@@ -10,14 +10,52 @@ use crate::storage::db::Database;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::http::{header, Response, StatusCode};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_opener::OpenerExt;
+
+static TRAY_LEFT_CLICK_SEQ: AtomicU64 = AtomicU64::new(0);
+static TRAY_LAST_LEFT_CLICK_MS: AtomicU64 = AtomicU64::new(0);
+static TRAY_SUPPRESS_NEXT_LEFT_UP: AtomicBool = AtomicBool::new(false);
+const TRAY_DOUBLE_CLICK_WINDOW_MS: u64 = 280;
+
+fn current_unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn handle_tray_left_click(app: &AppHandle, rect: tauri::Rect) {
+    if !app.state::<AppState>().settings.read().modules.clipboard {
+        modules::clipboard::close_clipboard_history_popup(app.clone());
+        return;
+    }
+    let _ = app.emit("clipboard-history-popup-tray-click", ());
+    let now = current_unix_millis();
+    let previous = TRAY_LAST_LEFT_CLICK_MS.swap(now, Ordering::SeqCst);
+    if previous > 0 && now.saturating_sub(previous) <= TRAY_DOUBLE_CLICK_WINDOW_MS {
+        TRAY_LEFT_CLICK_SEQ.fetch_add(1, Ordering::SeqCst);
+        modules::clipboard::close_clipboard_history_popup(app.clone());
+        show_or_rebuild_main_window(app);
+        return;
+    }
+
+    let seq = TRAY_LEFT_CLICK_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(TRAY_DOUBLE_CLICK_WINDOW_MS)).await;
+        if TRAY_LEFT_CLICK_SEQ.load(Ordering::SeqCst) == seq {
+            modules::clipboard::toggle_clipboard_history_popup(&app_c, Some(rect));
+        }
+    });
+}
 
 pub fn show_or_rebuild_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -32,35 +70,18 @@ pub fn show_or_rebuild_main_window(app: &AppHandle) {
 }
 
 pub fn toggle_or_rebuild_main_window(app: &AppHandle) {
-    toggle_main_window_impl(app, false);
-}
-
-pub fn toggle_main_window_from_tray(app: &AppHandle) {
-    toggle_main_window_impl(app, true);
-}
-
-fn toggle_main_window_impl(app: &AppHandle, from_tray: bool) {
-    if let Some(win) = app.get_webview_window("main") {
-        let visible = win.is_visible().unwrap_or(false);
-        let minimized = win.is_minimized().unwrap_or(false);
-        let always_on_top = app.state::<AppState>().settings.read().always_on_top;
-        let should_hide = if from_tray {
-            visible && !minimized
-        } else {
-            visible && !minimized && (always_on_top || platform::is_window_in_front(&win))
-        };
-        if should_hide {
-            let _ = win.minimize();
-        } else {
-            platform::focus_window(&win);
-        }
-        return;
+    let Some(win) = app.get_webview_window("main") else {
+        return show_or_rebuild_main_window(app);
+    };
+    let always_on_top = app.state::<AppState>().settings.read().always_on_top;
+    if win.is_visible().unwrap_or(false)
+        && !win.is_minimized().unwrap_or(false)
+        && (always_on_top || platform::is_window_in_front(&win))
+    {
+        let _ = win.minimize();
+    } else {
+        platform::focus_window(&win);
     }
-    // Build on async runtime so Windows tray/hotkey callbacks never deadlock WebView2 creation
-    let app_c = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = build_main_window(&app_c);
-    });
 }
 
 pub fn show_main_window_and_navigate(app: &AppHandle, tab: &str) {
@@ -694,6 +715,7 @@ fn build_tray_menu(
     } else {
         "打开 MortisBox 主窗口"
     };
+    let clipboard_prefix = if is_en { "Clipboard" } else { "剪贴板" };
     let shot_prefix = if is_en {
         "Region Screenshot"
     } else {
@@ -730,6 +752,20 @@ fn build_tray_menu(
     let quit_label = if is_en { "Quit" } else { "彻底退出" };
 
     let open_item = MenuItem::with_id(app, "tray_open", open_label, true, None::<&str>)?;
+    let clipboard_item = MenuItem::with_id(
+        app,
+        "tray_clipboard",
+        format!(
+            "{clipboard_prefix}{}",
+            if settings.hotkeys.open_clipboard.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", settings.hotkeys.open_clipboard)
+            }
+        ),
+        settings.modules.clipboard,
+        None::<&str>,
+    )?;
     let shot_item = MenuItem::with_id(
         app,
         "tray_screenshot",
@@ -845,6 +881,7 @@ fn build_tray_menu(
     let sep3 = PredefinedMenuItem::separator(app)?;
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = Vec::new();
     items.push(&open_item);
+    items.push(&clipboard_item);
     items.push(&sep1);
     items.push(&shot_item);
     items.push(&rec_item);
@@ -900,6 +937,7 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray_open" => show_or_rebuild_main_window(app),
+            "tray_clipboard" => modules::clipboard::toggle_clipboard_history_popup(app, None),
             "tray_screenshot" => {
                 modules::hotkeys::dispatch_hotkey_action(app, "screenshot");
             }
@@ -947,13 +985,34 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                toggle_main_window_from_tray(tray.app_handle());
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    ..
+                } => {
+                    if !TRAY_SUPPRESS_NEXT_LEFT_UP.swap(false, Ordering::SeqCst) {
+                        handle_tray_left_click(tray.app_handle(), rect);
+                    }
+                }
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    TRAY_LEFT_CLICK_SEQ.fetch_add(1, Ordering::SeqCst);
+                }
+                TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    TRAY_SUPPRESS_NEXT_LEFT_UP.store(true, Ordering::SeqCst);
+                    TRAY_LEFT_CLICK_SEQ.fetch_add(1, Ordering::SeqCst);
+                    modules::clipboard::close_clipboard_history_popup(tray.app_handle().clone());
+                    show_or_rebuild_main_window(tray.app_handle());
+                }
+                _ => {}
             }
         });
 
@@ -1101,30 +1160,28 @@ pub fn run() {
                     }
                     _ => {}
                 }
+            } else if window.label() == "scroll-capture" {
+                if let WindowEvent::Destroyed = event {
+                    modules::scroll_capture::cleanup(window.app_handle());
+                }
             } else if window.label() == "capture-overlay" {
                 match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let state = window.app_handle().state::<AppState>();
-                        let was_region = state
-                            .capture_sessions
-                            .lock()
-                            .values()
-                            .any(|s| s.mode == "region");
-                        modules::capture::cleanup_all_capture_sessions(&state);
-                        let _ = window.emit("capture-session-reset", ());
-                        let _ = window.hide();
-                        if was_region {
-                            if let Some(bar) = window.app_handle().get_webview_window("recorder-bar")
-                            {
-                                let _ = bar.show();
-                                let _ = bar.set_focus();
-                            }
-                        }
+                        modules::capture::close_capture_session_internal(window.app_handle(), &state, None);
                     }
                     WindowEvent::Destroyed => {
                         let state = window.app_handle().state::<AppState>();
                         modules::capture::cleanup_all_capture_sessions(&state);
+                    }
+                    _ => {}
+                }
+            } else if window.label() == modules::clipboard::CLIPBOARD_HISTORY_POPUP_LABEL {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        modules::clipboard::close_clipboard_history_popup(window.app_handle().clone());
                     }
                     _ => {}
                 }
@@ -1171,6 +1228,8 @@ pub fn run() {
             modules::clipboard::open_clipboard_popup_url,
             modules::clipboard::present_clipboard_url_popup,
             modules::clipboard::dismiss_clipboard_url_popup,
+            modules::clipboard::close_clipboard_history_popup,
+            modules::clipboard::present_clipboard_history_popup,
             // Notes
             modules::notes::list_notes,
             modules::notes::upsert_note,
@@ -1195,6 +1254,11 @@ pub fn run() {
             modules::capture::get_active_capture_session,
             modules::capture::close_capture_session,
             modules::capture::save_screenshot_crop,
+            modules::scroll_capture::start_scroll_capture,
+            modules::scroll_capture::poll_scroll_capture,
+            modules::scroll_capture::copy_scroll_capture,
+            modules::scroll_capture::edit_scroll_capture,
+            modules::scroll_capture::take_scroll_capture_png,
             modules::capture::save_image_to_library,
             modules::capture::save_image_file_to_library,
             modules::capture::has_media_source_saved,

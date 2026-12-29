@@ -18,6 +18,7 @@ import AppIcon from "./AppIcon.vue";
 
 const props = defineProps<{
   request: ImageEditRequest | null;
+  initialFitWidth?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -26,9 +27,9 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const toast = useToastStore();
-
 const stageRef = ref<HTMLDivElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
+const scrollRail = ref<HTMLDivElement | null>(null);
 const textInputRef = ref<HTMLInputElement | null>(null);
 const imgEl = ref<HTMLImageElement | null>(null);
 const loadState = ref<"idle" | "loading" | "ready" | "error">("idle");
@@ -53,10 +54,8 @@ let resizeObserver: ResizeObserver | null = null;
 let loadToken = 0;
 let draggingGlobal = false;
 
-const STAGE_PAD = 28;
-const isDataUrl = computed(() =>
-  Boolean(props.request?.relPath?.startsWith("data:"))
-);
+const PAD_X = 28;
+const PAD_Y = 14;
 const canOverwrite = computed(() => Boolean(props.request?.source));
 const isFromMediaLibrary = computed(() => props.request?.source?.kind === "media");
 const lastSavedLibrarySnapshot = ref<string | null>(null);
@@ -162,6 +161,15 @@ function scheduleRender() {
   });
 }
 
+const annotation = useImageAnnotation({
+  getImage: () => imgEl.value,
+  getImageRect: () => imgRect.value,
+  getZoom: () => zoom.value,
+  preserveOpsOnNewSelection: true,
+  cropDragInsideFullSelection: true,
+  trackSelectionHistory: true,
+  requestRender: scheduleRender,
+});
 const {
   sel,
   selInteract,
@@ -208,16 +216,13 @@ const {
   finishRectInteract,
   finishActiveOp,
   nudgeSelection,
-  rescaleSpace,
   exportSelectionNativePng,
   resetAnnotationState,
-} = useImageAnnotation({
-  getImage: () => imgEl.value,
-  getImageRect: () => imgRect.value,
-  preserveOpsOnNewSelection: true,
-  cropDragInsideFullSelection: true,
-  trackSelectionHistory: true,
-  requestRender: scheduleRender,
+} = annotation;
+
+const fullSelection = computed(() => {
+  const s = sel.value;
+  return s && s.x === 0 && s.y === 0 && s.w === imgRect.value.w && s.h === imgRect.value.h;
 });
 
 const nativeCropSize = computed(() => {
@@ -234,54 +239,96 @@ const nativeCropSize = computed(() => {
   };
 });
 
-function computeFittedRect(
-  containerW: number,
-  containerH: number,
-  natW: number,
-  natH: number
-): ImageRect {
-  if (containerW <= 0 || containerH <= 0 || natW <= 0 || natH <= 0) {
-    return { x: 0, y: 0, w: 0, h: 0 };
-  }
-  const availW = Math.max(40, containerW - STAGE_PAD * 2);
-  const availH = Math.max(40, containerH - STAGE_PAD * 2);
-  const scale = Math.min(availW / natW, availH / natH, 1.5);
-  const w = Math.max(1, Math.round(natW * scale));
-  const h = Math.max(1, Math.round(natH * scale));
-  return {
-    x: Math.round((containerW - w) / 2),
-    y: Math.round((containerH - h) / 2),
-    w,
-    h,
-  };
+// Keep annotation coordinates fixed while the viewport moves or zooms.
+const zoom = ref(1);
+const scale = computed(() => imgRect.value.w * zoom.value / (imgEl.value?.naturalWidth || 1));
+const scrollHeight = computed(() => Math.round(imgRect.value.h * zoom.value + PAD_Y * 2));
+const spaceHeld = ref(false);
+const dragOffsetY = ref<number | null>(null);
+let fitMode: "width" | "image" | null = null;
+let lastRailTop = 0;
+
+function positionImage(y: number) {
+  const r = imgRect.value;
+  r.x = (stageW.value - r.w * zoom.value) / 2;
+  const space = stageH.value - r.h * zoom.value;
+  r.y = space >= 2 * PAD_Y ? space / 2 : Math.max(space - PAD_Y, Math.min(PAD_Y, y));
+  hoveredRectIdx.value = null;
+  pointerPos.value.inside = false;
+  scheduleRender();
 }
 
-function updateStageLayout(resetSelectionIfNeeded = false) {
+function fitImage(widthOnly = props.initialFitWidth, centerRow?: number) {
+  const r = imgRect.value;
+  if (!r.w || !r.h || !imgEl.value) return;
+  const width = Math.max(1, stageW.value - 2 * PAD_X);
+  const height = Math.max(1, stageH.value - 2 * PAD_Y);
+  zoom.value = Math.min(width / r.w, widthOnly ? Infinity : height / r.h,
+    imgEl.value.naturalWidth / r.w * (widthOnly ? 8 : 1.5));
+  fitMode = widthOnly ? "width" : "image";
+  positionImage(centerRow === undefined ? PAD_Y : stageH.value / 2 - centerRow * zoom.value);
+}
+
+function zoomCentered(target: number) {
+  const r = imgRect.value;
+  if (!r.w || !r.h || !imgEl.value) return;
+  const min = Math.min(.05, Math.max(1, stageW.value - 2 * PAD_X) / imgEl.value.naturalWidth,
+    Math.max(1, stageH.value - 2 * PAD_Y) / imgEl.value.naturalHeight);
+  const factor = Math.max(min, Math.min(8, target)) / scale.value;
+  fitMode = null;
+  zoom.value *= factor;
+  const center = stageH.value / 2;
+  positionImage(center - (center - r.y) * factor);
+}
+
+function scrollImage() {
+  // A queued scroll event from our previous paint must not undo a newer pan.
+  if (!scrollRail.value || scrollRail.value.scrollTop === lastRailTop) return;
+  lastRailTop = scrollRail.value.scrollTop;
+  const y = PAD_Y - lastRailTop;
+  if (Math.abs(imgRect.value.y - y) > 1) {
+    positionImage(y);
+  }
+}
+
+function onStageWheel(e: WheelEvent) {
+  if (ocrText.value || !stageRef.value || !imgEl.value) return;
+  e.preventDefault();
+  if (draggingGlobal) return;
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stageH.value : 1;
+  const dy = e.deltaY * unit;
+  if (e.ctrlKey || e.metaKey) {
+    const factor = Math.exp(-Math.max(-240, Math.min(240, dy)) * .002);
+    zoomCentered(scale.value * factor);
+  } else if (dy && scrollHeight.value > stageH.value) {
+    positionImage(imgRect.value.y - dy);
+  }
+  const { lx, ly, inside } = getLocalPoint(e);
+  pointerPos.value = { x: lx, y: ly, inside };
+}
+
+function updateStageLayout(reset = false) {
   const stage = stageRef.value;
-  if (!stage) return;
-  const rect = stage.getBoundingClientRect();
-  const nextW = Math.max(0, Math.round(rect.width));
-  const nextH = Math.max(0, Math.round(rect.height));
-  stageW.value = nextW;
-  stageH.value = nextH;
-
+  if (!stage || !stage.clientWidth || !stage.clientHeight) return;
+  const dy = (stage.clientHeight - stageH.value) / 2;
+  const centerRow = imgRect.value.y < PAD_Y
+    ? (stageH.value / 2 - imgRect.value.y) / zoom.value
+    : undefined;
+  stageW.value = stage.clientWidth;
+  stageH.value = stage.clientHeight;
   const img = imgEl.value;
-  if (!img || !img.naturalWidth || !img.naturalHeight) {
-    imgRect.value = { x: 0, y: 0, w: 0, h: 0 };
-    scheduleRender();
-    return;
-  }
-
-  const prev = imgRect.value;
-  const next = computeFittedRect(nextW, nextH, img.naturalWidth, img.naturalHeight);
-  imgRect.value = next;
-
-  if (resetSelectionIfNeeded || !sel.value) {
+  if (!img) return;
+  if (reset || !imgRect.value.w) {
+    const base = Math.min(1, Math.max(.25, (stageW.value - PAD_X * 2) / img.naturalWidth),
+      props.initialFitWidth ? 1 : Math.max(.25, (stageH.value - PAD_Y * 2) / img.naturalHeight));
+    imgRect.value = { x: 0, y: 0, w: img.naturalWidth * base, h: img.naturalHeight * base };
     selectFullImage();
-  } else if (prev.w > 1 && prev.h > 1) {
-    rescaleSpace(prev.w, prev.h, next.w, next.h);
+    fitImage();
+  } else if (fitMode) {
+    fitImage(fitMode === "width", centerRow);
+  } else {
+    positionImage(imgRect.value.y + dy);
   }
-  scheduleRender();
 }
 
 function drawCheckerboard(
@@ -343,18 +390,25 @@ function renderCanvas() {
   const rect = imgRect.value;
   if (!img || rect.w <= 0 || rect.h <= 0) return;
 
-  // Checkerboard backdrop for transparent PNGs
-  drawCheckerboard(ctx, rect.x, rect.y, rect.w, rect.h);
+  if (scrollRail.value) {
+    scrollRail.value.scrollTop = PAD_Y - rect.y;
+    lastRailTop = scrollRail.value.scrollTop;
+  }
+  const z = zoom.value;
+  ctx.save();
+  ctx.translate(rect.x, rect.y);
+  ctx.scale(z, z);
 
-  // Full image dimmed slightly outside the crop region
-  ctx.drawImage(img, rect.x, rect.y, rect.w, rect.h);
-  ctx.fillStyle = "rgba(0, 0, 0, 0.48)";
-  ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+  // Checkerboard backdrop for transparent PNGs
+  if (!fullSelection.value) {
+    drawCheckerboard(ctx, 0, 0, rect.w, rect.h);
+    ctx.drawImage(img, 0, 0, rect.w, rect.h);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.48)";
+    ctx.fillRect(0, 0, rect.w, rect.h);
+  }
 
   if (sel.value && sel.value.w > 2 && sel.value.h > 2) {
     const s = sel.value;
-    ctx.save();
-    ctx.translate(rect.x, rect.y);
 
     // Clip to crop region and draw crisp image + annotations
     ctx.save();
@@ -387,22 +441,22 @@ function renderCanvas() {
     // Crop border + 8 resize handles
     const emphasizeHandles = tool.value === "select" || isCropped.value || selInteract.value !== null;
     ctx.strokeStyle = emphasizeHandles ? "#5e6ad2" : "rgba(255, 255, 255, 0.35)";
-    ctx.lineWidth = emphasizeHandles ? 2 : 1;
+    ctx.lineWidth = (emphasizeHandles ? 2 : 1) / z;
     ctx.strokeRect(s.x, s.y, s.w, s.h);
 
     if (emphasizeHandles) {
       ctx.fillStyle = "#ffffff";
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.5 / z;
       ctx.strokeStyle = "#5e6ad2";
       for (const handle of getHandlePoints(s)) {
-        const hs = handle.key.length === 2 ? 8 : 7;
+        const hs = (handle.key.length === 2 ? 8 : 7) / z;
         const half = hs / 2;
         ctx.fillRect(handle.x - half, handle.y - half, hs, hs);
         ctx.strokeRect(handle.x - half, handle.y - half, hs, hs);
       }
     }
-    ctx.restore();
   }
+  ctx.restore();
 
   drawMagnifier(
     ctx,
@@ -413,13 +467,13 @@ function renderCanvas() {
   );
 }
 
-function getLocalPoint(e: PointerEvent): { lx: number; ly: number; inside: boolean } {
+function getLocalPoint(e: MouseEvent): { lx: number; ly: number; inside: boolean } {
   const canvas = canvasRef.value;
   if (!canvas) return { lx: 0, ly: 0, inside: false };
   const cRect = canvas.getBoundingClientRect();
   const rect = imgRect.value;
-  const lx = e.clientX - cRect.left - rect.x;
-  const ly = e.clientY - cRect.top - rect.y;
+  const lx = (e.clientX - cRect.left - rect.x) / zoom.value;
+  const ly = (e.clientY - cRect.top - rect.y) / zoom.value;
   const inside = lx >= 0 && ly >= 0 && lx <= rect.w && ly <= rect.h;
   return { lx, ly, inside };
 }
@@ -429,6 +483,7 @@ function attachGlobalDragListeners() {
   draggingGlobal = true;
   window.addEventListener("pointermove", onWindowPointerMove);
   window.addEventListener("pointerup", onWindowPointerUp);
+  window.addEventListener("pointercancel", onWindowPointerUp);
 }
 
 function detachGlobalDragListeners() {
@@ -436,10 +491,18 @@ function detachGlobalDragListeners() {
   draggingGlobal = false;
   window.removeEventListener("pointermove", onWindowPointerMove);
   window.removeEventListener("pointerup", onWindowPointerUp);
+  window.removeEventListener("pointercancel", onWindowPointerUp);
 }
 
 function onPointerDown(e: PointerEvent) {
-  if (e.button !== 0 || loadState.value !== "ready") return;
+  if (loadState.value !== "ready" || draggingGlobal) return;
+  if (e.button === 1 || (e.button === 0 && spaceHeld.value)) {
+    e.preventDefault();
+    dragOffsetY.value = e.clientY - imgRect.value.y;
+    attachGlobalDragListeners();
+    return;
+  }
+  if (e.button !== 0) return;
   const rect = imgRect.value;
   const { lx, ly, inside } = getLocalPoint(e);
   pointerPos.value = { x: lx, y: ly, inside };
@@ -498,6 +561,10 @@ function onPointerDown(e: PointerEvent) {
 }
 
 function onWindowPointerMove(e: PointerEvent) {
+  if (dragOffsetY.value !== null) {
+    positionImage(e.clientY - dragOffsetY.value);
+    return;
+  }
   const rect = imgRect.value;
   const { lx, ly, inside } = getLocalPoint(e);
   pointerPos.value = { x: lx, y: ly, inside };
@@ -519,6 +586,10 @@ function onWindowPointerMove(e: PointerEvent) {
 
 function onWindowPointerUp() {
   detachGlobalDragListeners();
+  if (dragOffsetY.value !== null) {
+    dragOffsetY.value = null;
+    return;
+  }
   if (finishRectInteract()) return;
   if (selInteract.value) {
     if (!sel.value || sel.value.w <= 4 || sel.value.h <= 4) {
@@ -585,17 +656,31 @@ function onTextInputEnter(e: KeyboardEvent) {
   commitTextAnnotation();
 }
 
-function getExportResult() {
+async function getExportResult() {
   if (textDraft.value) commitTextAnnotation();
-  return exportSelectionNativePng();
+  // Unedited scrolling captures already have a native-resolution PNG. Avoid a second full-size canvas.
+  const png = props.request?.originalPng;
+  const img = imgEl.value;
+  if (png && img && fullSelection.value && ops.value.length === 0) {
+    const pngBase64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve((reader.result as string).split(",", 2)[1]);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(png);
+    });
+    return { pngBase64, width: img.naturalWidth, height: img.naturalHeight };
+  }
+  const result = exportSelectionNativePng();
+  if (!result) toast.error(t("imageEditor.exportTooLarge"));
+  return result;
 }
 
 async function copyImage() {
   if (busy.value) return;
-  const exported = getExportResult();
-  if (!exported) return;
   busy.value = true;
   try {
+    const exported = await getExportResult();
+    if (!exported) return;
     await api.copyImageBase64ToClipboard(exported.pngBase64);
     toast.success(t("pin.copiedToast"));
   } catch (err) {
@@ -607,8 +692,6 @@ async function copyImage() {
 
 async function saveImageAs() {
   if (busy.value) return;
-  const exported = getExportResult();
-  if (!exported) return;
   busy.value = true;
   try {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -621,6 +704,8 @@ async function saveImageAs() {
       ],
     });
     if (!dest) return;
+    const exported = await getExportResult();
+    if (!exported) return;
     await api.saveImageBase64ToPath(exported.pngBase64, dest);
     toast.success(t("pin.savedToast"));
   } catch (err) {
@@ -633,10 +718,10 @@ async function saveImageAs() {
 async function saveToLibrary() {
   if (busy.value || saveToLibraryDisabledReason.value) return;
   const snapshot = currentEditSnapshot.value;
-  const exported = getExportResult();
-  if (!exported) return;
   busy.value = true;
   try {
+    const exported = await getExportResult();
+    if (!exported) return;
     const customTitle = isTitleChanged.value ? draftTitle.value.trim() || null : null;
     await api.saveImageToLibrary(
       exported.pngBase64,
@@ -676,10 +761,10 @@ async function saveOverwrite() {
     return;
   }
 
-  const exported = getExportResult();
-  if (!exported) return;
   busy.value = true;
   try {
+    const exported = await getExportResult();
+    if (!exported) return;
     await api.overwriteImageRecord({
       sourceKind: source.kind,
       sourceId: source.id,
@@ -701,10 +786,10 @@ async function saveOverwrite() {
 
 async function pinEditedImage() {
   if (busy.value) return;
-  const exported = getExportResult();
-  if (!exported) return;
   busy.value = true;
   try {
+    const exported = await getExportResult();
+    if (!exported) return;
     await api.openPinFromBase64(exported.pngBase64, exported.width, exported.height);
     toast.success(t("clipboard.pinnedToScreen"));
   } catch (err) {
@@ -715,13 +800,13 @@ async function pinEditedImage() {
 }
 
 async function runOcr() {
-  const exported = getExportResult();
-  if (!exported) return;
   extractMode.value = "ocr";
   extractUrl.value = null;
   ocrBusy.value = true;
   ocrCopied.value = false;
   try {
+    const exported = await getExportResult();
+    if (!exported) return;
     const res = await api.runNativeOcrOnBase64(exported.pngBase64);
     ocrText.value = res.text || t("capture.ocrEmpty");
   } catch (err) {
@@ -732,13 +817,13 @@ async function runOcr() {
 }
 
 async function runQrScan() {
-  const exported = getExportResult();
-  if (!exported) return;
   extractMode.value = "qr";
   extractUrl.value = null;
   qrBusy.value = true;
   ocrCopied.value = false;
   try {
+    const exported = await getExportResult();
+    if (!exported) return;
     const res = await api.decodeQrFromBase64(exported.pngBase64);
     extractUrl.value = res.url ?? null;
     ocrText.value = res.text || t("capture.qrEmpty");
@@ -768,6 +853,9 @@ async function copyOcrText() {
 }
 
 function resetEditorState() {
+  zoom.value = 1;
+  spaceHeld.value = false;
+  dragOffsetY.value = null;
   detachGlobalDragListeners();
   if (rafId !== null) {
     window.cancelAnimationFrame(rafId);
@@ -830,6 +918,15 @@ function handleClose() {
   emit("close");
 }
 
+function releaseSpace(e: KeyboardEvent) {
+  if (e.code === "Space") spaceHeld.value = false;
+}
+
+function onWindowBlur() {
+  spaceHeld.value = false;
+  if (draggingGlobal) onWindowPointerUp();
+}
+
 function onKeyDown(e: KeyboardEvent) {
   if (!props.request || e.isComposing) return;
   const targetTag = (e.target as HTMLElement | null)?.tagName;
@@ -838,6 +935,19 @@ function onKeyDown(e: KeyboardEvent) {
   const isMod = (e.ctrlKey || e.metaKey) && !e.altKey;
   const keyLower = e.key.toLowerCase();
 
+  if (e.code === "Space" && !isMod && !e.altKey) {
+    e.preventDefault();
+    spaceHeld.value = true;
+    return;
+  }
+  if (isMod && ["0", "1", "=", "+", "-"].includes(e.key)) {
+    e.preventDefault();
+    if (draggingGlobal) return;
+    if (e.key === "0") fitImage();
+    else if (e.key === "1") zoomCentered(1);
+    else zoomCentered(scale.value * (e.key === "-" ? 1 / 1.2 : 1.2));
+    return;
+  }
   if (e.key === "Escape") {
     e.preventDefault();
     e.stopPropagation();
@@ -922,11 +1032,15 @@ function observeStage() {
 
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("keyup", releaseSpace, true);
+  window.addEventListener("blur", onWindowBlur);
   observeStage();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeyDown, true);
+  window.removeEventListener("keyup", releaseSpace, true);
+  window.removeEventListener("blur", onWindowBlur);
   resizeObserver?.disconnect();
   resetEditorState();
 });
@@ -940,9 +1054,10 @@ onBeforeUnmount(() => {
     >
       <!-- Top Action Bar -->
       <div
+        data-tauri-drag-region
         class="shrink-0 flex items-center justify-between gap-2 flex-nowrap px-4 py-2.5 border-b border-white/10 bg-[#14161b]/95"
       >
-        <div class="flex-1 flex items-center gap-2 min-w-0 overflow-hidden">
+        <div data-tauri-drag-region class="flex-1 flex items-center gap-2 min-w-0 overflow-hidden">
           <template v-if="editingTitle">
             <AppIcon name="edit" :size="15" class="text-[var(--accent)] shrink-0" />
             <input
@@ -1055,17 +1170,36 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div class="flex items-center justify-between shrink-0 px-4 pt-1.5 gap-3 text-xs text-white/60">
+        <div class="flex items-center gap-4 overflow-hidden whitespace-nowrap">
+          <span class="hidden sm:inline">{{ t("imageEditor.zoomHint") }}</span>
+        </div>
+        <div v-if="loadState === 'ready'" class="zoom-tools" :title="t('imageEditor.zoomHint')"
+          @pointerdown.stop @mousedown.prevent>
+          <button type="button" :title="t('imageEditor.zoomOut')" :aria-label="t('imageEditor.zoomOut')" @click="zoomCentered(scale / 1.2)"><AppIcon name="minus" :size="13" /></button>
+          <button type="button" class="tabular-nums min-w-12" :title="t('imageEditor.actualSize') + ' (Ctrl + 1)'"
+            @click="zoomCentered(1)">{{ Math.round(scale * 100) }}%</button>
+          <button type="button" :title="t('imageEditor.zoomIn')" :aria-label="t('imageEditor.zoomIn')" @click="zoomCentered(scale * 1.2)"><AppIcon name="plus" :size="13" /></button>
+          <button type="button" @click="fitImage(false)">{{ t('imageEditor.fit') }}</button>
+          <button type="button" @click="fitImage(true)">{{ t('imageEditor.fitWidth') }}</button>
+        </div>
+      </div>
+
       <!-- Canvas Stage -->
-      <div ref="stageRef" class="flex-1 relative min-h-0 overflow-hidden">
+      <div ref="stageRef" class="flex-1 relative min-h-0 overflow-hidden" @wheel="onStageWheel">
         <canvas
           ref="canvasRef"
           class="w-full h-full block"
-          :style="{ cursor: hoverCursor }"
+          :style="{ cursor: dragOffsetY !== null ? 'grabbing' : spaceHeld ? 'grab' : hoverCursor }"
           @pointerdown="onPointerDown"
           @pointermove="onCanvasHoverMove"
           @pointerleave="onPointerLeave"
         />
 
+        <div v-if="scrollHeight > stageH" ref="scrollRail"
+          class="absolute inset-y-0 right-0 w-4 overflow-y-auto" @scroll="scrollImage">
+          <div :style="{ height: scrollHeight + 'px' }" />
+        </div>
         <div
           v-if="loadState === 'error'"
           class="absolute inset-0 flex items-center justify-center text-sm text-white/70"
@@ -1082,8 +1216,10 @@ onBeforeUnmount(() => {
           :placeholder="t('capture.textPlaceholder')"
           class="absolute z-40 px-2 py-0.5 rounded bg-black/75 font-semibold border border-[var(--accent)] outline-none min-w-[140px]"
           :style="{
-            left: `${imgRect.x + textDraft.x}px`,
-            top: `${imgRect.y + textDraft.y - Math.round(fontSize * 0.95)}px`,
+            left: `${imgRect.x + textDraft.x * zoom}px`,
+            top: `${imgRect.y + (textDraft.y - Math.round(fontSize * 0.95)) * zoom}px`,
+            transformOrigin: 'top left',
+            transform: `scale(${zoom})`,
             fontSize: `${fontSize}px`,
             color: strokeColor,
             lineHeight: 1.25,
@@ -1311,3 +1447,23 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.zoom-tools {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid #ffffff26;
+  background: #15181ded;
+  color: white;
+  font-size: 12px;
+  box-shadow: 0 2px 10px #0002;
+  opacity: .72;
+  transition: opacity .12s;
+}
+.zoom-tools:hover, .zoom-tools:focus-within { opacity: 1; }
+.zoom-tools button { padding: 0 7px; height: 26px; min-width: 26px; cursor: pointer; border-radius: 6px; }
+.zoom-tools button:hover { background: #ffffff20; }
+</style>

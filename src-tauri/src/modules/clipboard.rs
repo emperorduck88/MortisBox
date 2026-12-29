@@ -34,8 +34,12 @@ static URL_POPUP_READY: AtomicBool = AtomicBool::new(false);
 /// created and registered, so two concurrent builds both pass it: the second registration overwrites
 /// the first and leaves an orphan popup that Tauri can no longer close or talk to.
 static URL_POPUP_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CLIPBOARD_HISTORY_POPUP_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CLIPBOARD_HISTORY_POPUP_VISIBLE: AtomicBool = AtomicBool::new(false);
+static CLIPBOARD_HISTORY_POPUP_DESIRED_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 pub const URL_POPUP_LABEL: &str = "clipboard-url-popup";
+pub const CLIPBOARD_HISTORY_POPUP_LABEL: &str = "clipboard-history-popup";
 const URL_POPUP_DURATION_MS: u64 = 3000;
 
 const COMMON_WEB_TLDS: &[&str] = &[
@@ -482,6 +486,141 @@ pub fn open_latest_clipboard_url(app: &AppHandle) {
     }
 }
 
+struct ClipboardHistoryPopupLayout {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn clipboard_history_popup_position(
+    app: &AppHandle,
+    anchor: Option<tauri::Rect>,
+) -> ClipboardHistoryPopupLayout {
+    const DEFAULT_WIDTH: f64 = 380.0;
+    const DEFAULT_HEIGHT: f64 = 560.0;
+    let margin = 12.0;
+    let tray = anchor.map(|rect| {
+        (rect.position.to_physical::<f64>(1.0), rect.size.to_physical::<f64>(1.0))
+    });
+    let Some(mon) = tray
+        .as_ref()
+        .and_then(|(pos, _)| app.monitor_from_point(pos.x, pos.y).ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+    else {
+        return ClipboardHistoryPopupLayout {
+            x: 1000.0,
+            y: 120.0,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+        };
+    };
+    let sf = mon.scale_factor().max(1.0);
+    let wa = mon.work_area();
+    let origin = wa.position.to_logical::<f64>(sf);
+    let size = wa.size.to_logical::<f64>(sf);
+    let width = DEFAULT_WIDTH.min((size.width - margin * 2.0).max(1.0));
+    let height = DEFAULT_HEIGHT.min((size.height - margin * 2.0).max(1.0));
+    let min_x = origin.x + margin;
+    let min_y = origin.y + margin;
+    let max_x = (origin.x + size.width - width - margin).max(min_x);
+    let max_y = (origin.y + size.height - height - margin).max(min_y);
+    let (x, y) = if let Some((pos, size)) = tray {
+        let y = if cfg!(target_os = "macos") {
+            (pos.y + size.height) / sf + 6.0
+        } else {
+            pos.y / sf - height - 6.0
+        };
+        ((pos.x + size.width) / sf - width, y)
+    } else if cfg!(target_os = "macos") {
+        (max_x, origin.y + 28.0)
+    } else {
+        (max_x, max_y)
+    };
+    ClipboardHistoryPopupLayout {
+        x: x.clamp(min_x, max_x),
+        y: y.clamp(min_y, max_y),
+        width,
+        height,
+    }
+}
+
+pub fn toggle_clipboard_history_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _guard = CLIPBOARD_HISTORY_POPUP_GUARD.lock().await;
+        if let Some(win) = app_c.get_webview_window(CLIPBOARD_HISTORY_POPUP_LABEL) {
+            if CLIPBOARD_HISTORY_POPUP_VISIBLE.load(Ordering::SeqCst) {
+                close_clipboard_history_popup(app_c.clone());
+            } else {
+                CLIPBOARD_HISTORY_POPUP_DESIRED_VISIBLE.store(true, Ordering::SeqCst);
+                if let Some(anchor) = anchor {
+                    let layout = clipboard_history_popup_position(&app_c, Some(anchor));
+                    let _ = win.set_position(tauri::LogicalPosition::new(layout.x, layout.y));
+                    let _ = win.set_size(tauri::LogicalSize::new(layout.width, layout.height));
+                }
+                present_clipboard_history_popup(app_c.clone());
+            }
+            return;
+        }
+
+        CLIPBOARD_HISTORY_POPUP_DESIRED_VISIBLE.store(true, Ordering::SeqCst);
+        let layout = clipboard_history_popup_position(&app_c, anchor);
+        let Ok(_win) = WebviewWindowBuilder::new(
+            &app_c,
+            CLIPBOARD_HISTORY_POPUP_LABEL,
+            WebviewUrl::App("index.html?window=clipboard-history-popup".into()),
+        )
+        .title(crate::state::tr("MortisBox 剪贴板", "MortisBox Clipboard"))
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .browser_accelerator_keys(false)
+        .zoom_hotkeys_enabled(false)
+        .devtools(false)
+        .inner_size(layout.width, layout.height)
+        .position(layout.x, layout.y)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .build()
+        else {
+            CLIPBOARD_HISTORY_POPUP_DESIRED_VISIBLE.store(false, Ordering::SeqCst);
+            return;
+        };
+    });
+}
+
+#[tauri::command]
+pub fn present_clipboard_history_popup(app: AppHandle) {
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !CLIPBOARD_HISTORY_POPUP_DESIRED_VISIBLE.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(win) = app_c.get_webview_window(CLIPBOARD_HISTORY_POPUP_LABEL) {
+            // Windows hides this popup with DWM cloaking. Uncloak it before focusing so a
+            // previously closed popup can be shown again.
+            platform::show_window_no_activate(&win);
+            platform::focus_window(&win);
+            CLIPBOARD_HISTORY_POPUP_VISIBLE.store(true, Ordering::SeqCst);
+            let _ = app_c.emit("clipboard-history-popup-presented", ());
+        }
+    });
+}
+
+#[tauri::command]
+pub fn close_clipboard_history_popup(app: AppHandle) {
+    CLIPBOARD_HISTORY_POPUP_DESIRED_VISIBLE.store(false, Ordering::SeqCst);
+    CLIPBOARD_HISTORY_POPUP_VISIBLE.store(false, Ordering::SeqCst);
+    let _ = app.emit("clipboard-history-popup-hidden", ());
+    if let Some(win) = app.get_webview_window(CLIPBOARD_HISTORY_POPUP_LABEL) {
+        platform::hide_window_native(&win);
+    }
+}
+
 #[tauri::command]
 pub fn get_clipboard_url_popup_state(
     state: tauri::State<'_, AppState>,
@@ -821,9 +960,10 @@ pub fn list_clipboard_items(
     state: tauri::State<'_, AppState>,
     query: String,
     kind: String,
+    preview: bool,
 ) -> Result<Vec<ClipboardItem>, String> {
     let db = state.db();
-    let rows = db.list_clipboard_items(&query, &kind)?;
+    let rows = db.list_clipboard_items(&query, &kind, preview)?;
     let storage = state.storage.read();
     let mut alive = Vec::with_capacity(rows.len());
     for mut item in rows {
@@ -838,7 +978,7 @@ pub fn list_clipboard_items(
                 continue;
             }
         }
-        if item.kind == "text" {
+        if !preview && item.kind == "text" {
             item.detected_url = extract_first_url(&item.content_text);
         }
         alive.push(item);
@@ -875,7 +1015,7 @@ pub fn copy_clipboard_item(state: tauri::State<'_, AppState>, id: String) -> Res
     let write_res: Result<(), String> = (|| {
         if item.kind == "image" {
             let abs = state.storage.read().data_root.join(&item.file_rel_path);
-            let img = image::open(&abs).map_err(|e| e.to_string())?.to_rgba8();
+            let img = image::open(&abs).map_err(|e| e.to_string())?.into_rgba8();
             write_rgba_to_clipboard(img)?;
         } else if item.kind == "files" {
             let paths: Vec<PathBuf> = item
@@ -913,33 +1053,41 @@ pub fn copy_clipboard_item(state: tauri::State<'_, AppState>, id: String) -> Res
 
 #[tauri::command]
 pub fn toggle_pin_clipboard_item(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     id: String,
-) -> Result<ClipboardItem, String> {
-    let mut item = state.db().toggle_pin_clipboard_item(&id)?;
-    if item.kind == "text" {
-        item.detected_url = extract_first_url(&item.content_text);
-    }
-    Ok(item)
+) -> Result<bool, String> {
+    let pinned = state.db().toggle_pin_clipboard_item(&id)?;
+    let _ = app.emit("clipboard-updated", ());
+    Ok(pinned)
 }
 
 #[tauri::command]
-pub fn delete_clipboard_item(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+pub fn delete_clipboard_item(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
     let files = state.db().delete_clipboard_item(&id)?;
     let storage = state.storage.read();
     for f in files {
         storage.delete_rel_file(&f);
     }
+    let _ = app.emit("clipboard-updated", ());
     Ok(())
 }
 
 #[tauri::command]
-pub fn clear_clipboard_history(state: tauri::State<'_, AppState>) -> Result<(), String> {
+pub fn clear_clipboard_history(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     let files = state.db().clear_unpinned_clipboard()?;
     let storage = state.storage.read();
     for f in files {
         storage.delete_rel_file(&f);
     }
+    let _ = app.emit("clipboard-updated", ());
     Ok(())
 }
 

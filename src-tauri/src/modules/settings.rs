@@ -103,6 +103,9 @@ pub fn apply_runtime_settings(app: &AppHandle, settings: &AppSettings) -> Result
         &settings.modules,
         &settings.clipboard,
     );
+    if !settings.modules.clipboard {
+        crate::modules::clipboard::close_clipboard_history_popup(app.clone());
+    }
 
     // 4.5 Sync proxy runtime (shuts down & frees all RAM/temp files immediately if module disabled)
     crate::modules::proxy::sync_settings(app, &state, settings.modules.proxy, &settings.proxy);
@@ -341,6 +344,7 @@ mod tests {
         customized.proxy.decrypt_https = true;
         customized.clipboard.max_items = 42;
         customized.hotkeys.screenshot = "F8".into();
+        customized.hotkeys.open_clipboard.clear();
         write_settings_to_disk(&path, &customized).unwrap();
 
         let reloaded = load_settings_from_disk(&path);
@@ -349,6 +353,7 @@ mod tests {
         assert!(reloaded.proxy.decrypt_https);
         assert_eq!(reloaded.clipboard.max_items, 42);
         assert_eq!(reloaded.hotkeys.screenshot, "F8");
+        assert!(reloaded.hotkeys.open_clipboard.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

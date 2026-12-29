@@ -1219,3 +1219,160 @@ public func mb_start_system_wake_observer(_ cb: (@convention(c) () -> Void)?) {
     guard let cb = cb else { return }
     SystemWakeObserver.shared.start(cb)
 }
+
+// MARK: - Scrolling screenshot (one region stream, latest frame only)
+
+@available(macOS 12.3, *)
+private final class ScrollCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private let lock = NSCondition()
+    private var latest: CVPixelBuffer?
+    private var unread = false
+    private var failed = false
+    private var source: SCStream?
+    private let width: Int
+    private let height: Int
+
+    init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+
+    func start(_ dx: Int32, _ dy: Int32, _ x: Int32, _ y: Int32) async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { d in
+            let origin = CGDisplayBounds(d.displayID).origin
+            let scale = displayScaleFactor(d.displayID)
+            return Int32(round(origin.x * scale)) == dx && Int32(round(origin.y * scale)) == dy
+        }) else { throw CocoaError(.fileNoSuchFile) }
+        let scale = displayScaleFactor(display.displayID)
+        let excluded = content.windows.filter {
+            $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier &&
+                ($0.title == "MortisBox Scroll Capture" || $0.title == "MortisBox Recording Region")
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: excluded)
+        let cfg = SCStreamConfiguration()
+        cfg.width = width
+        cfg.height = height
+        cfg.sourceRect = CGRect(x: Double(x) / scale, y: Double(y) / scale,
+                                width: Double(width) / scale, height: Double(height) / scale)
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 240)
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.showsCursor = false
+        cfg.queueDepth = 3
+        let stream = SCStream(filter: filter, configuration: cfg, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "com.mortisbox.scroll"))
+        try await stream.startCapture()
+        source = stream
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, CMSampleBufferDataIsReady(sample),
+              let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+        lock.lock()
+        latest = buffer
+        unread = true
+        lock.signal()
+        lock.unlock()
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        lock.lock()
+        failed = true
+        lock.signal()
+        lock.unlock()
+    }
+
+    func waitForFrame() -> Int32 {
+        lock.lock()
+        if latest == nil && !failed { _ = lock.wait(until: Date().addingTimeInterval(2)) }
+        let result: Int32
+        if failed {
+            result = -1
+        } else if unread {
+            result = 1
+        } else {
+            result = 0
+        }
+        lock.unlock()
+        return result
+    }
+
+    func read(_ rgb: UnsafeMutablePointer<UInt8>, _ count: Int) -> Int32 {
+        lock.lock()
+        if latest == nil && !failed { _ = lock.wait(until: Date().addingTimeInterval(2)) }
+        if latest == nil && !failed {
+            lock.unlock()
+            return 0
+        }
+        // Return 0 when the screen has not produced a new frame since our last read.
+        if !failed && !unread && latest != nil {
+            lock.unlock()
+            return 0
+        }
+        unread = false
+        let frame = failed ? nil : latest
+        lock.unlock()
+        guard let frame = frame, count == width * height * 3,
+              CVPixelBufferGetWidth(frame) == width, CVPixelBufferGetHeight(frame) == height,
+              CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(frame, .readOnly) == kCVReturnSuccess else { return -1 }
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(frame)?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+        let stride = CVPixelBufferGetBytesPerRow(frame)
+        for y in 0..<height {
+            let src = base.advanced(by: y * stride)
+            let dst = rgb.advanced(by: y * width * 3)
+            for x in 0..<width {
+                dst[x*3] = src[x*4+2]
+                dst[x*3+1] = src[x*4+1]
+                dst[x*3+2] = src[x*4]
+            }
+        }
+        return 1
+    }
+
+    func stop() {
+        source?.stopCapture(completionHandler: nil)
+        source = nil
+    }
+}
+
+@_cdecl("mb_scroll_capture_start")
+public func mb_scroll_capture_start(_ dx: Int32, _ dy: Int32, _ x: Int32, _ y: Int32,
+                                    _ w: UInt32, _ h: UInt32) -> UnsafeMutableRawPointer? {
+    guard #available(macOS 12.3, *) else { return nil }
+    let capture = ScrollCapture(width: Int(w), height: Int(h))
+    let sem = DispatchSemaphore(value: 0)
+    let started = SendableBox(false)
+    let task = Task.detached {
+        defer { sem.signal() }
+        do {
+            try await capture.start(dx, dy, x, y)
+            try Task.checkCancellation()
+            started.value = true
+        } catch { capture.stop() }
+    }
+    guard sem.wait(timeout: .now() + 5) == .success else {
+        task.cancel()
+        return nil
+    }
+    return started.value ? Unmanaged.passRetained(capture).toOpaque() : nil
+}
+
+@_cdecl("mb_scroll_capture_read")
+public func mb_scroll_capture_read(_ handle: UnsafeMutableRawPointer, _ rgb: UnsafeMutablePointer<UInt8>, _ count: Int) -> Int32 {
+    guard #available(macOS 12.3, *) else { return -1 }
+    return Unmanaged<ScrollCapture>.fromOpaque(handle).takeUnretainedValue().read(rgb, count)
+}
+
+@_cdecl("mb_scroll_capture_wait")
+public func mb_scroll_capture_wait(_ handle: UnsafeMutableRawPointer) -> Int32 {
+    guard #available(macOS 12.3, *) else { return -1 }
+    return Unmanaged<ScrollCapture>.fromOpaque(handle).takeUnretainedValue().waitForFrame()
+}
+
+@_cdecl("mb_scroll_capture_stop")
+public func mb_scroll_capture_stop(_ handle: UnsafeMutableRawPointer) {
+    guard #available(macOS 12.3, *) else { return }
+    Unmanaged<ScrollCapture>.fromOpaque(handle).takeRetainedValue().stop()
+}

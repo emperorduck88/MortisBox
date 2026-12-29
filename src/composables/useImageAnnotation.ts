@@ -72,10 +72,13 @@ export const ANNOTATION_COLORS = [
 ];
 export const BRUSH_PRESETS = [2, 4, 8, 14];
 export const FONT_PRESETS = [14, 18, 24, 32];
+const MAX_EXPORT_EDGE = 32768;
+const MAX_EXPORT_PIXELS = 50_000_000;
 
 export interface UseImageAnnotationOptions {
   getImage: () => HTMLImageElement | null;
   getImageRect: () => ImageRect;
+  getZoom?: () => number;
   isSelectionOnly?: () => boolean;
   /** When true (image editor mode), starting a new crop preserves existing annotations. */
   preserveOpsOnNewSelection?: boolean;
@@ -369,6 +372,9 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
     );
   }
 
+  // Handles and their hit targets stay the same size on screen.
+  const screenUnits = (px: number) => px / (options.getZoom?.() ?? 1);
+
   function hitTestSingleRect(
     op: DrawOp,
     x: number,
@@ -379,7 +385,7 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
     if (!box) return null;
 
     if (includeHandles) {
-      const handleRadius = 8;
+      const handleRadius = screenUnits(8);
       for (const h of getRectHandlePoints(box)) {
         if (Math.abs(x - h.x) <= handleRadius && Math.abs(y - h.y) <= handleRadius) {
           return { kind: h.key, cursor: h.cursor };
@@ -387,7 +393,7 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
       }
     }
 
-    const band = Math.max(6, op.lineWidth / 2 + 4);
+    const band = Math.max(screenUnits(6), op.lineWidth / 2 + screenUnits(4));
     const inOuterX = x >= box.x - band && x <= box.x + box.w + band;
     const inOuterY = y >= box.y - band && y <= box.y + box.h + band;
     if (!inOuterX || !inOuterY) return null;
@@ -417,7 +423,7 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
         const box = getRectBounds(curOp);
         if (box) {
           for (const h of getRectHandlePoints(box)) {
-            if (Math.abs(x - h.x) <= 8 && Math.abs(y - h.y) <= 8) {
+            if (Math.abs(x - h.x) <= screenUnits(8) && Math.abs(y - h.y) <= screenUnits(8)) {
               return { index: curIdx, kind: h.key, cursor: h.cursor };
             }
           }
@@ -443,14 +449,14 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
     const box = sel.value;
     if (!box || box.w < 6 || box.h < 6) return null;
 
-    const hitRadius = 9;
+    const hitRadius = screenUnits(9);
     for (const h of getHandlePoints(box)) {
       if (Math.abs(x - h.x) <= hitRadius && Math.abs(y - h.y) <= hitRadius) {
         return { kind: h.key, cursor: h.cursor };
       }
     }
 
-    const edgeBand = 5;
+    const edgeBand = screenUnits(5);
     const inX = x >= box.x - edgeBand && x <= box.x + box.w + edgeBand;
     const inY = y >= box.y - edgeBand && y <= box.y + box.h + edgeBand;
     if (inX && Math.abs(y - box.y) <= edgeBand) return { kind: "n", cursor: "ns-resize" };
@@ -479,17 +485,17 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
     if (!box) return;
     ctx.save();
     ctx.strokeStyle = "rgba(255, 255, 255, 0.75)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = screenUnits(1);
+    ctx.setLineDash([screenUnits(4), screenUnits(3)]);
     ctx.strokeRect(box.x, box.y, box.w, box.h);
     ctx.setLineDash([]);
 
     for (const h of getRectHandlePoints(box)) {
       ctx.beginPath();
-      ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2);
+      ctx.arc(h.x, h.y, screenUnits(4.5), 0, Math.PI * 2);
       ctx.fillStyle = "#ffffff";
       ctx.fill();
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = screenUnits(1.5);
       ctx.strokeStyle = "#5e6ad2";
       ctx.stroke();
     }
@@ -633,8 +639,9 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
     const sample = sampleNativePixel(lx, ly);
     if (!sample) return;
 
-    const cx = imageRect.x + lx;
-    const cy = imageRect.y + ly;
+    const viewScale = options.getZoom?.() ?? 1;
+    const cx = imageRect.x + lx * viewScale;
+    const cy = imageRect.y + ly * viewScale;
 
     const gridCells = 15;
     const half = Math.floor(gridCells / 2);
@@ -1103,82 +1110,6 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
     options.requestRender();
   }
 
-  function rescaleSpace(oldW: number, oldH: number, newW: number, newH: number) {
-    if (oldW <= 1 || oldH <= 1 || newW <= 1 || newH <= 1) return;
-    const sx = newW / oldW;
-    const sy = newH / oldH;
-    if (Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005) return;
-    const sr = Math.sqrt(sx * sy);
-
-    if (sel.value) {
-      sel.value = {
-        x: sel.value.x * sx,
-        y: sel.value.y * sy,
-        w: sel.value.w * sx,
-        h: sel.value.h * sy,
-      };
-    }
-
-    const scaledOps = new Set<DrawOp>();
-    const scaleOp = (op: DrawOp) => {
-      if (scaledOps.has(op)) return;
-      scaledOps.add(op);
-      op.points = op.points.map((p) => ({ x: p.x * sx, y: p.y * sy }));
-      op.lineWidth = Math.max(1, op.lineWidth * sr);
-      if (op.fontSize !== undefined) {
-        op.fontSize = Math.max(8, op.fontSize * sr);
-      }
-    };
-
-    for (const op of ops.value) scaleOp(op);
-    if (activeOp.value) scaleOp(activeOp.value);
-
-    const scaleHistoryAction = (action: HistoryAction) => {
-      if (action.type === "push") {
-        scaleOp(action.op);
-      } else if (action.type === "update") {
-        action.before = action.before.map((p) => ({ x: p.x * sx, y: p.y * sy }));
-        action.after = action.after.map((p) => ({ x: p.x * sx, y: p.y * sy }));
-      } else {
-        action.before = {
-          x: action.before.x * sx,
-          y: action.before.y * sy,
-          w: action.before.w * sx,
-          h: action.before.h * sy,
-        };
-        action.after = {
-          x: action.after.x * sx,
-          y: action.after.y * sy,
-          w: action.after.w * sx,
-          h: action.after.h * sy,
-        };
-      }
-    };
-
-    for (const action of undoStack.value) scaleHistoryAction(action);
-    for (const action of redoStack.value) scaleHistoryAction(action);
-    if (pendingSelBefore) {
-      pendingSelBefore = {
-        x: pendingSelBefore.x * sx,
-        y: pendingSelBefore.y * sy,
-        w: pendingSelBefore.w * sx,
-        h: pendingSelBefore.h * sy,
-      };
-    }
-
-    if (textDraft.value) {
-      textDraft.value = {
-        ...textDraft.value,
-        x: textDraft.value.x * sx,
-        y: textDraft.value.y * sy,
-      };
-    }
-
-    mosaicCache.clear();
-    mosaicCacheW = 0;
-    mosaicCacheH = 0;
-  }
-
   function exportSelectionNativePng(): {
     pngBase64: string;
     width: number;
@@ -1199,30 +1130,38 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
     const sy = Math.max(0, Math.min(natH - 1, Math.round(sel.value.y * scaleY)));
     const sw = Math.max(1, Math.min(natW - sx, Math.round(sel.value.w * scaleX)));
     const sh = Math.max(1, Math.min(natH - sy, Math.round(sel.value.h * scaleY)));
-
-    const out = document.createElement("canvas");
-    out.width = sw;
-    out.height = sh;
-    const ctx = out.getContext("2d");
-    if (!ctx) return null;
-
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-    ctx.save();
-    ctx.scale(scaleX, scaleY);
-    ctx.translate(-sel.value.x, -sel.value.y);
-    for (const op of ops.value) {
-      drawOperation(ctx, op, rect.w, rect.h);
+    if (sw > MAX_EXPORT_EDGE || sh > MAX_EXPORT_EDGE || sw * sh > MAX_EXPORT_PIXELS) {
+      return null;
     }
-    ctx.restore();
 
-    const dataUrl = out.toDataURL("image/png");
-    return {
-      pngBase64: dataUrl.replace(/^data:image\/png;base64,/, ""),
-      width: sw,
-      height: sh,
-      sx,
-      sy,
-    };
+    try {
+      const out = document.createElement("canvas");
+      out.width = sw;
+      out.height = sh;
+      const ctx = out.getContext("2d");
+      if (!ctx) return null;
+
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      ctx.save();
+      ctx.scale(scaleX, scaleY);
+      ctx.translate(-sel.value.x, -sel.value.y);
+      for (const op of ops.value) {
+        drawOperation(ctx, op, rect.w, rect.h);
+      }
+      ctx.restore();
+
+      const dataUrl = out.toDataURL("image/png");
+      if (dataUrl === "data:," || !dataUrl.includes(",")) return null;
+      return {
+        pngBase64: dataUrl.replace(/^data:image\/png;base64,/, ""),
+        width: sw,
+        height: sh,
+        sx,
+        sy,
+      };
+    } catch {
+      return null;
+    }
   }
 
   function resetAnnotationState() {
@@ -1291,7 +1230,6 @@ export function useImageAnnotation(options: UseImageAnnotationOptions) {
     finishRectInteract,
     finishActiveOp,
     nudgeSelection,
-    rescaleSpace,
     exportSelectionNativePng,
     resetAnnotationState,
   };

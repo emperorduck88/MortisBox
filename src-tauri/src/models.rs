@@ -48,6 +48,17 @@ fn default_open_clipboard_url_hotkey() -> String {
     "Ctrl+O".to_string()
 }
 
+fn default_open_clipboard_hotkey() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        "Cmd+Shift+C".to_string()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Ctrl+Shift+C".to_string()
+    }
+}
+
 fn default_open_qrcode_hotkey() -> String {
     "Ctrl+Q".to_string()
 }
@@ -59,7 +70,7 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeySettings {
-    /// Defaults: screenshot "F1", toggle_screen_record "F2", toggle_main_window "F3", open_clipboard_url "Ctrl+O"; all others ""
+    /// Defaults: screenshot "F1", toggle_screen_record "F2", toggle_main_window "F3", open_clipboard "Cmd/Ctrl+Shift+C", open_clipboard_url "Ctrl+O"; all others ""
     pub screenshot: String,
     #[serde(default = "default_toggle_main_window_hotkey")]
     pub toggle_main_window: String,
@@ -71,6 +82,7 @@ pub struct HotkeySettings {
     pub toggle_scroll_reverse: String,
     pub toggle_pins_visibility: String,
     pub quick_note: String,
+    #[serde(default = "default_open_clipboard_hotkey")]
     pub open_clipboard: String,
     #[serde(default = "default_open_clipboard_url_hotkey")]
     pub open_clipboard_url: String,
@@ -92,7 +104,7 @@ impl Default for HotkeySettings {
             toggle_scroll_reverse: String::new(),
             toggle_pins_visibility: String::new(),
             quick_note: String::new(),
-            open_clipboard: String::new(),
+            open_clipboard: default_open_clipboard_hotkey(),
             open_clipboard_url: default_open_clipboard_url_hotkey(),
             open_qrcode: default_open_qrcode_hotkey(),
             toggle_proxy: String::new(),

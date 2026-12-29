@@ -117,6 +117,15 @@ export async function safeListen<T>(
   return listen<T>(event, (ev) => handler(ev.payload));
 }
 
+export interface ScrollProgress {
+  width: number;
+  height: number;
+  viewportTop: number | null;
+  viewportHeight: number;
+  status: "ready" | "lost" | "limit";
+  preview: string | null;
+}
+
 export const api = {
   // Storage & Bootstrap
   getStorageInitStatus: () =>
@@ -164,15 +173,12 @@ export const api = {
     safeInvoke<boolean>("toggle_deskpin_picker", { hideMain }),
 
   // Clipboard
-  listClipboardItems: (query?: string, kind?: string) =>
-    safeInvoke<ClipboardItem[]>("list_clipboard_items", {
-      query: query ?? "",
-      kind: kind ?? "all",
-    }),
+  listClipboardItems: (query = "", kind = "all", preview = false) =>
+    safeInvoke<ClipboardItem[]>("list_clipboard_items", { query, kind, preview }),
   copyClipboardItem: (id: string) =>
     safeInvoke<void>("copy_clipboard_item", { id }),
   togglePinClipboardItem: (id: string) =>
-    safeInvoke<ClipboardItem>("toggle_pin_clipboard_item", { id }),
+    safeInvoke<boolean>("toggle_pin_clipboard_item", { id }),
   deleteClipboardItem: (id: string) =>
     safeInvoke<void>("delete_clipboard_item", { id }),
   clearClipboardHistory: () => safeInvoke<void>("clear_clipboard_history"),
@@ -188,6 +194,10 @@ export const api = {
     safeInvoke<void>("present_clipboard_url_popup"),
   dismissClipboardUrlPopup: () =>
     safeInvoke<void>("dismiss_clipboard_url_popup"),
+  closeClipboardHistoryPopup: () =>
+    safeInvoke<void>("close_clipboard_history_popup"),
+  presentClipboardHistoryPopup: () =>
+    safeInvoke<void>("present_clipboard_history_popup"),
 
   // Notes (Auto-save permanent storage)
   listNotes: (query?: string, tag?: string, includeTrash?: boolean) =>
@@ -247,6 +257,12 @@ export const api = {
   deleteReminder: (id: string) => safeInvoke<void>("delete_reminder", { id }),
 
   // Screenshot, Pin, Native OCR
+  startScrollCapture: (sessionId: string, region: RecordingRegion) =>
+    safeInvoke<void>("start_scroll_capture", { sessionId, region }),
+  pollScrollCapture: () => safeInvoke<ScrollProgress | null>("poll_scroll_capture"),
+  copyScrollCapture: () => safeInvoke<void>("copy_scroll_capture"),
+  editScrollCapture: () => safeInvoke<void>("edit_scroll_capture"),
+  takeScrollCapturePng: () => safeInvoke<ArrayBuffer>("take_scroll_capture_png"),
   startScreenshotCapture: () =>
     safeInvoke<CaptureSessionPayload>("start_screenshot_capture"),
   getCaptureSession: (sessionId: string) =>

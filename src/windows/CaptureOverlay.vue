@@ -1,16 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, safeListen, toMediaUrl } from "@/api/tauri";
 import { useI18n } from "@/i18n";
 import {
-  ANNOTATION_COLORS,
-  BRUSH_PRESETS,
-  FONT_PRESETS,
   getHandlePoints,
   useImageAnnotation,
-  type ToolMode,
 } from "@/composables/useImageAnnotation";
 import type { CaptureSessionPayload } from "@/types/models";
+import CaptureToolbar from "@/components/ui/CaptureToolbar.vue";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 
@@ -35,6 +32,22 @@ const bgImage = ref<HTMLImageElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const toolbarRef = ref<HTMLDivElement | null>(null);
 const toolbarWidth = ref(860);
+const toolbarHeight = ref(48);
+const paletteOpen = ref(false);
+const viewport = ref({ width: window.innerWidth, height: window.innerHeight });
+watch(toolbarRef, (el, _, cleanup) => {
+  paletteOpen.value = false;
+  if (!el) return;
+  const measure = () => {
+    toolbarWidth.value = el.offsetWidth;
+    toolbarHeight.value = el.offsetHeight;
+  };
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(el);
+  cleanup(() => observer.disconnect());
+});
+
 let unlistenStart: (() => void) | null = null;
 let unlistenReset: (() => void) | null = null;
 
@@ -54,9 +67,14 @@ let cachedCanvasCssH = 0;
 let cachedCanvasDpr = 0;
 let rafId: number | null = null;
 
-const COLORS = ANNOTATION_COLORS;
 const isRegionMode = computed(() => session.value?.mode === "region");
 
+const annotation = useImageAnnotation({
+  getImage: () => bgImage.value,
+  getImageRect: () => ({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight }),
+  isSelectionOnly: () => isRegionMode.value,
+  requestRender: scheduleRender,
+});
 const {
   sel,
   selInteract,
@@ -68,17 +86,12 @@ const {
   brushSize,
   fontSize,
   ops,
-  undoStack,
-  redoStack,
   activeOp,
   hoveredRectIdx,
   rectInteract,
   pickedHex,
   textDraft,
-  isCustomPickedColor,
-  showSubBar,
   nextStepNumber,
-  selectTool: baseSelectTool,
   clearOps,
   hitTestRectAnnotations,
   hitTestSelection,
@@ -104,13 +117,7 @@ const {
   nudgeSelection,
   exportSelectionNativePng,
   resetAnnotationState,
-} = useImageAnnotation({
-  getImage: () => bgImage.value,
-  getImageRect: () => ({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight }),
-  isSelectionOnly: () => isRegionMode.value,
-  requestRender: scheduleRender,
-  onToolChanged: measureToolbarWidth,
-});
+} = annotation;
 
 const nativeCropSize = computed(() => {
   if (!sel.value) return { w: 0, h: 0 };
@@ -127,36 +134,24 @@ const nativeCropSize = computed(() => {
   return { w: rawW, h: rawH };
 });
 
-function selectTool(next: ToolMode) {
-  baseSelectTool(next);
-}
-
-function measureToolbarWidth() {
-  void nextTick(() => {
-    const el = toolbarRef.value;
-    if (el && el.offsetWidth > 0) {
-      toolbarWidth.value = el.offsetWidth;
-    }
-  });
-}
-
 const toolbarPos = computed(() => {
   if (!sel.value) return { left: "0px", top: "0px" };
+  const {width, height} = viewport.value;
   const margin = 12;
-  const maxW = Math.min(toolbarWidth.value, window.innerWidth - margin * 2);
+  const maxW = Math.min(toolbarWidth.value, width - margin * 2);
   const left = Math.min(
     Math.max(margin, sel.value.x),
-    Math.max(margin, window.innerWidth - maxW - margin)
+    Math.max(margin, width - maxW - margin)
   );
-  const estHeight = showSubBar.value ? 88 : 48;
+  const estHeight = toolbarHeight.value;
   const below = sel.value.y + sel.value.h + 10;
   let top: number;
-  if (below + estHeight + margin <= window.innerHeight) {
+  if (below + estHeight + margin <= height) {
     top = below;
   } else if (sel.value.y - estHeight - 6 >= margin) {
     top = sel.value.y - estHeight - 6;
   } else {
-    top = Math.max(margin, window.innerHeight - estHeight - margin);
+    top = Math.max(margin, height - estHeight - margin);
   }
   return { left: `${left}px`, top: `${top}px` };
 });
@@ -321,6 +316,7 @@ function renderCanvas() {
 }
 
 function onPointerDown(e: PointerEvent) {
+  paletteOpen.value = false;
   if (e.button !== 0) return;
   const x = e.clientX;
   const y = e.clientY;
@@ -460,7 +456,6 @@ function onPointerUp() {
       sel.value = null;
     }
     scheduleRender();
-    measureToolbarWidth();
   } else if (activeOp.value) {
     finishActiveOp();
   }
@@ -475,6 +470,35 @@ function onPointerLeave() {
     hoveredWindow.value = null;
   }
   scheduleRender();
+}
+
+const scrollError = ref("");
+const scrollStarting = ref(false);
+const scrollHint = computed(() => {
+  if (ops.value.length || textDraft.value) return t("scroll.annotations");
+  if (nativeCropSize.value.w < 96 || nativeCropSize.value.h < 256) return t("scroll.small");
+  return "";
+});
+
+async function startScroll() {
+  const screen = session.value;
+  if (!screen || !sel.value || scrollStarting.value || scrollHint.value) return;
+  const x = Math.round(sel.value.x * screen.width / window.innerWidth);
+  const y = Math.round(sel.value.y * screen.height / window.innerHeight);
+  scrollStarting.value = true;
+  scrollError.value = "";
+  try {
+    await api.startScrollCapture(activeSessionId.value, {
+      x: screen.displayX + x,
+      y: screen.displayY + y,
+      width: Math.min(nativeCropSize.value.w, screen.width - x),
+      height: Math.min(nativeCropSize.value.h, screen.height - y),
+    });
+  } catch (err) {
+    scrollError.value = String(err);
+  } finally {
+    scrollStarting.value = false;
+  }
 }
 
 async function confirmRegionSelection() {
@@ -618,6 +642,10 @@ function onTextInputEnter(e: KeyboardEvent) {
 }
 
 function onKeyDown(e: KeyboardEvent) {
+  if (paletteOpen.value && e.key === "Escape") {
+    paletteOpen.value = false;
+    return;
+  }
   if (e.isComposing) return;
   const targetTag = (e.target as HTMLElement | null)?.tagName;
   if (targetTag === "INPUT" || targetTag === "TEXTAREA") return;
@@ -694,6 +722,9 @@ function onKeyDown(e: KeyboardEvent) {
 }
 
 function resetOverlayState() {
+  session.value = null;
+  activeSessionId.value = "";
+  scrollError.value = "";
   if (rafId !== null) {
     window.cancelAnimationFrame(rafId);
     rafId = null;
@@ -738,11 +769,14 @@ function syncInitialCursorHover() {
 }
 
 function onWindowResize() {
+  viewport.value = { width: window.innerWidth, height: window.innerHeight };
+  paletteOpen.value = false;
   syncInitialCursorHover();
   renderCanvas();
 }
 
 function loadSessionPayload(payload: CaptureSessionPayload) {
+  viewport.value = { width: window.innerWidth, height: window.innerHeight };
   resetOverlayState();
   session.value = payload;
   activeSessionId.value = payload.sessionId;
@@ -919,197 +953,21 @@ onBeforeUnmount(() => {
         </AppButton>
       </div>
 
-      <div
+      <CaptureToolbar
         v-else
-        class="flex items-center gap-0.5 px-2 py-1.5 rounded-xl bg-[#14161b]/95 border border-white/15 shadow-2xl whitespace-nowrap"
-      >
-        <AppButton size="xs" variant="ghost" :active="tool === 'select'" @click="selectTool('select')">
-          {{ t("capture.toolSelect") }}
-        </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'rect'" @click="selectTool('rect')">
-          {{ t("capture.toolRect") }}
-        </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'arrow'" @click="selectTool('arrow')">
-          {{ t("capture.toolArrow") }}
-        </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'pen'" @click="selectTool('pen')">
-          {{ t("capture.toolPen") }}
-        </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'mosaic'" @click="selectTool('mosaic')">
-          {{ t("capture.toolMosaic") }}
-        </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'blur'" @click="selectTool('blur')">
-          {{ t("capture.toolBlur") }}
-        </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'step'" @click="selectTool('step')">
-          {{ t("capture.toolStep") }}
-        </AppButton>
-        <AppButton size="xs" variant="ghost" :active="tool === 'text'" @click="selectTool('text')">
-          {{ t("capture.toolText") }}
-        </AppButton>
-        <AppButton
-          size="xs"
-          variant="ghost"
-          :active="tool === 'eyedropper'"
-          @click="selectTool('eyedropper')"
-        >
-          {{ t("capture.toolEyedropper") }}
-        </AppButton>
-        <AppButton
-          size="xs"
-          variant="ghost"
-          :disabled="undoStack.length === 0"
-          :title="t('capture.undoTitle')"
-          @click="undoOp"
-        >
-          <AppIcon name="undo" :size="13" />
-        </AppButton>
-        <AppButton
-          size="xs"
-          variant="ghost"
-          :disabled="redoStack.length === 0"
-          :title="t('capture.redoTitle')"
-          @click="redoOp"
-        >
-          <AppIcon name="redo" :size="13" />
-        </AppButton>
-
-        <div class="w-px h-4 bg-white/15 mx-0.5" />
-
-        <div class="flex items-center gap-1 mr-1">
-          <button
-            v-for="c in COLORS"
-            :key="c"
-            type="button"
-            class="w-3.5 h-3.5 rounded-full border cursor-pointer transition-transform"
-            :class="strokeColor === c ? 'border-white ring-2 ring-white/50 scale-115' : 'border-white/30'"
-            :style="{ backgroundColor: c }"
-            :title="c"
-            @click="strokeColor = c"
-          />
-          <button
-            v-if="isCustomPickedColor"
-            type="button"
-            class="w-3.5 h-3.5 rounded-full border cursor-pointer transition-transform"
-            :class="
-              strokeColor === pickedHex
-                ? 'border-white ring-2 ring-amber-400 scale-115'
-                : 'border-white/40'
-            "
-            :style="{ backgroundColor: pickedHex }"
-            :title="t('capture.pickedColorTitle', { hex: pickedHex })"
-            @click="strokeColor = pickedHex"
-          />
-        </div>
-
-        <div class="w-px h-4 bg-white/15 mx-0.5" />
-
-        <AppButton size="xs" @click="runOcr" :disabled="ocrBusy || qrBusy">
-          <AppIcon name="ocr" :size="13" /> {{ ocrBusy ? t("capture.ocrBusy") : "OCR" }}
-        </AppButton>
-        <AppButton size="xs" @click="runQrScan" :disabled="qrBusy || ocrBusy">
-          <AppIcon name="qrcode" :size="13" /> {{ qrBusy ? t("capture.qrBusy") : t("capture.qr") }}
-        </AppButton>
-        <AppButton size="xs" @click="finishAction('pin')">
-          <AppIcon name="pin" :size="13" /> {{ t("capture.pin") }}
-        </AppButton>
-        <AppButton size="xs" @click="finishAction('note')">
-          <AppIcon name="note" :size="13" /> {{ t("capture.note") }}
-        </AppButton>
-        <AppButton size="xs" :title="t('capture.saveTitle')" @click="finishAction('save')">
-          <AppIcon name="download" :size="13" /> {{ t("capture.save") }}
-        </AppButton>
-        <AppButton size="xs" variant="primary" :title="t('capture.copyTitle')" @click="finishAction('copy')">
-          <AppIcon name="check" :size="13" /> {{ t("capture.copy") }}
-        </AppButton>
-        <AppButton size="xs" variant="ghost" @click="cancelCapture">
-          <AppIcon name="close" :size="13" />
-        </AppButton>
-      </div>
-
-      <!-- Secondary compact property bar -->
-      <div
-        v-if="showSubBar"
-        class="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#14161b]/92 border border-white/15 shadow-xl text-[11px]"
-      >
-        <template v-if="tool === 'text'">
-          <span class="text-white/65">{{ t("capture.fontSize") }}</span>
-          <button
-            v-for="sz in FONT_PRESETS"
-            :key="sz"
-            type="button"
-            class="px-1.5 py-0.5 rounded cursor-pointer transition-colors"
-            :class="
-              fontSize === sz
-                ? 'bg-[var(--accent)] text-white'
-                : 'bg-white/10 text-white/75 hover:bg-white/20'
-            "
-            @click="fontSize = sz"
-          >
-            {{ sz }}
-          </button>
-          <input
-            v-model.number="fontSize"
-            type="range"
-            min="12"
-            max="64"
-            class="w-24 accent-[var(--accent)]"
-          />
-          <span class="font-mono text-white/80 w-9">{{ fontSize }}px</span>
-        </template>
-
-        <template v-else-if="tool === 'eyedropper'">
-          <span
-            class="w-3.5 h-3.5 rounded-sm border border-white/40 inline-block"
-            :style="{ backgroundColor: strokeColor }"
-          />
-          <span class="font-mono text-amber-300">{{ strokeColor }}</span>
-          <span class="text-white/65">{{ t("capture.eyedropperHint") }}</span>
-        </template>
-
-        <template v-else>
-          <span class="text-white/65">
-            {{
-              tool === "mosaic"
-                ? t("capture.mosaicStrength")
-                : tool === "blur"
-                ? t("capture.blurStrength")
-                : tool === "step"
-                ? t("capture.stepSize")
-                : t("capture.strokeWidth")
-            }}
-          </span>
-          <button
-            v-for="bw in BRUSH_PRESETS"
-            :key="bw"
-            type="button"
-            class="w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors"
-            :class="
-              brushSize === bw
-                ? 'bg-[var(--accent)]'
-                : 'bg-white/10 hover:bg-white/20'
-            "
-            :title="`${bw}px`"
-            @click="brushSize = bw"
-          >
-            <span
-              class="rounded-full bg-white block"
-              :style="{
-                width: `${Math.min(14, Math.max(3, bw))}px`,
-                height: `${Math.min(14, Math.max(3, bw))}px`,
-              }"
-            />
-          </button>
-          <input
-            v-model.number="brushSize"
-            type="range"
-            min="1"
-            max="24"
-            class="w-24 accent-[var(--accent)]"
-          />
-          <span class="font-mono text-white/80 w-8">{{ brushSize }}px</span>
-        </template>
-      </div>
+        v-model:palette-open="paletteOpen"
+        :annotation="annotation"
+        :ocr-busy="ocrBusy"
+        :qr-busy="qrBusy"
+        :scroll-hint="scrollHint"
+        :scroll-starting="scrollStarting"
+        :scroll-error="scrollError"
+        @start-scroll="startScroll"
+        @ocr="runOcr"
+        @qr="runQrScan"
+        @finish="finishAction"
+        @cancel="cancelCapture"
+      />
     </div>
 
     <!-- Inline OCR / QR extraction box -->

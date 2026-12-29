@@ -8,9 +8,12 @@
     "pin-*",
     "recorder-bar",
     "region-frame",
+    "scroll-frame",
+    "scroll-capture",
     "editor-*",
     "reminder-alert-*",
     "clipboard-url-popup",
+    "clipboard-history-popup",
     "proxy-lan-popup"
   ],
   "permissions": [

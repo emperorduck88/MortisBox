@@ -2612,7 +2612,7 @@ fn tool_clipboard_list(state: &AppState, args: &Value) -> Result<Value, String> 
         .unwrap_or(20)
         .clamp(1, 100) as usize;
 
-    let rows = state.db().list_clipboard_items(query, kind)?;
+    let rows = state.db().list_clipboard_items(query, kind, false)?;
     let storage = state.storage.read();
     let mut total = 0usize;
     let mut items = Vec::with_capacity(rows.len().min(limit));

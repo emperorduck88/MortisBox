@@ -103,8 +103,9 @@ irm https://raw.githubusercontent.com/emperorduck88/MortisBox/main/install.ps1 |
 > **Fully Customizable Global Hotkeys**: Every core action supports customizable global hotkeys (with minimal defaults like `F1`–`F4`, `Ctrl+O`, `Ctrl+Q` so they never clash with your existing workflow).
 
 - **Screenshot, Pin & Native Offline OCR** *(Snipaste-style)*
-  - Default hotkeys: `F1` screenshot, `F2` start/stop recording, `F3` show/hide main window, `F4` pin any window on Windows, `Ctrl+O` open first clipboard URL, and `Ctrl+Q` QR code (all other hotkeys default to empty to avoid conflicts).
+  - Default hotkeys: `F1` screenshot, `F2` start/stop recording, `F3` show/hide main window, `F4` pin any window on Windows, `Ctrl+Shift+C` clipboard history (`Cmd+Shift+C` on macOS), `Ctrl+O` open first clipboard URL, and `Ctrl+Q` QR code (all other hotkeys default to empty to avoid conflicts).
   - Freezes the screen at native resolution for region capture with lightweight annotations (rectangle, arrow, freehand pen, mosaic, text, eyedropper color picker).
+  - **Scrolling screenshots** — Press F1, select the scrolling content, and click **Scroll**. Scroll down once the preview appears. Keep fixed bars outside the selection and scroll back slightly if alignment fails. The preview shows the whole image with the visible area outlined in blue. Click the preview or press the screenshot shortcut again to open the image editor in the main window. The image editor supports Ctrl + wheel zoom from the center, vertical wheel scrolling, and Ctrl + 0 to reset the view. The limit is 50 megapixels, with a maximum of 32,768 pixels per side.
   - Frameless always-on-top **Pin** windows with mouse-wheel zoom, `Alt` + wheel opacity adjustment, right-click menu, OCR text extraction, and `Esc` to close.
   - Zero-footprint system native offline OCR (**Windows WinRT OCR** / **macOS Apple Vision**).
 - **High-FPS Screen Recording + Local Audio/Video Multi-Track Editing**

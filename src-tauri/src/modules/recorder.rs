@@ -22,6 +22,15 @@ pub fn open_region_frame_window(
     scale_factor: f64,
 ) -> Result<(), String> {
     close_region_frame_window(app);
+    show_region_border(app, region, scale_factor, REGION_FRAME_LABEL)
+}
+
+pub(super) fn show_region_border(
+    app: &AppHandle,
+    region: &RecordingRegion,
+    scale_factor: f64,
+    label: &str,
+) -> Result<(), String> {
     let sf = scale_factor.max(1.0);
     // Place the ultra-thin 1.5px highlight border 2px OUTSIDE the captured area
     let pad = 2.0;
@@ -32,8 +41,12 @@ pub fn open_region_frame_window(
 
     let win = WebviewWindowBuilder::new(
         app,
-        REGION_FRAME_LABEL,
-        WebviewUrl::App("index.html?window=region-frame".into()),
+        label,
+        WebviewUrl::App(if label == REGION_FRAME_LABEL {
+            "index.html?window=region-frame".into()
+        } else {
+            "index.html?window=region-frame&scroll".into()
+        }),
     )
     .title("MortisBox Recording Region")
     .decorations(false)
@@ -51,6 +64,16 @@ pub fn open_region_frame_window(
     .build()
     .map_err(|e| e.to_string())?;
 
+    let padding = (pad * sf).round() as i32;
+    platform::set_window_physical_bounds(
+        &win,
+        region.x - padding,
+        region.y - padding,
+        region.width + 2 * padding as u32,
+        region.height + 2 * padding as u32,
+        sf,
+        true,
+    );
     // Completely click-through and excluded from screen capture
     let _ = win.set_ignore_cursor_events(true);
     platform::exclude_window_from_capture(&win);

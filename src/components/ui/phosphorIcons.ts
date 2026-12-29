@@ -15,7 +15,22 @@ export const PHOSPHOR_FALLBACK: PhosphorIconGlyph = {
   d: "<g fill=\"currentColor\"><path d=\"M224 128a96 96 0 1 1-96-96a96 96 0 0 1 96 96\" opacity=\".2\"/><path d=\"M128 24a104 104 0 1 0 104 104A104.11 104.11 0 0 0 128 24m0 192a88 88 0 1 1 88-88a88.1 88.1 0 0 1-88 88\"/></g>",
 };
 
+const simpleIcon = (body: string): PhosphorIconGlyph => ({
+  r: body,
+  b: body,
+  d: `<g fill="currentColor">${body}</g>`,
+});
+
 export const PHOSPHOR_ICONS: Record<string, PhosphorIconGlyph> = {
+  "tool-select": simpleIcon('<path d="M48 24l52 192 36-76 76-36zM136 140l56 56" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>'),
+  "tool-rect": simpleIcon('<path d="M32 56h192v144H32z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/>'),
+  "tool-arrow": simpleIcon('<path d="M48 208L208 48M104 48h104v104" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>'),
+  "tool-mosaic": simpleIcon('<path d="M32 32h64v64H32zM96 96h64v64H96zM160 32h64v64h-64zM32 160h64v64H32zM160 160h64v64h-64z" fill="none" stroke="currentColor" stroke-width="12"/>'),
+  "tool-blur": simpleIcon('<path d="M128 24c-28 42-64 78-64 120a64 64 0 00128 0c0-42-36-78-64-120zm-24 128a24 24 0 0024 24" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>'),
+  "tool-step": simpleIcon('<circle cx="128" cy="128" r="96" fill="none" stroke="currentColor" stroke-width="16"/><path d="M112 104l24-24v96M104 176h48" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>'),
+  "tool-text": simpleIcon('<path d="M48 80V48h160v32M128 48v160M96 208h64" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>'),
+  "tool-eyedropper": simpleIcon('<path d="M96 160l80-80M128 64l64 64M80 176l-32 32h48l80-80" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>'),
+  "minus": simpleIcon('<path d="M40 128h176" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round"/>'),
   "camera": {
     r: "<path fill=\"currentColor\" d=\"M208 56h-27.72l-13.63-20.44A8 8 0 0 0 160 32H96a8 8 0 0 0-6.65 3.56L75.71 56H48a24 24 0 0 0-24 24v112a24 24 0 0 0 24 24h160a24 24 0 0 0 24-24V80a24 24 0 0 0-24-24m8 136a8 8 0 0 1-8 8H48a8 8 0 0 1-8-8V80a8 8 0 0 1 8-8h32a8 8 0 0 0 6.66-3.56L100.28 48h55.43l13.63 20.44A8 8 0 0 0 176 72h32a8 8 0 0 1 8 8ZM128 88a44 44 0 1 0 44 44a44.05 44.05 0 0 0-44-44m0 72a28 28 0 1 1 28-28a28 28 0 0 1-28 28\"/>",
     b: "<path fill=\"currentColor\" d=\"M208 52h-25.58L170 33.34A12 12 0 0 0 160 28H96a12 12 0 0 0-10 5.34L73.57 52H48a28 28 0 0 0-28 28v112a28 28 0 0 0 28 28h160a28 28 0 0 0 28-28V80a28 28 0 0 0-28-28m4 140a4 4 0 0 1-4 4H48a4 4 0 0 1-4-4V80a4 4 0 0 1 4-4h32a12 12 0 0 0 10-5.34L102.42 52h51.15L166 70.66A12 12 0 0 0 176 76h32a4 4 0 0 1 4 4ZM128 84a48 48 0 1 0 48 48a48.05 48.05 0 0 0-48-48m0 72a24 24 0 1 1 24-24a24 24 0 0 1-24 24\"/>",

@@ -44,14 +44,18 @@ fn open_capture_overlay_flow(
 ) -> Result<CaptureSessionPayload, String> {
     let state = app.state::<AppState>();
 
+    if let Some(bar) = app.get_webview_window("scroll-capture") {
+        let _ = bar.set_focus();
+        return Err(crate::state::tr("请先完成滚动截图", "Finish scrolling capture first").into());
+    }
+
     // Single-instance guard: if capture overlay is already visible in the same mode, focus it
     if let Some(existing_win) = app.get_webview_window(CAPTURE_WINDOW_LABEL) {
         if existing_win.is_visible().unwrap_or(false) {
-            if let Some(existing_sess) = state.capture_sessions.lock().values().next().cloned() {
-                if existing_sess.mode == mode {
-                    let _ = existing_win.set_focus();
-                    return Ok(existing_sess);
-                }
+            let existing = state.capture_sessions.lock().values().next().cloned();
+            if let Some(sess) = existing.filter(|s| s.mode == mode) {
+                platform::focus_window(&existing_win);
+                return Ok(sess);
             }
         }
     }
@@ -110,8 +114,7 @@ fn open_capture_overlay_flow(
             true,
         );
         let _ = win.emit("capture-session-start", &payload);
-        let _ = win.show();
-        let _ = win.set_focus();
+        platform::focus_window(&win);
     } else {
         let sf = captured.scale_factor.max(1.0);
         let logical_x = (captured.display_x as f64) / sf;
@@ -144,8 +147,7 @@ fn open_capture_overlay_flow(
             captured.scale_factor,
             true,
         );
-        let _ = win.show();
-        let _ = win.set_focus();
+        platform::focus_window(&win);
     }
 
     Ok(payload)
@@ -163,7 +165,7 @@ pub fn cancel_capture_overlay(app: &AppHandle) -> bool {
         .unwrap_or(false);
     if was_visible {
         let state = app.state::<AppState>();
-        close_capture_session_internal(app, &state, "");
+        close_capture_session_internal(app, &state, None);
         return true;
     }
     false
@@ -171,6 +173,9 @@ pub fn cancel_capture_overlay(app: &AppHandle) -> bool {
 
 /// Toggle screenshot overlay via hotkey: cancel/hide if already visible, otherwise start a new capture.
 pub fn toggle_screenshot_flow(app: &AppHandle) -> Result<(), String> {
+    if let Some(bar) = app.get_webview_window("scroll-capture") {
+        return bar.emit("scroll-capture-finish", ()).map_err(|e| e.to_string());
+    }
     if cancel_capture_overlay(app) {
         return Ok(());
     }
@@ -212,11 +217,8 @@ pub fn confirm_recording_region(
     session_id: String,
     region: RecordingRegion,
 ) -> Result<(), String> {
-    close_capture_session_internal(&app, &state, &session_id);
-    let _ = app.emit("recording-region-picked", &region);
-    if let Some(bar) = app.get_webview_window("recorder-bar") {
-        let _ = bar.show();
-        let _ = bar.set_focus();
+    if close_capture_session_internal(&app, &state, Some(&session_id)) {
+        let _ = app.emit("recording-region-picked", &region);
     }
     Ok(())
 }
@@ -241,25 +243,38 @@ pub fn get_active_capture_session(
     state.capture_sessions.lock().values().next().cloned()
 }
 
-pub fn cleanup_all_capture_sessions(state: &AppState) {
+pub fn cleanup_all_capture_sessions(state: &AppState) -> bool {
     state.capture_image_cache.lock().clear();
     let mut guard = state.capture_sessions.lock();
+    let was_region = guard.values().any(|s| s.mode == "region");
     let storage = state.storage.read();
     for (_, sess) in guard.drain() {
         if sess.temp_rel_path.starts_with("temp/") {
             storage.delete_rel_file(&sess.temp_rel_path);
         }
     }
+    was_region
 }
 
-fn close_capture_session_internal(app: &AppHandle, state: &AppState, _session_id: &str) {
-    let was_region_mode = state
-        .capture_sessions
-        .lock()
-        .values()
-        .any(|s| s.mode == "region");
-    // Release in-memory screenshot buffer immediately (0 bytes retained!)
-    cleanup_all_capture_sessions(state);
+/// Native cancellation targets the visible overlay. A late WebView request must match its session.
+pub(crate) fn close_capture_session_internal(
+    app: &AppHandle,
+    state: &AppState,
+    session_id: Option<&str>,
+) -> bool {
+    let was_region_mode = if let Some(id) = session_id {
+        let Some(sess) = state.capture_sessions.lock().remove(id) else {
+            return false;
+        };
+        if let Some(key) = sess.temp_rel_path.strip_prefix("mem/") {
+            state.capture_image_cache.lock().remove(key);
+        } else if sess.temp_rel_path.starts_with("temp/") {
+            state.storage.read().delete_rel_file(&sess.temp_rel_path);
+        }
+        sess.mode == "region"
+    } else {
+        cleanup_all_capture_sessions(state)
+    };
     if let Some(win) = app.get_webview_window(CAPTURE_WINDOW_LABEL) {
         let _ = win.emit("capture-session-reset", ());
         let _ = win.hide();
@@ -270,6 +285,7 @@ fn close_capture_session_internal(app: &AppHandle, state: &AppState, _session_id
             let _ = bar.set_focus();
         }
     }
+    true
 }
 
 #[tauri::command]
@@ -278,7 +294,9 @@ pub fn close_capture_session(
     state: tauri::State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    close_capture_session_internal(&app, &state, &session_id);
+    // Esc can arrive before the prewarmed WebView receives capture-session-start.
+    let id = (!session_id.is_empty()).then_some(session_id.as_str());
+    close_capture_session_internal(&app, &state, id);
     Ok(())
 }
 
@@ -292,15 +310,14 @@ pub async fn save_screenshot_crop(
         .decode(&payload.png_base64)
         .map_err(|e| format!("{}: {e}", crate::state::tr("截图解码失败", "Failed to decode screenshot")))?;
 
-    // Close overlay window and remove full-screen temporary snapshot
-    close_capture_session_internal(&app, &state, &payload.session_id);
+    close_capture_session_internal(&app, &state, Some(&payload.session_id));
 
     let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
     let data_root = state.storage.read().data_root.clone();
 
     match payload.action.as_str() {
         "copy" => {
-            write_png_bytes_to_clipboard(&state, &png_bytes)?;
+            write_png_bytes_to_clipboard(&png_bytes)?;
             Ok(None)
         }
         "pin" => {
@@ -429,7 +446,7 @@ fn save_png_to_media_library(
         return Err(err);
     }
     if copy_to_clipboard {
-        let _ = write_png_bytes_to_clipboard(state, png_bytes);
+        let _ = write_png_bytes_to_clipboard(png_bytes);
     }
     let _ = app.emit("media-updated", ());
     Ok(rec)
@@ -746,10 +763,10 @@ pub async fn overwrite_image_record(
     .map_err(|e| format!("{}: {e}", crate::state::tr("覆盖原图任务异常", "Failed to overwrite image")))?
 }
 
-fn write_png_bytes_to_clipboard(_state: &AppState, png_bytes: &[u8]) -> Result<(), String> {
+fn write_png_bytes_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
     let img = image::load_from_memory(png_bytes)
         .map_err(|e| e.to_string())?
-        .to_rgba8();
+        .into_rgba8();
     // Do NOT suppress clipboard watcher here: newly copied screenshots should enter Clipboard History!
     crate::modules::clipboard::write_rgba_to_clipboard(img)
 }
@@ -956,14 +973,15 @@ pub fn get_pin_text(state: tauri::State<'_, AppState>, text_key: String) -> Opti
 }
 
 #[tauri::command]
-pub fn copy_image_base64_to_clipboard(
-    state: tauri::State<'_, AppState>,
-    png_base64: String,
-) -> Result<(), String> {
-    let png_bytes = base64::engine::general_purpose::STANDARD
-        .decode(&png_base64)
-        .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
-    write_png_bytes_to_clipboard(&state, &png_bytes)
+pub async fn copy_image_base64_to_clipboard(png_base64: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(png_base64)
+            .map_err(|e| format!("{}: {e}", crate::state::tr("图片解码失败", "Failed to decode image")))?;
+        write_png_bytes_to_clipboard(&png_bytes)
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", crate::state::tr("复制图片失败", "Failed to copy image")))?
 }
 
 #[tauri::command]

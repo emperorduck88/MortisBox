@@ -3,11 +3,12 @@ use crate::platform::CapturedScreen;
 use std::ffi::OsString;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT};
+use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, POINT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+    GdiFlush, GetDC, GetDIBits, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowTextW, IsIconic,
@@ -84,6 +85,137 @@ pub fn capture_display_screen_bmp(
     display_id: Option<&str>,
 ) -> Result<(CapturedScreen, Vec<u8>, &'static str, &'static str), String> {
     let (x, y, width, height, scale) = display_geometry(display_id);
+    let buf = capture_rect_bmp(x, y, width, height)?;
+    Ok((
+        CapturedScreen {
+            width: width as u32,
+            height: height as u32,
+            scale_factor: scale,
+            display_x: x,
+            display_y: y,
+        },
+        buf,
+        "bmp",
+        "image/bmp",
+    ))
+}
+
+// Created, used and dropped on the sampling thread. GDI writes directly to
+// a reusable top-down buffer, so unchanged screens need no full-frame copy.
+pub struct ScrollSurface {
+    screen: HDC,
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bits: *mut u8,
+    region: crate::models::RecordingRegion,
+    stride: usize,
+}
+
+impl ScrollSurface {
+    pub fn new(region: &crate::models::RecordingRegion) -> Result<Self, String> {
+        let mut surface = Self {
+            screen: unsafe { GetDC(None) },
+            dc: HDC::default(),
+            bitmap: HBITMAP::default(),
+            previous: HGDIOBJ::default(),
+            bits: std::ptr::null_mut(),
+            region: region.clone(),
+            stride: (region.width as usize * 3 + 3) & !3,
+        };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: region.width as i32,
+                biHeight: -(region.height as i32),
+                biPlanes: 1,
+                biBitCount: 24,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let error = || {
+            crate::state::tr("无法初始化滚动截图", "Cannot initialize scrolling capture")
+                .to_string()
+        };
+        unsafe {
+            if surface.screen.is_invalid() {
+                return Err(error());
+            }
+            surface.dc = CreateCompatibleDC(surface.screen);
+            if surface.dc.is_invalid() {
+                return Err(error());
+            }
+            let mut ptr = std::ptr::null_mut();
+            surface.bitmap = CreateDIBSection(
+                surface.screen,
+                &info,
+                DIB_RGB_COLORS,
+                &mut ptr,
+                HANDLE::default(),
+                0,
+            )
+            .map_err(|e| e.to_string())?;
+            surface.bits = ptr.cast();
+            if surface.bits.is_null() {
+                return Err(error());
+            }
+            surface.previous = SelectObject(surface.dc, surface.bitmap);
+            if surface.previous.is_invalid() {
+                return Err(error());
+            }
+        }
+        Ok(surface)
+    }
+
+    pub fn read(&mut self) -> Result<(&[u8], usize), String> {
+        let r = &self.region;
+        unsafe {
+            BitBlt(
+                self.dc,
+                0,
+                0,
+                r.width as i32,
+                r.height as i32,
+                self.screen,
+                r.x,
+                r.y,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .map_err(|e| e.to_string())?;
+            if !GdiFlush().as_bool() {
+                return Err(crate::state::tr("屏幕位图抓取失败", "Screen capture failed").into());
+            }
+            // DIB rows are DWORD aligned. The borrow ends before the next BitBlt.
+            Ok((
+                std::slice::from_raw_parts(self.bits, self.stride * r.height as usize),
+                self.stride,
+            ))
+        }
+    }
+}
+
+impl Drop for ScrollSurface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.previous.is_invalid() {
+                SelectObject(self.dc, self.previous);
+            }
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(self.bitmap);
+            }
+            if !self.dc.is_invalid() {
+                let _ = DeleteDC(self.dc);
+            }
+            if !self.screen.is_invalid() {
+                ReleaseDC(None, self.screen);
+            }
+        }
+    }
+}
+
+fn capture_rect_bmp(x: i32, y: i32, width: i32, height: i32) -> Result<Vec<u8>, String> {
     let row_stride = ((width as usize) * 3 + 3) & !3;
     let pixel_bytes_len = row_stride * (height as usize);
     let total_size = 54 + pixel_bytes_len;
@@ -104,6 +236,22 @@ pub fn capture_display_screen_bmp(
     buf[28..30].copy_from_slice(&24u16.to_le_bytes()); // biBitCount = 24
     buf[34..38].copy_from_slice(&(pixel_bytes_len as u32).to_le_bytes());
 
+    capture_pixels(x, y, width, height, &mut buf[54..])?;
+    Ok(buf)
+}
+
+fn capture_pixels(
+    x: i32,
+    y: i32,
+    width: i32,
+    dib_height: i32,
+    pixels: &mut [u8],
+) -> Result<(), String> {
+    let height = dib_height.abs();
+    assert_eq!(
+        pixels.len(),
+        ((width as usize * 3 + 3) & !3) * height as usize
+    );
     unsafe {
         let hdc_screen = GetDC(None);
         if hdc_screen.is_invalid() {
@@ -133,18 +281,19 @@ pub fn capture_display_screen_bmp(
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
         bmi.bmiHeader.biWidth = width;
-        bmi.bmiHeader.biHeight = height; // positive = bottom-up BMP matching header
+        bmi.bmiHeader.biHeight = dib_height;
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 24;
         bmi.bmiHeader.biCompression = BI_RGB.0;
 
+        SelectObject(hdc_mem, old_obj);
         let lines = if blt_ok {
             GetDIBits(
                 hdc_mem,
                 hbm,
                 0,
                 height as u32,
-                Some(buf[54..].as_mut_ptr() as *mut _),
+                Some(pixels.as_mut_ptr() as *mut _),
                 &mut bmi,
                 DIB_RGB_COLORS,
             )
@@ -152,12 +301,11 @@ pub fn capture_display_screen_bmp(
             0
         };
 
-        SelectObject(hdc_mem, old_obj);
         let _ = DeleteObject(hbm);
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(None, hdc_screen);
 
-        if lines == 0 {
+        if lines != height {
             return Err(crate::state::tr(
                 "屏幕位图抓取失败 (GetDIBits)",
                 "Failed to capture screen bitmap (GetDIBits)",
@@ -166,18 +314,7 @@ pub fn capture_display_screen_bmp(
         }
     }
 
-    Ok((
-        CapturedScreen {
-            width: width as u32,
-            height: height as u32,
-            scale_factor: scale,
-            display_x: x,
-            display_y: y,
-        },
-        buf,
-        "bmp",
-        "image/bmp",
-    ))
+    Ok(())
 }
 
 fn wide_buf_to_string(buf: &[u16], len: usize) -> String {

@@ -314,12 +314,15 @@ impl Database {
         &self,
         query: &str,
         kind: &str,
+        preview: bool,
     ) -> Result<Vec<ClipboardItem>, String> {
         let conn = self.conn.lock();
         let like = format!("%{}%", query.trim());
+        // Match the full content even when the popup only needs a single line.
         let mut stmt = conn
             .prepare(
-                "SELECT id, kind, content_text, file_rel_path, thumb_rel_path, byte_size, is_pinned, source_app, created_at
+                "SELECT id, kind, CASE WHEN ?3 THEN substr(content_text, 1, 160) ELSE content_text END,
+                        file_rel_path, thumb_rel_path, byte_size, is_pinned, source_app, created_at
                  FROM clipboard_items
                  WHERE (?1 = 'all' OR kind = ?1)
                    AND (?2 = '%%' OR content_text LIKE ?2 OR source_app LIKE ?2 OR file_rel_path LIKE ?2)
@@ -328,7 +331,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
 
         let rows = stmt
-            .query_map(params![kind, like], |r| {
+            .query_map(params![kind, like, preview], |r| {
                 Ok(ClipboardItem {
                     id: r.get(0)?,
                     kind: r.get(1)?,
@@ -372,16 +375,14 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
-    pub fn toggle_pin_clipboard_item(&self, id: &str) -> Result<ClipboardItem, String> {
-        {
-            let conn = self.conn.lock();
-            conn.execute(
-                "UPDATE clipboard_items SET is_pinned = CASE WHEN is_pinned = 0 THEN 1 ELSE 0 END WHERE id = ?1",
-                params![id],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        self.get_clipboard_item(id)?
+    pub fn toggle_pin_clipboard_item(&self, id: &str) -> Result<bool, String> {
+        self.conn.lock().query_row(
+            "UPDATE clipboard_items SET is_pinned = NOT is_pinned WHERE id = ?1 RETURNING is_pinned",
+            params![id],
+            |row| row.get(0),
+        )
+            .optional()
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| crate::state::tr("剪贴板记录不存在", "Clipboard item not found").into())
     }
 
@@ -1767,6 +1768,23 @@ mod tests {
         assert!(!plain.contains("mb-rich"));
         assert!(!plain.contains("style"));
         assert!(!plain.contains("div"));
+    }
+
+    #[test]
+    fn clipboard_preview_matches_full_text_and_keeps_original_for_copy() {
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let text = format!("{}needle", "长🦀".repeat(100));
+        db.conn.lock().execute(
+            "INSERT INTO clipboard_items (id, kind, content_text, created_at) VALUES ('id', 'text', ?1, 1)",
+            [&text],
+        ).unwrap();
+        let preview = db.list_clipboard_items("needle", "all", true).unwrap();
+        assert_eq!(preview[0].content_text, "长🦀".repeat(80));
+        assert!(db.toggle_pin_clipboard_item("id").unwrap());
+        assert_eq!(db.get_clipboard_item("id").unwrap().unwrap().content_text, text);
+        assert!(!db.toggle_pin_clipboard_item("id").unwrap());
+        assert_eq!(db.list_clipboard_items("", "text", false).unwrap()[0].content_text, text);
+        assert!(db.toggle_pin_clipboard_item("missing").is_err());
     }
 
     #[test]

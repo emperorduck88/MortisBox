@@ -6,7 +6,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 /// Sync global shortcuts with settings.
-/// Defaults: screenshot "F1", recording "F2", main window "F3", open first clipboard URL "Ctrl+O", quick QR code "Ctrl+Q"; empty hotkeys are skipped.
+/// Defaults: screenshot "F1", recording "F2", main window "F3", clipboard popup "Cmd/Ctrl+Shift+C", open first clipboard URL "Ctrl+O", quick QR code "Ctrl+Q"; empty hotkeys are skipped.
 /// Registers every valid shortcut independently so one conflict never blocks other hotkeys.
 pub fn sync_hotkeys(
     app: &AppHandle,
@@ -258,7 +258,7 @@ pub fn dispatch_hotkey_action(app: &AppHandle, action: &str) {
             crate::show_main_window_and_navigate(app, "notes");
         }
         "openClipboard" => {
-            crate::show_main_window_and_navigate(app, "clipboard");
+            crate::modules::clipboard::toggle_clipboard_history_popup(app, None);
         }
         "openClipboardUrl" => {
             let app_clone = app.clone();

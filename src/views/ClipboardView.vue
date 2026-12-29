@@ -310,9 +310,8 @@ async function handleCopy(item: ClipboardItem) {
 
 async function handleTogglePin(item: ClipboardItem) {
   try {
-    const updated = await api.togglePinClipboardItem(item.id);
-    toast.success(updated.isPinned ? t("clipboard.pinnedToast") : t("clipboard.unpinnedToast"));
-    await refresh();
+    const pinned = await api.togglePinClipboardItem(item.id);
+    toast.success(pinned ? t("clipboard.pinnedToast") : t("clipboard.unpinnedToast"));
   } catch (err) {
     toast.error(t("clipboard.opFailed", { err: String(err) }));
   }
@@ -321,7 +320,6 @@ async function handleTogglePin(item: ClipboardItem) {
 async function handleDelete(item: ClipboardItem) {
   try {
     await api.deleteClipboardItem(item.id);
-    items.value = items.value.filter((x) => x.id !== item.id);
     toast.info(t("clipboard.deletedToast"));
   } catch (err) {
     toast.error(t("clipboard.deleteFailed", { err: String(err) }));
@@ -366,7 +364,6 @@ async function handlePinToScreen(item: ClipboardItem) {
 async function handleClearAll() {
   try {
     await api.clearClipboardHistory();
-    await refresh();
     toast.success(t("clipboard.cleared"));
   } catch (err) {
     toast.error(t("clipboard.clearFailed", { err: String(err) }));
