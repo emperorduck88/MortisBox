@@ -1,6 +1,6 @@
 [package]
 name = "mortisbox"
-version = "0.7.9-beta.3"
+version = "0.7.9"
 description = "Lightweight local-first cross-platform desktop utility hub"
 authors = ["emperorduck"]
 edition = "2021"
@@ -81,6 +81,25 @@ windows = { version = "0.58", features = [
     "Foundation_Collections",
     "Storage_Streams",
 ] }
+
+# Keep PNG and clipboard pixel processing fast while debugging the app.
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.arboard]
+opt-level = 2
 
 [profile.release]
 panic = "abort"
