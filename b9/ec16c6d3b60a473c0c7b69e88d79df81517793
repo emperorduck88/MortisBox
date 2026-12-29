@@ -1,0 +1,33 @@
+src-tauri/Cargo.toml
+  s_d1c76b89124605::t_d23effcc974659 85-102
+  s_9012c5e10d5a82::t_997d092d064817 3
+  s_d1c76b89124605::t_eddf221e4996ec 103
+src-tauri/tauri.conf.json
+  s_9012c5e10d5a82::t_997d092d064817 4
+package.json
+  s_9012c5e10d5a82::t_997d092d064817 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b9ec16c6d3b60a473c0c7b69e88d79df81517793",
+  "prompts": {},
+  "sessions": {
+    "s_9012c5e10d5a82": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-6d4216f3-a068-4f31-befa-adc323051fe2",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    },
+    "s_d1c76b89124605": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-8f7f1de6-f957-4429-98af-07d36d6c7474",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
