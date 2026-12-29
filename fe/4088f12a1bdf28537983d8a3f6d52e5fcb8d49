@@ -1,0 +1,40 @@
+src/views/NotesView.vue
+  s_8396249a36717b::t_c11ee48ee18fc2 1321-1322
+src/components/ui/DateTimePicker.vue
+  s_8396249a36717b::t_c11ee48ee18fc2 5,205
+src/components/ui/TrimTimeline.vue
+  s_8396249a36717b::t_c11ee48ee18fc2 6,915,1226-1230,1346-1350
+src/components/ui/AppIcon.vue
+  s_8396249a36717b::t_c11ee48ee18fc2 2-4,10,14-24,31-33,35-36
+src/views/MediaLibraryView.vue
+  s_8396249a36717b::t_48f9386ee35ace 1524-1529
+src/views/ProxyView.vue
+  s_8396249a36717b::t_c11ee48ee18fc2 2052
+src/components/ui/MediaLightbox.vue
+  s_8396249a36717b::t_48f9386ee35ace 143
+src/components/ui/phosphorIcons.ts
+  s_8396249a36717b::t_75b594114fed6a 70-72
+  s_8396249a36717b::t_3ac555b8ad2e02 1-69,73-347,368-369
+  s_8396249a36717b::t_a69454d6a475a4 348-367
+src/windows/MediaEditorWindow.vue
+  s_8396249a36717b::t_7da660ab920f74 2129,2137,2145
+src/windows/MainWindow.vue
+  s_8396249a36717b::t_c11ee48ee18fc2 812,834-835,935,972,993,1007
+  s_8396249a36717b::t_7da660ab920f74 1049,1057,1065
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fe4088f12a1bdf28537983d8a3f6d52e5fcb8d49",
+  "prompts": {},
+  "sessions": {
+    "s_8396249a36717b": {
+      "agent_id": {
+        "tool": "dsh",
+        "id": "session-5875e0ca-1f66-407c-b358-8858e7b61fd8",
+        "model": "unknown"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
