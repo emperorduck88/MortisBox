@@ -7,14 +7,21 @@ use crate::platform;
 use crate::state::AppState;
 use chrono::Utc;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use uuid::Uuid;
 
 const REGION_FRAME_LABEL: &str = "region-frame";
+pub(crate) const RECORDER_BAR_LABEL: &str = "recorder-bar";
+const SETUP_BAR_SIZE: LogicalSize<f64> = LogicalSize::new(378.0, 452.0);
+const EXPANDED_BAR_SIZE: LogicalSize<f64> = LogicalSize::new(378.0, 170.0);
+const COMPACT_BAR_SIZE: LogicalSize<f64> = LogicalSize::new(214.0, 44.0);
 
 pub fn open_region_frame_window(
     app: &AppHandle,
@@ -86,79 +93,112 @@ pub fn close_region_frame_window(app: &AppHandle) {
     }
 }
 
-/// If the floating recorder bar overlaps the custom recording region, automatically move it
-/// just outside the captured rectangle (keeping it within the target display bounds).
-fn relocate_recorder_bar_outside_region(
-    app: &AppHandle,
-    reg: &RecordingRegion,
-    disp: &DisplayInfo,
-) {
-    let Some(win) = app.get_webview_window("recorder-bar") else {
-        return;
+/// Keep the bar anchored when resizing. Avoid the recording region when placing it at startup.
+fn resize_recorder_bar(
+    win: &WebviewWindow,
+    size: LogicalSize<f64>,
+    recording_target: Option<(&RecordingRegion, &DisplayInfo)>,
+) -> tauri::Result<()> {
+    let current_monitor = win.current_monitor()?;
+    let monitor = if let Some((region, display)) = recording_target {
+        // Tao takes Quartz points on macOS and physical pixels on Windows.
+        let coordinate_scale = if cfg!(target_os = "macos") {
+            display.scale_factor
+        } else {
+            1.0
+        };
+        win.monitor_from_point(
+            (region.x as f64 + region.width as f64 / 2.0) / coordinate_scale,
+            (region.y as f64 + region.height as f64 / 2.0) / coordinate_scale,
+        )?
+        .or(current_monitor.as_ref().cloned())
+    } else {
+        current_monitor.clone()
     };
-    let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
-        return;
+    let Some(monitor) = monitor else {
+        return win.set_size(size);
     };
-
-    let bw = size.width as i32;
-    let bh = size.height as i32;
-    let bx = pos.x;
-    let by = pos.y;
-
-    let rx1 = reg.x;
-    let ry1 = reg.y;
-    let rx2 = reg.x + reg.width as i32;
-    let ry2 = reg.y + reg.height as i32;
-
-    let pad = 12;
-    let overlaps = |x: i32, y: i32| -> bool {
-        x < rx2 + pad && (x + bw) > rx1 - pad && y < ry2 + pad && (y + bh) > ry1 - pad
-    };
-
-    if !overlaps(bx, by) {
-        return;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let mut pos = win.outer_position()?;
+    if cfg!(target_os = "macos") {
+        let current_scale = current_monitor.as_ref().map_or(scale, |m| m.scale_factor());
+        pos = pos.to_logical::<f64>(current_scale).to_physical(scale);
     }
+    let physical_size = size.to_physical::<u32>(scale);
+    let bw = physical_size.width as i32;
+    let bh = physical_size.height as i32;
 
-    let dx1 = disp.x + 8;
-    let dy1 = disp.y + 8;
-    let dx2 = disp.x + disp.width as i32 - 8;
-    let dy2 = disp.y + disp.height as i32 - 48; // leave room for taskbar
+    let dx1 = area.position.x;
+    let dy1 = area.position.y;
+    let dx2 = dx1 + area.size.width as i32;
+    let dy2 = dy1 + area.size.height as i32;
 
     let clamp_x = |x: i32| x.clamp(dx1, (dx2 - bw).max(dx1));
     let clamp_y = |y: i32| y.clamp(dy1, (dy2 - bh).max(dy1));
 
-    let center_x = clamp_x(rx1 + (reg.width as i32 - bw) / 2);
-    let align_y = clamp_y(ry1);
-
-    let candidates = [
-        (center_x, ry2 + pad + 4),       // Below region
-        (center_x, ry1 - bh - pad - 4),  // Above region
-        (rx2 + pad + 4, align_y),        // Right of region
-        (rx1 - bw - pad - 4, align_y),   // Left of region
-    ];
-
-    let chosen = candidates
+    let anchor = (clamp_x(pos.x), clamp_y(pos.y));
+    let (x, y) = if let Some((region, _)) = recording_target {
+        let rx1 = region.x;
+        let ry1 = region.y;
+        let rx2 = rx1 + region.width as i32;
+        let ry2 = ry1 + region.height as i32;
+        let gap = (6.0 * scale).round() as i32;
+        let center_x = clamp_x(rx1 + (region.width as i32 - bw) / 2);
+        let align_y = clamp_y(ry1);
+        [
+            (rx2 + gap, align_y),
+            (center_x, ry2 + gap),
+            (rx1 - bw - gap, align_y),
+            (center_x, ry1 - bh - gap),
+        ]
         .into_iter()
-        .find(|&(cx, cy)| {
-            cx >= dx1 && (cx + bw) <= dx2 && cy >= dy1 && (cy + bh) <= dy2 && !overlaps(cx, cy)
-        })
-        .unwrap_or(((dx2 - bw).max(dx1), (dy2 - bh).max(dy1)));
+        .find(|&(x, y)| x >= dx1 && x + bw <= dx2 && y >= dy1 && y + bh <= dy2)
+        .unwrap_or((clamp_x(dx2), clamp_y(dy2)))
+    } else {
+        anchor
+    };
 
-    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
-        chosen.0, chosen.1,
-    )));
+    let position = PhysicalPosition::new(x, y);
+    if cfg!(windows) {
+        // Move and resize together so crossing monitors cannot override the new size.
+        platform::set_window_physical_bounds(
+            win,
+            position.x,
+            position.y,
+            physical_size.width,
+            physical_size.height,
+            scale,
+            true,
+        );
+        Ok(())
+    } else if cfg!(target_os = "macos") {
+        win.set_size(size)?;
+        win.set_position(position.to_logical::<f64>(scale))
+    } else {
+        win.set_position(position)?;
+        win.set_size(physical_size)
+    }
 }
 
 pub fn open_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window("recorder-bar") {
-        let _ = existing.set_size(tauri::LogicalSize::new(378.0, 452.0));
-        let _ = existing.show();
-        let _ = existing.set_focus();
+    if let Some(existing) = app.get_webview_window(RECORDER_BAR_LABEL) {
+        if !app.state::<AppState>().recording_state.lock().active {
+            let _ = existing.set_size(SETUP_BAR_SIZE);
+        }
+        existing.show().map_err(|e| e.to_string())?;
+        existing.set_focus().map_err(|e| e.to_string())?;
         let _ = existing.emit("recorder-bar-shown", mode);
         return Ok(());
     }
+    let region_recording = app.state::<AppState>().recording_state.lock().region.is_some();
+    let size = if region_recording {
+        COMPACT_BAR_SIZE
+    } else {
+        SETUP_BAR_SIZE
+    };
     let url = format!("index.html?window=recorder-bar&mode={mode}");
-    let win = WebviewWindowBuilder::new(app, "recorder-bar", WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(app, RECORDER_BAR_LABEL, WebviewUrl::App(url.into()))
         .title("MortisBox Recorder")
         .decorations(false)
         .transparent(true)
@@ -168,7 +208,7 @@ pub fn open_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), Strin
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(false)
         .devtools(false)
-        .inner_size(378.0, 452.0)
+        .inner_size(size.width, size.height)
         .center()
         .build()
         .map_err(|e| e.to_string())?;
@@ -181,7 +221,7 @@ pub fn open_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), Strin
 
 pub fn close_recorder_bar_window(app: &AppHandle) {
     close_region_frame_window(app);
-    if let Some(existing) = app.get_webview_window("recorder-bar") {
+    if let Some(existing) = app.get_webview_window(RECORDER_BAR_LABEL) {
         let _ = existing.destroy();
     }
 }
@@ -206,7 +246,7 @@ pub fn toggle_recorder_bar_window(app: &AppHandle, mode: &str) -> Result<(), Str
         return Ok(());
     }
 
-    if app.get_webview_window("recorder-bar").is_some() {
+    if app.get_webview_window(RECORDER_BAR_LABEL).is_some() {
         close_recorder_bar_window(app);
         return Ok(());
     }
@@ -250,6 +290,25 @@ pub fn list_audio_devices() -> Result<Vec<AudioDeviceInfo>, String> {
 #[tauri::command]
 pub async fn open_recorder_bar(app: AppHandle, mode: String) -> Result<(), String> {
     open_recorder_bar_window(&app, &mode)
+}
+
+#[tauri::command]
+pub async fn set_region_recorder_bar_compact(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    compact: bool,
+) -> Result<(), String> {
+    if state.recording_state.lock().region.is_some() {
+        if let Some(win) = app.get_webview_window(RECORDER_BAR_LABEL) {
+            let size = if compact {
+                COMPACT_BAR_SIZE
+            } else {
+                EXPANDED_BAR_SIZE
+            };
+            resize_recorder_bar(&win, size, None).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -333,10 +392,13 @@ pub async fn start_recording(
     .await
     .map_err(|e| format!("{}: {e}", crate::state::tr("启动录制线程异常", "Failed to start recording thread")))??;
 
-    if is_screen {
-        if let Some(ref reg) = request.region {
-            let _ = open_region_frame_window(&app, reg, target_display.scale_factor);
-            relocate_recorder_bar_outside_region(&app, reg, &target_display);
+    let region = request.region.filter(|_| is_screen);
+    if let Some(ref reg) = region {
+        let _ = open_region_frame_window(&app, reg, target_display.scale_factor);
+        if let Some(win) = app.get_webview_window(RECORDER_BAR_LABEL) {
+            if resize_recorder_bar(&win, COMPACT_BAR_SIZE, Some((reg, &target_display))).is_err() {
+                let _ = win.set_size(COMPACT_BAR_SIZE);
+            }
         }
     }
 
@@ -345,6 +407,7 @@ pub async fn start_recording(
         paused: false,
         mode: Some(request.mode.clone()),
         session_id: Some(session_id.clone()),
+        region,
         elapsed_ms: 0,
         rms_level: 0.0,
         width,
@@ -355,6 +418,10 @@ pub async fn start_recording(
     *state.active_recorder.lock() = Some(handle);
     *state.recording_state.lock() = initial_state.clone();
     let _ = app.emit("recording-state", &initial_state);
+    if initial_state.region.is_some() {
+        let settings = state.settings.read().clone();
+        crate::refresh_system_tray(&app, &settings);
+    }
 
     // Spawn lightweight telemetry ticker (elapsed timer + live audio RMS meter)
     let app_tick = app.clone();
@@ -463,6 +530,13 @@ pub fn stop_recording_internal(app: &AppHandle) -> Result<RecordingDraft, String
     let idle = RecordingState::default();
     *state.recording_state.lock() = idle.clone();
     let _ = app.emit("recording-state", &idle);
+    if prev_state.region.is_some() {
+        let settings = state.settings.read().clone();
+        crate::refresh_system_tray(app, &settings);
+        if stopped_res.is_err() {
+            let _ = open_recorder_bar_window(app, "screen");
+        }
+    }
 
     let stopped = stopped_res?;
 
@@ -518,8 +592,12 @@ pub async fn cancel_recording(app: AppHandle) -> Result<(), String> {
             }
         }
         let idle = RecordingState::default();
-        *state.recording_state.lock() = idle.clone();
+        let previous = std::mem::replace(&mut *state.recording_state.lock(), idle.clone());
         let _ = app.emit("recording-state", &idle);
+        if previous.region.is_some() {
+            let settings = state.settings.read().clone();
+            crate::refresh_system_tray(&app, &settings);
+        }
         Ok(())
     })
     .await

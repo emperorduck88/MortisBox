@@ -179,6 +179,7 @@ export const useAppStore = defineStore("app", () => {
     paused: false,
     mode: null,
     sessionId: null,
+    region: null,
     elapsedMs: 0,
     rmsLevel: 0,
     width: 0,

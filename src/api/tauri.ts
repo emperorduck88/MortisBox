@@ -367,6 +367,8 @@ export const api = {
   listAudioDevices: () => safeInvoke<AudioDeviceInfo[]>("list_audio_devices"),
   openRecorderBar: (mode: "screen" | "audio") =>
     safeInvoke<void>("open_recorder_bar", { mode }),
+  setRegionRecorderBarCompact: (compact: boolean) =>
+    safeInvoke<void>("set_region_recorder_bar_compact", { compact }),
   getRecordingState: () => safeInvoke<RecordingState>("get_recording_state"),
   startRecording: (request: StartRecordingRequest) =>
     safeInvoke<RecordingState>("start_recording", { request }),

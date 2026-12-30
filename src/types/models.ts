@@ -347,6 +347,7 @@ export interface RecordingState {
   paused: boolean;
   mode: "screen" | "audio" | null;
   sessionId: string | null;
+  region: RecordingRegion | null;
   elapsedMs: number;
   rmsLevel: number; // 0.0..=1.0
   width: number;

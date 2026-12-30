@@ -785,17 +785,23 @@ fn build_tray_menu(
     } else {
         &settings.hotkeys.toggle_audio_record
     };
+    let region_recording = state.recording_state.lock().region.is_some();
+    let rec_label = if region_recording {
+        if is_en {
+            "Show Recording Controls"
+        } else {
+            "显示录制控制条"
+        }
+        .to_string()
+    } else if rec_hotkey.is_empty() {
+        rec_prefix.to_string()
+    } else {
+        format!("{rec_prefix} ({rec_hotkey})")
+    };
     let rec_item = MenuItem::with_id(
         app,
         "tray_record",
-        format!(
-            "{rec_prefix}{}",
-            if rec_hotkey.is_empty() {
-                String::new()
-            } else {
-                format!(" ({rec_hotkey})")
-            }
-        ),
+        rec_label,
         true,
         None::<&str>,
     )?;
@@ -942,7 +948,14 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
                 modules::hotkeys::dispatch_hotkey_action(app, "screenshot");
             }
             "tray_record" => {
-                modules::hotkeys::dispatch_hotkey_action(app, "toggleScreenRecord");
+                if app.state::<AppState>().recording_state.lock().region.is_some() {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = modules::recorder::open_recorder_bar_window(&app, "screen");
+                    });
+                } else {
+                    modules::hotkeys::dispatch_hotkey_action(app, "toggleScreenRecord");
+                }
             }
             "tray_deskpin" => {
                 modules::hotkeys::dispatch_hotkey_action(app, "deskpin");
@@ -1160,6 +1173,14 @@ pub fn run() {
                     }
                     _ => {}
                 }
+            } else if window.label() == modules::recorder::RECORDER_BAR_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let state = window.app_handle().state::<AppState>();
+                    if state.recording_state.lock().region.is_some() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
             } else if window.label() == "scroll-capture" {
                 if let WindowEvent::Destroyed = event {
                     modules::scroll_capture::cleanup(window.app_handle());
@@ -1279,6 +1300,7 @@ pub fn run() {
             modules::recorder::list_displays,
             modules::recorder::list_audio_devices,
             modules::recorder::open_recorder_bar,
+            modules::recorder::set_region_recorder_bar_compact,
             modules::recorder::get_recording_state,
             modules::recorder::start_recording,
             modules::recorder::pause_recording,

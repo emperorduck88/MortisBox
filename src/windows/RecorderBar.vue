@@ -35,12 +35,14 @@ const recordMicAudio = ref(props.initialMode === "audio");
 const micDeviceId = ref("default");
 const audioFormat = ref<"m4a" | "mp3" | "wav">("m4a");
 const actionBusy = ref(false);
+const compact = ref(false);
 
 const state = ref<RecordingState>({
   active: false,
   paused: false,
   mode: null,
   sessionId: null,
+  region: null,
   elapsedMs: 0,
   rmsLevel: 0,
   width: 0,
@@ -51,6 +53,13 @@ const state = ref<RecordingState>({
 let unlistenState: (() => void) | null = null;
 let unlistenRegion: (() => void) | null = null;
 let unlistenShown: (() => void) | null = null;
+
+const isRegionRecording = computed(() => state.value.active && state.value.region != null);
+const pauseActionLabel = computed(() => t(state.value.paused ? "recorder.resume" : "recorder.pause"));
+
+watch(() => state.value.sessionId, () => {
+  compact.value = isRegionRecording.value;
+});
 
 const activeDisplay = computed(
   () =>
@@ -173,6 +182,28 @@ async function startDrag() {
   await getCurrentWindow().startDragging();
 }
 
+async function setCompact(next: boolean) {
+  if (actionBusy.value) return;
+  actionBusy.value = true;
+  const sessionId = state.value.sessionId;
+  try {
+    await api.setRegionRecorderBarCompact(next);
+    if (state.value.sessionId === sessionId) compact.value = next;
+  } catch (err) {
+    toast.error(String(err));
+  } finally {
+    actionBusy.value = false;
+  }
+}
+
+async function hideControls() {
+  try {
+    await getCurrentWindow().hide();
+  } catch (err) {
+    toast.error(String(err));
+  }
+}
+
 async function handlePickRegion() {
   try {
     await api.pickRecordingRegion(selectedDisplayId.value || undefined);
@@ -241,12 +272,16 @@ async function handlePauseResume() {
 
 async function handleStopAndEdit() {
   if (actionBusy.value) return;
+  const wasRegionRecording = isRegionRecording.value;
   actionBusy.value = true;
   try {
     const draft = await api.stopRecording();
     await api.openMediaEditor(draft);
     await getCurrentWindow().close();
   } catch (err) {
+    if (wasRegionRecording && !state.value.active) {
+      await api.openRecorderBar("screen").catch(() => {});
+    }
     toast.error(t("recorder.stopFailed", { err: String(err) }));
   } finally {
     actionBusy.value = false;
@@ -274,7 +309,38 @@ async function handleCancel() {
 </script>
 
 <template>
-  <div class="w-full h-full app-surface border border-[var(--border-strong)] rounded-2xl overflow-hidden flex flex-col">
+  <div
+    v-if="isRegionRecording && compact"
+    class="w-full h-full app-surface border border-[var(--border-strong)] rounded-xl px-2 flex items-center gap-1 overflow-hidden"
+  >
+    <div class="flex-1 h-full flex items-center gap-2 pl-1 cursor-move" @mousedown.left="startDrag">
+      <span
+        class="size-2 shrink-0 rounded-full"
+        :class="state.paused ? 'bg-[var(--warning)]' : 'bg-[var(--danger)] animate-pulse'"
+        :title="t(state.paused ? 'recorder.paused' : 'recorder.recordingScreen')"
+      />
+      <span class="font-mono font-semibold text-sm tabular-nums">{{ formatDuration(state.elapsedMs) }}</span>
+    </div>
+    <AppButton
+      size="xs" variant="ghost" class="size-8 !p-0 shrink-0" :disabled="actionBusy"
+      :title="pauseActionLabel" :aria-label="pauseActionLabel" @click="handlePauseResume"
+    >
+      <AppIcon :name="state.paused ? 'play' : 'pause'" :size="15" />
+    </AppButton>
+    <AppButton
+      size="xs" variant="primary" class="size-8 !p-0 shrink-0" :disabled="actionBusy"
+      :title="t('recorder.stopAndPreview')" :aria-label="t('recorder.stopAndPreview')" @click="handleStopAndEdit"
+    >
+      <AppIcon name="stop" :size="15" />
+    </AppButton>
+    <AppButton
+      size="xs" variant="ghost" class="size-8 !p-0 shrink-0" :disabled="actionBusy"
+      :title="t('recorder.expand')" :aria-label="t('recorder.expand')" @click="setCompact(false)"
+    >
+      <AppIcon name="maximize" :size="14" />
+    </AppButton>
+  </div>
+  <div v-else class="w-full h-full app-surface border border-[var(--border-strong)] rounded-2xl overflow-hidden flex flex-col">
     <!-- Draggable title bar -->
     <div
       class="h-10 px-3.5 bg-[var(--bg-sidebar)] border-b border-[var(--border-subtle)] flex items-center justify-between cursor-move shrink-0"
@@ -301,15 +367,25 @@ async function handleCancel() {
           }}
         </span>
       </div>
-      <button
-        type="button"
-        :disabled="actionBusy"
-        class="p-1 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-        @mousedown.stop
-        @click="handleCancel"
-      >
-        <AppIcon name="close" :size="14" />
-      </button>
+      <div class="flex items-center gap-1" @mousedown.stop>
+        <template v-if="isRegionRecording">
+          <AppButton
+            size="xs" variant="ghost" class="size-7 !p-0" :disabled="actionBusy"
+            :title="t('recorder.collapse')" :aria-label="t('recorder.collapse')" @click="setCompact(true)"
+          >
+            <AppIcon name="minimize" :size="14" />
+          </AppButton>
+          <AppButton
+            size="xs" variant="ghost" class="size-7 !p-0" :disabled="actionBusy"
+            :title="t('recorder.hide')" :aria-label="t('recorder.hide')" @click="hideControls"
+          >
+            <AppIcon name="win-min" :size="14" />
+          </AppButton>
+        </template>
+        <AppButton v-else size="xs" variant="ghost" class="size-7 !p-0" :disabled="actionBusy" @click="handleCancel">
+          <AppIcon name="close" :size="14" />
+        </AppButton>
+      </div>
     </div>
 
     <!-- Pre-recording setup -->
@@ -461,10 +537,13 @@ async function handleCancel() {
       </AppButton>
     </div>
 
-    <!-- Active recording control pill -->
-    <div v-else class="p-4 flex flex-col gap-3.5 flex-1 justify-center">
+    <div
+      v-else
+      class="flex flex-col flex-1"
+      :class="isRegionRecording ? 'px-3.5 py-3 gap-2 justify-between' : 'p-4 gap-3.5 justify-center'"
+    >
       <div class="flex items-center justify-between">
-        <div class="text-2xl font-mono font-bold tracking-wider">
+        <div class="text-[22px] leading-7 font-mono font-bold tabular-nums">
           {{ formatDuration(state.elapsedMs) }}
         </div>
         <div class="text-[12px] text-[var(--text-muted)] font-mono">
@@ -478,12 +557,12 @@ async function handleCancel() {
       </div>
 
       <!-- Real-time audio RMS level meter -->
-      <div class="space-y-1.5">
-        <div class="flex justify-between text-[11.5px] text-[var(--text-muted)]">
+      <div class="space-y-1">
+        <div class="flex justify-between text-[11.5px] leading-4 text-[var(--text-muted)]">
           <span>{{ t("recorder.audioLevel") }}</span>
           <span class="font-mono">{{ Math.round(state.rmsLevel * 100) }}%</span>
         </div>
-        <div class="h-2 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+        <div class="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
           <div
             class="h-full rounded-full transition-all duration-75"
             :class="state.rmsLevel > 0.8 ? 'bg-[var(--danger)]' : 'bg-[var(--success)]'"
@@ -493,15 +572,15 @@ async function handleCancel() {
       </div>
 
       <div class="flex items-center gap-2">
-        <AppButton size="sm" class="flex-1" :disabled="actionBusy" @click="handlePauseResume">
+        <AppButton size="sm" class="h-8 flex-1" :disabled="actionBusy" @click="handlePauseResume">
           <AppIcon :name="state.paused ? 'play' : 'pause'" :size="14" />
-          {{ state.paused ? t("recorder.resume") : t("recorder.pause") }}
+          {{ pauseActionLabel }}
         </AppButton>
-        <AppButton size="sm" variant="primary" class="flex-1" :disabled="actionBusy" @click="handleStopAndEdit">
+        <AppButton size="sm" variant="primary" class="h-8 flex-1" :disabled="actionBusy" @click="handleStopAndEdit">
           <AppIcon name="stop" :size="14" />
           {{ t("recorder.stopAndPreview") }}
         </AppButton>
-        <AppButton size="sm" variant="danger" :disabled="actionBusy" :title="t('recorder.discardTitle')" @click="handleCancel">
+        <AppButton size="sm" variant="danger" class="h-8" :disabled="actionBusy" :title="t('recorder.discardTitle')" :aria-label="t('recorder.discardTitle')" @click="handleCancel">
           <AppIcon name="trash" :size="14" />
         </AppButton>
       </div>
