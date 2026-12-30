@@ -1,0 +1,25 @@
+package.json
+  s_f1da3bd7ff2f6c::t_e471ce5229945d 4
+src-tauri/Cargo.toml
+  s_f1da3bd7ff2f6c::t_e471ce5229945d 3
+src-tauri/tauri.conf.json
+  s_f1da3bd7ff2f6c::t_e471ce5229945d 4
+src-tauri/Cargo.lock
+  s_f1da3bd7ff2f6c::t_5abf57496293d4 2685
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "91150b14bee4eef3ee649b971fc0fd0010f7ca45",
+  "prompts": {},
+  "sessions": {
+    "s_f1da3bd7ff2f6c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c626-8364-7ec0-963f-3b9565a875d0",
+        "model": "gpt-6.2-sol-leihuo"
+      },
+      "human_author": "emperorduck88 <emperorduck88@users.noreply.github.com>"
+    }
+  }
+}
